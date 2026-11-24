@@ -1,0 +1,201 @@
+SOFTWARE FACTORY DESIGN COUNCIL - SESSION CONTEXT
+Exported 2026-11-23. Purpose: continue this work on another machine or in a new agent session.
+
+This is a written summary of the conversation, not a verbatim transcript. The owner's own
+statements are quoted exactly where marked. Give this file to a new agent session together with
+the files listed in section 3.
+
+======================================================================
+1. WHAT THIS PROJECT IS
+======================================================================
+
+The owner (GitHub account Hybrinter) wants a "software factory": AI coding agents design, build
+and iterate a software product, with the owner approving what the product must do and reviewing
+only the changes whose risk warrants it.
+
+First product: PACT (Plume Autonomous Capture Technology), a NASA-approved flight experiment to
+the ISS. An ISS-attached external payload that detects, segments and tracks industrial plumes
+with a neural detector, drives a single-axis elevation gimbal, stores science products, and talks
+to the station over an authenticated CCSDS link. Existing repository:
+github.com/Hybrinter/Plume-Autonomous-Classification-and-Tracking (public, 552 commits, Python uv
+workspace). It will NOT be continued; PACT is to be rebuilt cleanly.
+
+An earlier agent produced a factory design and about 5,000 lines of Python (local only, at
+/home/owner/software-factory on the original machine, never committed, no remote). The owner does
+not trust it because they were not consulted on its decisions. It has been set aside. New work is
+blank-slate.
+
+======================================================================
+2. THE OWNER'S DECISIONS AND STATEMENTS
+======================================================================
+
+Answers to multiple-choice questions:
+- Product base: clean rebuild, with a new, complete spec. Owner: "I want a clean rebuild and to
+  design the new spec. The spec that is referenced is for the design of the vision models portion
+  of the codebase and will be a subset of the new, complete spec. I also want more meta questions
+  answered like what does a spec look like (.md, .txt, etc) and what's contained inside?"
+  (The referenced spec is 09-final-spec.md in the PACT repository.)
+- Design authority: agents draft, the owner approves.
+- Prior factory work: blank slate.
+- Assurance: flight-grade rigor.
+- Owner's role on code changes: risk-based review (agents merge routine changes; the owner
+  approves core algorithms, the spec, and the checks themselves).
+- What the owner tunes while the factory runs: the product definition, the factory itself, cost
+  and speed. NOT selected: the factory improving itself autonomously.
+- Generality: generic from the start, PACT as first product.
+- Council output: two independent designs plus a comparison; the owner picks or blends.
+
+Owner's later message, quoted in full:
+
+"This is not really a capstone, but rather a NASA-approved flight experiment to the ISS. That
+means we're looking for strong rigor to show that the system will behave as expected. Given the
+lack of time I will have to manually review all of the merges required to build such a project
+and the desire to try frontier coding techniques with agents, the software factory seemed an
+appropriate step to try. I have all of the hardware selected within the bounded related to what
+would actually be relevant to the codebase. Furthermore, I will gain access to the hardware soon
+which means I'll be able to test how the code performs with HIL testing. Before doing HIL
+testing, I would also like to verify with SIL testing. These do not have to be hard setups and
+designed strictly to the common notion of HIL/SIL testing. I'm interested in a more dynamic
+approach for things like SIL testing where formal verification can reduce the amount of test
+points required as the code is already guaranteed to operate within certain bounds. I can provide
+the exact hardware now, but I feel like that's a side tangent after the generalized software
+factory is finished. The factory can also train and evaluate models, although hardware
+limitations (where the agents run) is important. This device for example does not have any CUDA
+support and therefore cannot be used for model training. Drafting the spec for PACT will be
+something after the software factory is designed. That will be a long process in order to ensure
+that the system the agents will design is sufficiently matching my intended goals. The agents
+will be able run via claude code and I have the equivalent of $8k of API spend. I believe the
+best choice of agent will be opus 5.5 on medium for the vast majority of tasks. For
+verification/evaluation of model performance, I want that done by fable 5.2 on medium for the
+majority of tasks. When harder tasks cause opus 5.5 to fail, increase the effort level to high
+and then xhigh. If it fails beyond that, then switch to fable 5.2 on high. If that fails, I want
+an agent to break down the task further. If fable 5.2 is used for implementation, then gemini 4
+neon should be used for evaluation. I believe the codebase should be python-only for the initial
+design with the opportunity to switch to rust for the most demanding functions to speed up
+overall operation. Create a new project in github as software factory which will eventually be
+copied to a new repo for PACT software factory. Modern in my case feels close to a dark factory
+but with the addition of risk-based evaluation determining whether software gets auto-merged or
+sent to me for review. The effort level for gemini is acceptable."
+
+Chair's reading of the routing (stated in the brief; the owner has not yet confirmed or
+corrected it): builder is Opus 5.5 medium; escalation is Opus medium -> high -> xhigh -> Fable
+5.2 high -> break the task down; Fable 5.2 medium independently evaluates the builder's work;
+Gemini 4 Neon evaluates whenever Fable builds. "verification/evaluation of model performance" was
+read as judging the builder's work, not PACT's vision models. Still to be confirmed.
+
+Not yet answered by the owner: deadline and dates.
+
+Working preference: the owner wants to be asked about intent, scope and design choices before
+design work is delegated or finalized, and wants decisions brought to them instead of settled
+silently.
+
+======================================================================
+3. FILES
+======================================================================
+
+New repository: github.com/Hybrinter/software-factory (private).
+Local clone on the original machine: /home/owner/software-factory-v2
+
+All committed and pushed to the main branch:
+  README.md
+  docs/council/brief.md                     the brief both designers worked from
+  docs/council/fable/design.md              Fable 5.2 design, about 21,900 words
+  docs/council/gemini/design.md             Gemini 4 Neon design, about 12,800 words
+  docs/council/fable/critique-of-gemini.md  Fable's critique of the Gemini design
+  docs/council/gemini/critique-of-fable.md  Gemini's critique of the Fable design
+  docs/council/comparison.md                chair's comparison; READ THIS FIRST
+  docs/council/session-context.txt          this file
+
+Reading order for a new session: this file, brief.md, comparison.md, then the critiques, then
+the designs as needed.
+
+======================================================================
+4. WHAT HAS BEEN DONE
+======================================================================
+
+1. The chair (Claude Fable 5.2 in Claude Code) read the set-aside design and asked the owner
+   clarifying questions (answers in section 2).
+2. Created the private GitHub repository and wrote the brief.
+3. Phase 1: two designers worked independently from the brief. Fable 5.2 ran in Claude Code at
+   xhigh effort. Gemini 4 Neon ran in Devin at high effort (xhigh is not offered there; the
+   owner accepted high).
+4. Phase 2: each designer critiqued the other's design and fact-checked its load-bearing claims.
+5. The chair wrote comparison.md.
+
+Caveat on the blank slate: the designers could not be started in a clean directory, so the
+set-aside design's AGENTS.md (a short map of that design) loaded into their contexts. Both were
+told to disregard it and not to open that directory. Neither document uses the old design's
+distinctive names, but influence cannot be ruled out.
+
+Caveat on the comparison: the chair read both critiques in full and parts of the Fable design,
+not either design end to end, and did not re-check the designers' factual claims.
+
+======================================================================
+5. COUNCIL RESULT IN BRIEF
+======================================================================
+
+- The two designs share one architecture: a deterministic Python orchestrator with a SQLite
+  journal; headless Claude Code builders, one git worktree per attempt; a spec made of Markdown
+  files with YAML headers, one item per file, requirements in EARS form, locked by hashes; cheap
+  deterministic checks, then an independent evaluator that never sees the builder's transcript;
+  hidden scenarios in a separate private repository; rule-based merge lanes; a toy thermostat
+  product for bootstrapping.
+- After the cross-critique the designers agree on most mechanisms. Recommendation: one merged
+  design, mostly on Fable's mechanisms (one container per attempt, three repositories, approval
+  means merged to spec/ on main, an evaluator that runs its own probe tests and is measured with
+  planted defects, formal results labelled honestly), plus from Gemini: a 20-change shadow period
+  before auto-merge, hardware brought up one interface at a time, a default-fail acceptance
+  rubric, an explicit proof record, a locked budget reserve, and the correct Devin invocation.
+- Neither should be built as written. Gemini's builder isolation does not work as specified
+  (the Claude Code bare-mode flag disables the hooks it relied on, and the built-in sandbox does
+  not cover file reads). Fable's GitHub merge scheme does not work on a personal account, its
+  cost model omits decomposition subtasks, and its MC/DC coverage gate has no proven Python tool.
+- Main risk: both cost models are probably too low and $8,000 is the binding constraint. Fable's
+  base case is about $7,700; Gemini's is about $5,600 but assumed a smaller product. Both
+  designers want a measured pilot of 25 to 30 real tasks before committing the budget.
+
+======================================================================
+6. OPEN QUESTIONS FOR THE OWNER (from comparison.md sections 5 and 6)
+======================================================================
+
+Choices where the designers still differ (chair's recommendation in brackets):
+1. Should a separate agent write acceptance tests for the most critical code only, or also for a
+   sample of the next tier? [most critical only at first]
+2. Should hard builds (reached Fable as builder, or were broken down) come to the owner, or merge
+   with a notification? [come to the owner at the start]
+3. On a failed check: repair in place, or restart fresh at the next rung? [one repair round for
+   fast-check failures and minor evaluator findings; fresh start otherwise]
+4. May the ladder skip straight to task breakdown when a task only ran out of turns? This changes
+   the owner's ladder. [yes]
+5. Is MC/DC coverage a hard gate from day one? [no, not until NASA confirms it applies and a tool
+   is proven; keep the complexity limit of 15]
+6. When money runs short: cut lower-priority scope or throttle the models? May Sonnet 5.5 do the
+   lowest-risk tasks? [cut scope, keep a locked reserve; Sonnet is the owner's call]
+7. Should Gemini also check Opus-built work: every hazard-linked change, a random 10% of
+   auto-merges, or both? [both]
+
+Facts only the owner or NASA can supply:
+1. NASA software class, and which components are safety-critical (ask the payload safety
+   engineer).
+2. Dates: software freeze, hardware arrival, safety reviews.
+3. Hours per week available for reviews.
+4. Whether the $8,000 is an API key or a subscription, and whether it covers building the
+   factory, Gemini through Devin, and GPU rental.
+5. GitHub plan (branch protection on a private repository needs a paid plan).
+6. Whether "verification/evaluation of model performance" means judging the builder's work,
+   auditing trained vision models, or both.
+7. Who writes the hidden scenarios.
+8. Where model training runs.
+
+======================================================================
+7. NEXT STEP
+======================================================================
+
+Once the owner answers section 6, one designer writes a single merged design from
+comparison.md section 7 plus the owner's answers, and the other designer reviews it. The merged
+design should be shorter than either original, state the owner's expected review hours, and
+carry a cost forecast with the pilot as its first checkpoint.
+
+After the factory design is settled: build the factory, then draft the PACT spec with the owner
+(agents draft, owner approves), then build PACT. The factory repository will eventually be
+copied to a PACT-specific factory repository.
