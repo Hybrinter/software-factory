@@ -1,0 +1,3 @@
+# Scripts run inside WSL from the Windows checkout, so they must keep LF endings.
+*.sh text eol=lf
+*.py text eol=lf
