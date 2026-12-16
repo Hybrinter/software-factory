@@ -62,7 +62,13 @@ Result on 2026-12-16, after `wsl --shutdown` and a start with no terminal attach
 (Claude Code 2.1.348, Antigravity CLI 1.5.32) completed a headless task 12 seconds after WSL
 booted, and the distribution was still running 75 seconds later.
 
-Not yet tested: the same check after a full Windows reboot with nobody logged on.
+After a full Windows reboot the same day, both CLIs passed again 40 seconds after Windows
+booted, with no terminal opened. The owner signed in 17 seconds after boot, so that run does not
+show a start with nobody logged on. As a substitute, WSL was shut down and started by the
+scheduled task alone (S4U logon, session 0): it came up and both CLIs passed 12 seconds later.
+
+Not yet observed: a start-up where nobody signs in at all. The boot check stays installed until
+a reboot shows that; phase 4 repeats the test with the real daemon.
 
 Two things differ from what the Antigravity documentation says. Its login is cached in a file,
 `~/.gemini/antigravity-cli/antigravity-oauth-token-unified` (mode 0600), as the design assumes,
