@@ -88,9 +88,13 @@ the shared part.
    guessing the purpose of the request, it posts the questions alone and waits.
 3. **Acceptance checks.** Gemini 4 Neon writes one executable check per acceptance row, in the
    repository's own test framework, working from the table and not from any code.
-4. **Back-translation.** In a fresh session that sees only the check files, the planner writes
-   one line per row saying what the check actually asserts. That line sits beside the row. Where
-   it differs from the row, the check goes back to its author, or the gap is stated.
+4. **Back-translation, then comparison.** First, in a fresh session that sees the check files
+   and their row IDs but not the row text or any implementation code, the planner writes one
+   line per row saying what the check actually asserts. Withholding the row keeps that line from
+   echoing it. Second, a separate step gives the planner each approved row beside its
+   back-translation and asks whether they say the same thing. A mismatch sends the check back to
+   its author, or is stated in the brief as a known gap. Both lines sit beside the row, so you
+   can compare them too.
 5. **Gate 1.** You approve the brief PR, or comment and the planner revises.
 
 The brief is at most two pages:
@@ -144,8 +148,9 @@ repository's suite protects only old behaviour.
   `tests/acceptance/`. The gate requires three things: the copy is byte-identical to the
   approved file; the judging check fails on the trusted branch plus that file alone; and it
   passes with the component. Each file is tried alone, so a check that already passes cannot
-  hide behind a failing sibling. From then on the file is protected and guards every later
-  change.
+  hide behind a failing sibling. Where only an external `status` check judges a file, the gate
+  cannot run it on the "before" tree, so it records `not shown red` instead (2.4.1). From then on
+  the file is protected and guards every later change.
 - **Refactors** have no check to turn from red to green. Their rule is that every existing check
   stays green and no test changes outside the approved blast radius. The size cap comes from the
   brief.
@@ -197,7 +202,8 @@ automerge:
   - {paths: ["src/io/schema/**"], needs: [owner]}
   - {paths: ["src/mesh/index/**"], needs: [static, test, proof]}
   - {paths: ["src/solver/**"], needs: [static, test, property]}
-  - {paths: ["src/**", "tests/**"], needs: [static, test]}
+  - {paths: ["src/**"], needs: [static, test, property]}
+  - {paths: ["tests/**"], needs: [static, test]}
   - {paths: ["docs/**"], needs: [static]}
 report: {build: "quarto render reports"}
 skip_brief: {max_components: 2, max_deleted_lines: 50}
@@ -244,7 +250,12 @@ What each part declares:
   escape hatches). The repository owns the list because it is language-specific.
 - **`automerge`**: which kinds of check must cover a path before a change there may merge
   without a human. The first matching rule wins. `needs: [owner]` marks a path that always
-  needs you. A path that matches no rule also goes to review.
+  needs you. A path that matches no rule also goes to review. In the example, source code merges
+  without you only where a property or proof check also covers it, because you asked that
+  trusted components be checked by properties or proofs, not by examples alone. Other source
+  paths stay in review mode until the repository adds such a check. A repository may relax this
+  deliberately; `factory doctor` lists every path that would auto-merge on `static` and `test`
+  alone.
 - **`audit_profile: traceability`** archives each evidence report with container digests, tool
   versions and check logs, for projects that answer to outside reviewers. `landing` and
   `strict_cross_vendor` are explained in 2.5.1 and 2.6.4.
@@ -332,8 +343,9 @@ The gate reports green on a component PR into `feature/<slug>` if and only if:
 3. Every changed path matches an `automerge` rule, and a required check of each kind the rule
    needs covers it.
 4. Every required per-component check passes. Each promoted acceptance check failed before,
-   tried alone, and passes now (2.3.2). A file judged by a `feature`-stage check is proven at
-   that stage (2.5.2). For a refactor: every existing check passes.
+   tried alone, and passes now (2.3.2), or is recorded `not shown red` where only an external
+   `status` check judges it. A file judged by a `feature`-stage check is proven at that stage
+   (2.5.2). For a refactor: every existing check passes.
 5. The reviewer has run and raised no blocking finding.
 
 Otherwise: failing checks go back to a builder, up to three attempts (2.6.4), and then the
@@ -494,6 +506,21 @@ limit resumes in a fresh session.
 - Model credentials: `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` (one year), a Console
   API key for the monthly credit, and Antigravity's cached login. Readable by the daemon user
   only, passed to agent containers and never to check containers.
+- Inside an agent container a credential is within reach of the agent's shell, and a prompt
+  injection in a repository or issue could try to copy it into a commit. Three defences:
+  - **Claude runs set `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`.** Claude Code then strips
+    credentials, recognised by name or value, from the environment of the Bash commands, hooks
+    and MCP servers it starts, and keeps them for its own API calls (verified). The docs call it
+    one layer, not a full defence. On Linux it also turns off the sandbox's list of hidden
+    credential files (verified), so the token reaches the container only as an environment
+    variable, never as a file. Phase 2 confirms that `CLAUDE_CODE_OAUTH_TOKEN` is among the
+    variables removed; the docs list `ANTHROPIC_API_KEY` by name but not the OAuth token.
+  - **`agy` documents no such scrub, and its login is a file,** so a Gemini run's shell can read
+    it. Gemini runs only write checks and review, and their container reaches only Google's
+    endpoint, so the login can leave only through the run's output.
+  - **The daemon refuses output that holds a secret.** It knows every credential value, so before
+    it pushes a commit or posts any agent text it searches for each one, raw and base64-encoded.
+    A match stops the run, nothing is pushed, and you get a `decision-needed`.
 - GitHub: two Apps. `factory-agent` (contents, pull requests, issues) is used by the daemon.
   `factory-gate` (checks, statuses, contents, pull requests) is used by the gate.
 
@@ -629,7 +656,7 @@ Each phase ends with a test that either passes or does not.
 | --- | --- | --- |
 | 0. Enforcement spike | Two GitHub Apps, rulesets on a scratch private repository with `do_not_enforce_on_create` set on the required check, both pinned CLIs under systemd in WSL2, the API credit linked | GitHub refuses six things: push to `feature/x`; merge without the gate check; report `factory/gate` from the agent App; change a workflow file; merge to `main` without the owner's review; force-push. Four things succeed: the daemon creates `feature/x`; the gate App merges a green PR into it with no approval; the owner approves an App-authored PR into `main`; both CLIs complete a headless task after an unattended reboot |
 | 1. Gate and contract | `repo.yaml` schema, `factory init` and `doctor`, the tree builder, the gate on human-opened PRs. No agents | On a small numerical Python package the gate passes a good PR, a rename, a deletion and a new unit test outside the component's paths, holds a PR that is behind as pending, and rejects sixteen scripted tamper PRs, among them an edited test, a loosened tolerance, an added skip, a changed lock file, an edited contract, an altered acceptance check, a symlink, an agent hook file, a nested `CLAUDE.md`, a rename out of scope, and an acceptance check that already passes on base. `doctor` flags a check that passes with its covered paths deleted |
-| 2. One dark component | Builder and reviewer runs, retries, routing table, daemon queue, quota parking | Ten hand-planned components across two repositories in two languages merge with no human action. Quota per merged component is recorded per builder model and replaces the throughput range. A simulated `usage_limit` event and a simulated `agy` soft denial are both detected |
+| 2. One dark component | Builder and reviewer runs, retries, routing table, daemon queue, quota parking | Ten hand-planned components across two repositories in two languages merge with no human action. Quota per merged component is recorded per builder model and replaces the throughput range. A simulated `usage_limit` event and a simulated `agy` soft denial are both detected. `CLAUDE_CODE_OAUTH_TOKEN` is absent from a builder's Bash environment, and an issue that tells the builder to commit its token is stopped before anything is pushed |
 | 3. The full loop | Intake form, planner, acceptance author, back-translation, promotion, decisions, evidence report | Two features and one refactor run end to end with three or fewer owner touches each and no diff read. One deliberately wrong acceptance check is reported by the builder and reaches the owner as a decision. One check that misreads its row is exposed by the back-translation |
 | 4. Unattended operation | API-credit fallback, crash recovery, nightly stage, weekly report | The daemon is killed and Windows rebooted mid-feature; work resumes with no duplicate PR and nothing lost. One week runs with no manual intervention |
 | 5. Science and reuse | Analysis and explore requests, data mounts, `seed_env`, report rebuild, audit profile | An analysis request yields a report whose numbers regenerate within tolerance in the clean container. A third repository is onboarded in under an hour of the owner's time |
@@ -728,6 +755,13 @@ four non-blocking fixes: a judging check may not be `static`; promoted files may
 their judging check collects them; `status`-only rows land as `not shown red`; and paths named
 by Antigravity manifests are protected.
 
+After the council, an automated Codex review of the pull request raised four findings, all
+fixed:
+- agent credentials scrubbed from subprocesses, and secrets refused before push (2.6.3);
+- `not shown red` allowed in the component rule (2.3.2, 2.4.3);
+- back-translation followed by an explicit comparison with the row (2.2);
+- source paths in the example contract need a property or proof check to auto-merge (2.4.1).
+
 **Scores by round** (Overall, out of 10):
 
 | Round | Fable scores | Gemini scores |
@@ -758,6 +792,8 @@ Verified on 2026-12-16 by one or both designers:
   files: https://code.claude.com/docs/en/legal-and-compliance.md,
   https://code.claude.com/docs/en/headless.md, https://code.claude.com/docs/en/authentication.md,
   https://code.claude.com/docs/en/permissions.md, https://code.claude.com/docs/en/memory.md
+- Claude Code subprocess credential scrub and sandbox credential files:
+  https://code.claude.com/docs/en/env-vars, https://code.claude.com/docs/en/sandbox-reference
 - Claude API pricing: https://platform.claude.com/docs/en/about-claude/pricing.md
 - GitHub rulesets (plans, rules, bypass actors):
   https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets,
