@@ -1,196 +1,143 @@
-# Software factory design council: brief
+# Software factory design council: brief (v2)
 
-Date: 2026-11-23. Written by the council chair from the owner's own answers. Where the owner's
-words are quoted, they are quoted exactly. Where the chair is interpreting, it says so.
+Date: 2026-12-16. Written by the council chair (Claude Opus 5.5) from the owner's request. The
+owner's words are quoted exactly. Where the chair interprets, it says so.
 
-## 1. What you are asked to do
+## 1. What the council is for
 
-Design a **software factory**: a system in which AI coding agents design, build and iterate a
-software product toward a final deliverable, with a human owner who defines the product, approves
-what it must do, and reviews only the changes whose risk warrants it.
+Two designers, **Claude Fable 5.2** and **Gemini 4 Neon**, debate the design of a general software
+factory over as many rounds as it takes, scoring their own work each round. The process follows
+Theo Browne's `council` skill (see section 7), adapted from code review to design debate.
 
-You are one of two independent designers (one Claude Fable 5.2, one Gemini 4 Neon). Each produces a
-complete design alone. Afterwards each will critique the other's design, and the owner will pick
-or blend. Do not look for or read the other designer's work during this phase.
+This replaces an earlier council (November 2026) that designed a factory for one product. The
+owner deleted those designs to start over. Do not read them, including from git history. The
+earlier brief is kept at `docs/council/archive/2026-11-23-pact-brief.md` as background on the
+owner and on one related project they may use this factory for. Where it conflicts with this
+brief, this brief wins. Do not assume its decisions (model routing, $8k API budget, Python-only,
+flight-grade process) still hold; if one matters to your design, ask about it.
 
-This is a design task. Write no factory code. Your output is one design document (section 8).
+## 2. The owner's request, in their words
 
-## 2. The owner and the first product
+> I want to build out a general software factory for me to adapt to related projects. I want to
+> base the initial idea off Warp Factory's Open Factory Standard (OFS) which describes the design
+> of their factory for large companies to work towards a general design. Their solution is a
+> deviation from what I want to build. They use a ticketing system to build incremental changes
+> coordinating across many engineers. Instead, my factory will only need to build out changes
+> requested by a handful of engineers. Furthermore, those changes will be larger in scope and give
+> the agents more freedom to implement drastic measures. The overall effect is roughly the same,
+> but I'm taking one step back and letting agents break down larger tasks into components that can
+> be worked on. The idea is to make the factory fairly dark will users providing the overall
+> design ideas, agents implementing them, providing feedback to the user, and request reviews
+> after large changes. A critical component is that the small tasks should be mergeable
+> automatically with verification done with static analysis, property testing, and formal
+> verification of algorithms so that the code is trust worthy. The agents then have free reign to
+> build out large features with pieces of trusted code. For this general factory, I want to use
+> GitHub to manage all of the implementation and tracking. I would like to have GitHub also handle
+> the feature requests, but I'm not sure how to exactly do that in a way that will make sense with
+> my workflow. I currently work with different agents to design a feature or update to a project
+> and then have implementer agents work out how to build it with me doing the reviews myself. My
+> goal is to reduce the number of reviews, make them more like high level decisions as the project
+> progresses, and have the code be more trustworthy (using the verification methods). I don't know
+> what's the best method to suggest features and have them be worked on in this architecture.
+> Perhaps the agents are good enough and the architecture is strong enough that I can make bold
+> feature implementations or changes with simple descriptions, and everything gets handled.
+> [...] A final point, I can have this set up running on a PC in my home 24/7 so a server
+> configuration is probably ideal. I also have subscriptions to Claude and Gemini which are the
+> primary way to create agents.
 
-The owner is one person with limited time. In their words: "Given the lack of time I will have to
-manually review all of the merges required to build such a project and the desire to try frontier
-coding techniques with agents, the software factory seemed an appropriate step to try."
+## 3. What the chair reads as fixed
 
-The first product is **PACT** (Plume Autonomous Capture Technology). The owner: "This is not
-really a capstone, but rather a NASA-approved flight experiment to the ISS. That means we're
-looking for strong rigor to show that the system will behave as expected."
+1. **Base it on OFS, then deviate.** Start from Warp's Open Factory Spec
+   (`docs/council/references/open-factory-spec.md`, then the primary sources it lists). Keep what
+   fits, change what does not, and say which is which.
+2. **Small team, large changes.** A handful of engineers. The unit of human intent is a large
+   change ("bold feature implementations or changes"), not a ticket. Agents decompose it.
+3. **Mostly dark.** Humans give design ideas. Agents implement, report back, and ask for review
+   after large changes. Fewer reviews, and the ones left should be high-level decisions.
+4. **Trusted components auto-merge.** Small component tasks merge with no human review when
+   verification passes: static analysis, property-based testing, and formal verification of
+   algorithms. Large features are assembled from trusted components.
+5. **GitHub for implementation and tracking.** The owner would like GitHub to hold feature
+   requests too, but does not know the right shape for it. This is an open design question.
+6. **Runs on one home PC, 24/7,** as a server. The owner's current machine runs Windows 11.
+   Whether the factory runs there, in WSL2, in a VM or on separate hardware is open.
+7. **Agents run on the owner's Claude and Gemini subscriptions,** not pay-per-token API keys, as
+   the primary path. Usage limits, terms of use, and which harnesses (for example Claude Code,
+   Gemini CLI, Antigravity) can run headless on a subscription are real constraints. Check them
+   against current primary sources.
 
-PACT is an ISS-attached external payload. It detects, segments and tracks industrial plumes in
-multispectral imagery with a neural detector, drives a single-axis elevation gimbal to keep plumes
-boresighted, stores science products with integrity checks, and exchanges authenticated commands
-and downlink with the station over a CCSDS link, with no real-time ground control. It includes
-fault detection and a latched SAFE mode.
+## 4. The central question
 
-An existing PACT repository is at `/home/owner/Plume-Autonomous-Classification-and-Tracking`
-(552 commits, Python `uv` workspace). You may read it, read-only, for **product context only**:
-what kind of system the factory must be able to build. It will not be continued. Useful entry
-points: `README.md`, `09-final-spec.md` (vision models only), `docs/requirements/vcrm.toml`,
-`docs/design/`, `docs/validation/`, `docs/adr/`.
+The owner asked it directly: **what is the best way to suggest features and have them worked on
+in this architecture?** Can a simple description of a bold change be enough, and if not, what is
+the least the human must provide, and when? Every design must answer this first and concretely:
+what the human writes, where in GitHub it lives, what the agents send back, what the human
+approves, and how that loop runs from idea to merged feature.
 
-## 3. Decisions the owner has already made
+## 5. Questions every design must cover
 
-Treat these as fixed. If you think one is a mistake, design to it anyway and say so in your
-"Disagreements with the brief" section.
+1. **Intake.** The shape of a feature request in GitHub (Issues, Discussions, Projects, a spec
+   file in a PR, something else) and why. How several engineers' requests coexist and conflict.
+2. **From idea to plan.** How agents turn a short description into a design and a decomposition,
+   what feedback they send the human, and which points need human approval.
+3. **Decomposition into trusted components.** What a component is, how it is sized, what contract
+   it carries (types, properties, pre/postconditions, proofs), and how components compose into a
+   feature.
+4. **Verification and the auto-merge rule.** Which checks, which tools, for which languages, and
+   what each one actually guarantees. What is realistic for formal verification today and what is
+   not. How agents are stopped from weakening or gaming the checks that judge them. What decides
+   auto-merge versus human review.
+5. **Human review.** When it happens ("after large changes"), what the human sees, and how the
+   factory makes those reviews high-level decisions instead of reading diffs.
+6. **Orchestration on a home server.** Runtime, process model, isolation of agent runs, crash
+   recovery, scheduling against subscription limits, secrets, and what the factory can never do.
+7. **Mapping to OFS.** Which OFS concepts you keep (factory.yaml, workers, blueprints, gates,
+   hooks, scorers, benchmarks), which you change, and which you drop.
+8. **Adapting to related projects.** What is generic, what each project supplies, and how a new
+   project is set up.
+9. **Measurement.** What the owner looks at to know the factory is working and to tune it.
+10. **Risks,** most serious first.
 
-1. **Clean rebuild.** PACT is rebuilt in a new repository against a new, complete spec.
-   `09-final-spec.md` covers only the vision models and will become a subset of the new spec.
-2. **The PACT spec is written after the factory is designed.** Owner: "Drafting the spec for PACT
-   will be something after the software factory is designed. That will be a long process in order
-   to ensure that the system the agents will design is sufficiently matching my intended goals."
-   Do not draft PACT's spec. Do design the process by which it gets drafted.
-3. **Agents draft, the owner approves.** Agents may propose architecture, requirements and design
-   changes. Nothing in the approved spec changes without the owner's approval.
-4. **Blank slate.** An earlier factory design exists at `/home/owner/software-factory`. The owner
-   was not consulted on its decisions and does not trust it. Do not read that directory. Design
-   from first principles and current practice.
-5. **Flight-grade rigor.** Strong verification is the point, even if the factory takes longer to
-   stand up.
-6. **Risk-based review.** Owner: "Modern in my case feels close to a dark factory but with the
-   addition of risk-based evaluation determining whether software gets auto-merged or sent to me
-   for review." Agents merge routine changes without the owner reading code. Changes to core
-   algorithms, the spec, and the checks themselves go to the owner.
-7. **Generic from the start.** The factory is a general tool; PACT is its first product. The
-   factory repository (`Hybrinter/software-factory`) "will eventually be copied to a new repo for
-   PACT software factory."
-8. **The owner tunes three things while the factory runs:** the product definition, the factory
-   itself (prompts, routing, checks, workflow), and cost and speed. The owner did **not** ask for
-   the factory to improve itself autonomously. The factory should give the owner the measurements
-   needed to tune it.
-9. **Python first.** Owner: "the codebase should be python-only for the initial design with the
-   opportunity to switch to rust for the most demanding functions to speed up overall operation."
-10. **Model routing.** Owner's words:
-    - "the best choice of agent will be opus 5.5 on medium for the vast majority of tasks."
-    - "For verification/evaluation of model performance, I want that done by fable 5.2 on medium
-      for the majority of tasks."
-    - "When harder tasks cause opus 5.5 to fail, increase the effort level to high and then xhigh.
-      If it fails beyond that, then switch to fable 5.2 on high. If that fails, I want an agent to
-      break down the task further."
-    - "If fable 5.2 is used for implementation, then gemini 4 neon should be used for evaluation."
+## 6. Constraints on the designers
 
-    Chair's reading: the builder is Claude Opus 5.5 at medium effort; the independent evaluator of
-    the builder's work is Claude Fable 5.2 at medium; the escalation ladder on builder failure is
-    Opus medium -> Opus high -> Opus xhigh -> Fable high -> decompose the task; and when Fable
-    builds, Gemini 4 Neon evaluates so the evaluator is never the same model as the builder.
-    Design to this ladder. Define precisely what "fail" means at each rung and what triggers the
-    next one.
-11. **Runtime and budget.** Owner: "The agents will be able run via claude code and I have the
-    equivalent of $8k of API spend." Gemini 4 Neon is reachable through Devin. Your design must
-    include a cost model showing how a product of PACT's size fits in that budget, and what the
-    factory does as the budget runs down.
+- Research current practice and verify load-bearing claims against primary sources. Cite URLs.
+  Separate what a source says from what you infer.
+- Be concrete: name tools, file formats and decision rules. When you choose between options, say
+  what you rejected and why in a sentence or two.
+- Prefer a design a small team can build and run on one home PC over one that is ideal in theory.
+- Every choice that is properly the owner's goes to the owner as a question. Do not settle it
+  silently.
+- Write only inside your own directory: `docs/council/fable/` or `docs/council/gemini/`. Do not
+  read the other designer's directory until a round tells you to. Do not edit anything else, do
+  not commit, and do not start subagents.
 
-## 4. Verification intent
+## 7. Council process
 
-Owner: "I will gain access to the hardware soon which means I'll be able to test how the code
-performs with HIL testing. Before doing HIL testing, I would also like to verify with SIL testing.
-These do not have to be hard setups and designed strictly to the common notion of HIL/SIL testing.
-I'm interested in a more dynamic approach for things like SIL testing where formal verification
-can reduce the amount of test points required as the code is already guaranteed to operate within
-certain bounds."
+Adapted from Theo Browne's `council` skill (`t3dotgg/tstack`, `skills/council/SKILL.md`, MIT):
+independent delegates from different providers, a score out of 10 every round, fresh rounds until
+every delegate is satisfied, and a fight against scope creep.
 
-So:
+**Round 1: independent position and clarifying questions.** Each designer works alone and writes
+a short position paper and its questions for the owner. Heavy design work waits until the owner
+answers.
 
-- Software-in-the-loop verification comes first; hardware-in-the-loop follows when hardware
-  arrives. Neither has to follow the conventional rigid form.
-- The owner wants formal verification and testing to work together: what is proved should shrink
-  what has to be tested. Your design should say concretely how proved bounds reduce the test
-  space, what tools make that practical for a Python codebase, and where it does not work.
-- The output must let the owner show NASA reviewers that the system will behave as expected.
-  Consider what evidence a flight-payload safety and software review expects, and how the factory
-  produces it as a by-product of normal work.
+**Owner clarification.** The chair merges both designers' questions into one list for the owner.
 
-## 5. Constraints and facts
+**Round 2 onward: design and debate.** Each designer reads the owner's answers and the other's
+latest work, then writes a revised design, a critique of the other's design, and scores for both.
+Rounds continue until both designers score the leading design at 9/10 or above, or report no
+remaining blocking objection. The chair checks with the owner if the designs keep growing without
+converging, or after five rounds.
 
-- **Compute.** Owner: "The factory can also train and evaluate models, although hardware
-  limitations (where the agents run) is important. This device for example does not have any CUDA
-  support and therefore cannot be used for model training." The factory must treat where a job
-  can run as a first-class concern: some work (model training, heavy simulation) cannot run on
-  the machine the agents run on.
-- **Hardware selection is done but deferred.** Owner: "I can provide the exact hardware now, but I
-  feel like that's a side tangent after the generalized software factory is finished." Do not
-  design around specific devices. Design so device specifics enter through the product spec.
-- **Hosting.** GitHub, account `Hybrinter`. The factory repo is private.
-- **Deadline.** Not given. State the assumption you make and how the design changes if the time
-  available is much shorter.
+**Scoring rubric.** Each criterion is scored out of 10. "Overall" is a judgment, not an average.
 
-## 6. Questions your design must answer
+| Criterion | What a 10 means |
+| --- | --- |
+| Fit | Matches the owner's workflow and goals in section 2, including the intake question. |
+| Trust | Code that auto-merges can genuinely be trusted, and the claims about what each check guarantees are honest. |
+| Autonomy | Human reviews are few, and those left are high-level decisions. |
+| Feasibility | A small team can build it and run it 24/7 on one home PC on Claude and Gemini subscriptions. |
+| Adaptability | Reusable across related projects with little per-project setup. |
 
-The owner asked directly: "I also want more meta questions answered like what does a spec look
-like (.md, .txt, etc) and what's contained inside?" Answer that fully, then the rest.
-
-1. **The spec.** What is a spec in this factory? File format(s), directory layout, the kinds of
-   item it holds, what each item contains, how items reference each other, how it is versioned,
-   and how a reader (human or agent) tells approved content from draft. Show a short worked
-   example of each item kind.
-2. **Spec drafting.** The process by which agents draft a complete product spec with the owner:
-   how they elicit intent, how they present drafts for approval so the owner's time is used well,
-   how ambiguity and conflict are surfaced, and how the owner knows the spec is complete enough
-   to build from.
-3. **Spec change while running.** How the owner changes the product definition mid-build and how
-   that propagates to work in progress and to code already merged.
-4. **Work decomposition.** How approved spec becomes tasks, who or what decomposes, how tasks are
-   sized, ordered and made independent, and what the "break the task down further" step at the
-   end of the escalation ladder does.
-5. **Orchestration.** What drives the pipeline: code, an agent, or a mix. How runs are isolated,
-   resumed after a crash, and run in parallel. How this works with agents invoked through Claude
-   Code.
-6. **Building.** What a builder agent receives, what it may touch, and what it must hand back.
-7. **Evaluation.** The full set of checks between a builder's change and a merge, in order, with
-   what each one catches. How the independent evaluator is kept independent. How you stop an
-   agent from weakening or gaming the checks that judge it.
-8. **Formal methods and simulation.** See section 4. Be specific about tools and about which
-   classes of PACT-like logic each suits (mode logic, command authentication, control loops,
-   estimators, image preprocessing, neural inference).
-9. **Machine-learning work.** How model training and evaluation fit the factory: data and split
-   custody, reproducibility, compute placement, and what "passing" means for a trained model.
-10. **Risk-based merge.** How risk is determined for a change, what is auto-merged, what goes to
-    the owner, what the owner sees when it does, and how the owner gains or loses trust in the
-    auto-merge path over time.
-11. **Hardware in the loop.** How hardware results enter the same evidence stream as software
-    results once hardware arrives.
-12. **Observability and tuning.** What is measured, where it is stored, and what the owner looks
-    at to tune the product definition, the factory, and cost and speed.
-13. **Security and safety of the factory itself.** Sandboxing, secrets, prompt injection, and
-    what an agent can never do.
-14. **Generic versus product-specific.** Where the line sits, and what copying the factory to a
-    PACT-specific repository involves.
-15. **Bootstrapping.** A phased build plan for the factory, with an exit test for each phase, and
-    the point at which the factory starts building PACT.
-
-## 7. How to work
-
-- Research current practice on the web (agentic software factories and "dark factory" reports,
-  spec-driven development, agent harness design, formal verification for Python, deterministic
-  simulation testing, flight-software assurance standards). Prefer primary sources. Cite what you
-  rely on, with URLs, and separate what a source reports from what you infer.
-- Prefer a design the owner can run alone on $8k over one that is ideal in theory.
-- Be concrete. Name tools, file formats and decision rules. Where you choose between
-  alternatives, say what you rejected and why in one or two sentences.
-- State every assumption you make about the owner's intent. The owner wants to be consulted, so
-  every choice that is properly theirs goes in the "Decisions for the owner" section with options
-  and your recommendation, instead of being settled silently.
-- Do not modify anything outside your own output directory.
-
-## 8. Deliverable
-
-One Markdown file, `design.md`, in the output directory named in your task. Structure:
-
-1. Summary (one page: the design in brief and the five choices that most shape it).
-2. Answers to the fifteen questions in section 6, in that order.
-3. Cost model against the $8k budget.
-4. Risks and failure modes of this design, most serious first.
-5. Decisions for the owner (each with options, your recommendation, and what it changes).
-6. Assumptions made.
-7. Disagreements with the brief, if any.
-8. Sources.
-
-Write for a reader who has not seen this brief. Define terms on first use.
+Score honestly. A low score with a clear reason is more useful than an inflated one. Never invent
+a score for the other designer; if you have not read their work, write "no score".
