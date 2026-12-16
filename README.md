@@ -4,5 +4,5 @@ A generic software factory: AI agents design, build and iterate a product toward
 deliverable. The owner approves what the product must do and reviews only the changes whose risk
 warrants it.
 
-Status: design phase. Two independent designs are being produced by a design council from
+Status: design phase. A new design is being developed from
 [`docs/council/brief.md`](docs/council/brief.md). No factory code exists yet.
