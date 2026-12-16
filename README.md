@@ -7,3 +7,6 @@ warrants it.
 Status: design settled. The council's merged design is
 [`docs/council/design.md`](docs/council/design.md), from the brief in
 [`docs/council/brief.md`](docs/council/brief.md). No factory code exists yet.
+
+Build progress follows the phases in section 3 of the design. Phase 0, the GitHub enforcement
+spike, is in [`ops/phase0/`](ops/phase0/README.md).

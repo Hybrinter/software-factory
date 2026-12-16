@@ -1,0 +1,49 @@
+# Phase 0: enforcement spike
+
+Scripts that set up and test the GitHub side of the factory (design section 3, phase 0). They
+use only the Python standard library and the `openssl` binary, and run inside WSL.
+
+Validation happens on branches of this repository: `sandbox/main` stands in for a target
+repository's `main`, and `sandbox/feature/**` for its `feature/**`.
+
+| Script | What it does | Needs |
+| --- | --- | --- |
+| `create_apps.py` | Creates and installs the `factory-agent` and `factory-gate` GitHub Apps through a local page at `http://localhost:8765/` | The owner's browser |
+| `apply_rulesets.py` | Creates or updates the `sandbox-main` and `sandbox-feature` rulesets | `GH_OWNER_TOKEN` |
+| `enforcement_test.py` | Acts as both Apps and the owner, and checks that GitHub refuses or allows each step as the design requires | `GH_OWNER_TOKEN` |
+| `ghapp.py` | App authentication and a small REST client, shared by the others | |
+
+App records and private keys live in `~/.config/software-factory/apps/` inside WSL. Keys are
+written with mode 0600 and never printed.
+
+## Running
+
+From Windows, with the owner signed in to `gh`:
+
+```sh
+GH_OWNER_TOKEN="$(gh auth token)" WSLENV=GH_OWNER_TOKEN wsl.exe -- bash -lc \
+  'cd /mnt/c/Users/<you>/source/software-factory/ops/phase0 && python3 enforcement_test.py --owner Hybrinter --repo software-factory'
+```
+
+Each run creates a new `sandbox/feature/p0-<stamp>` branch and two pull requests. The feature
+branch cannot be deleted while the `sandbox-feature` ruleset is active; that is one of the
+things the test checks.
+
+## Result on 2026-12-16
+
+21 of 21 steps behaved as required on a public repository under a free personal account, so no
+fallback from the design was needed.
+
+- Refused: a direct push, a force-push and a deletion of the feature branch (for both Apps and
+  for the owner); a workflow file pushed by either App; a merge with no `factory/gate` check; a
+  `factory/gate` status or check run from the agent App; a merge on a look-alike `factory/gate`
+  status posted by another source; a merge into the trunk without the owner's review.
+- Allowed: the agent App creating the feature branch; the gate App merging a green PR with no
+  approval; the owner approving an App-authored PR into the trunk, which then merged.
+
+One finding for the design: the gate App can post an approving review on a PR the agent App
+opened. Only the code-owner requirement stopped that review from unlocking the trunk, so the
+trunk ruleset must require code-owner review, not just one approval.
+
+Not yet tested from the phase 0 exit test: both CLIs completing a headless task after an
+unattended reboot.
