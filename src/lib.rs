@@ -4,12 +4,14 @@ mod bisect;
 mod bracket;
 mod newton;
 mod poly;
+mod polyroot;
 mod secant;
 
 pub use bisect::bisect;
 pub use bracket::bracket;
 pub use newton::newton;
 pub use poly::{derivative, horner};
+pub use polyroot::poly_root;
 pub use secant::secant;
 
 /// Why a root could not be found.
