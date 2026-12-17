@@ -3,7 +3,10 @@
     GH_OWNER_TOKEN=... python ops/phase5/exit_test.py --stamp MMDD-HHMM [stage ...]
 
 Stages, in order: seed, data, init, correct, contract, doctor, analysis, verify, tamper,
-explore, audit. Each can be run again with the same stamp; what is done is not redone.
+explore, audit, upkeep. Each can be run again with the same stamp; what is done is not
+redone. A component that the contract keeps for the owner stops the `analysis` stage until
+it is run again with `--reviewed <pull request>`, which is how whoever runs this says that
+the diff was read.
 
 The two halves of the phase's exit test:
 
@@ -19,14 +22,16 @@ The two halves of the phase's exit test:
    again with new seeds, and fits the same line itself from the data. `tamper` changes
    one digit of the committed report by hand and asks for that to be merged.
 
-`explore` files an explore request. `audit` reads the audit archive.
+`explore` files an explore request. `audit` reads the audit archive. `upkeep` runs the
+nightly stage once and prints the week's report.
 
 The daemon and the gate under test are the systemd service `ops/phase4/install.sh`
 installs. This script never runs an agent or the gate itself, except through the
 commands an owner would type (`factory init`, `factory propose`, `factory doctor`,
 `factory data check`, `factory gate check`, `factory audit`). As the owner, with the
 owner's token, it files two requests, edits two files in the browser's stead, and
-approves four pull requests. It reads no diff.
+approves the contract, the brief, each component named with `--reviewed`, the evidence
+report and the hand-edited report.
 """
 
 from __future__ import annotations
@@ -150,6 +155,7 @@ class Live:
         self.owner = Patient(self.target.repo, self.token)
         self.agent_bot, self.gate_bot = App("agent").bot_login, App("gate").bot_login
         self.failed = 0
+        self.reviewed: set[int] = set()
         RESULTS.mkdir(exist_ok=True)
         self.path = RESULTS / f"{stamp}.json"
         self.record = json.loads(self.path.read_text()) if self.path.exists() else {
@@ -157,7 +163,9 @@ class Live:
 
     # -- helpers -----------------------------------------------------------------------
     def save(self) -> None:
-        self.path.write_text(json.dumps(self.record, indent=2) + "\n")
+        # Nothing recorded here names the account this ran as.
+        text = json.dumps(self.record, indent=2).replace(str(Path.home()), "~")
+        self.path.write_text(text + "\n")
 
     def note(self, ok: bool, name: str, detail: str = "") -> bool:
         detail = detail.replace(str(Path.home()), "~")
@@ -180,9 +188,16 @@ class Live:
                 ) -> tuple[int, str]:
         """One of the factory's commands, as the owner would type it."""
         self.say("$ factory " + " ".join(args))
-        done = subprocess.run([sys.executable, "-m", "factory.cli", *args], text=True,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              env={**os.environ, **(env or {})}, timeout=timeout)
+        for attempt in range(6):
+            done = subprocess.run([sys.executable, "-m", "factory.cli", *args], text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  env={**os.environ, **(env or {})}, timeout=timeout)
+            away = any(text in done.stdout for text in (
+                "Could not resolve host", "name resolution", "UNEXPECTED_EOF", "read operation timed out"))
+            if done.returncode == 0 or not away or attempt == 5:
+                break
+            self.say("GitHub could not be reached; the command is run again")
+            time.sleep(20)
         return done.returncode, done.stdout.strip()
 
     def workshop(self) -> Workshop:
@@ -533,6 +548,32 @@ class Live:
             self.record.setdefault("bodies", {})[what] = pull.get("body") or ""
             self.approve(number, what)
 
+    def review(self, request: st.RequestState, decision: st.Decision) -> bool:
+        """A component the contract does not let merge alone. The gate has passed it; it
+        waits for the owner's review of its own pull request. This script approves only
+        a pull request named with --reviewed, which is how whoever runs it says that the
+        diff was read."""
+        state = next(c for c in self.store.components(TARGET, request.slug)
+                     if c.component == decision.component)
+        pull = self.owner.pull(state.pr)
+        head = pull["head"]["sha"]
+        if any(o["number"] == state.pr and o.get("head") == head for o in self.record["owner"]):
+            return True
+        why = " ".join(line.strip("- ") for line in decision.detail.splitlines()[1:] if line)
+        if state.pr not in self.reviewed:
+            self.say(f"** component `{decision.component}` passed every check and waits for "
+                     f"the owner's review of #{state.pr}: {why}. Read it, then run this stage "
+                     f"again with --reviewed {state.pr}")
+            return False
+        self.note(True, f"component `{decision.component}` waits for the owner's review, as "
+                  "the contract says", f"#{state.pr}: {why}")
+        return self.approve(state.pr, f"component `{decision.component}` after reading it"
+                            ) is not None
+
+    def reviewed_components(self) -> list[str]:
+        return [step["name"].split("`")[1] for step in self.record["steps"]
+                if step["name"].startswith("component `") and "waits for the owner" in step["name"]]
+
     def follow(self, key: str, limit_minutes: int) -> bool:
         seen = None
         deadline = time.time() + limit_minutes * 60
@@ -554,9 +595,14 @@ class Live:
                                  f"{request.state} after {took / 60:.0f} minutes: {request.note}")
             decisions = [d for d in self.store.decisions(TARGET, request.slug)
                          if d.state in (st.D_OPEN, st.D_MANUAL, st.D_REVIEW)] if request else []
-            if decisions:
+            reviews = [d for d in decisions if d.state == st.D_REVIEW and d.cause == "review_mode"]
+            if len(reviews) < len(decisions):
+                other = next(d for d in decisions if d not in reviews)
                 return self.note(False, "the run needs a decision this script does not take",
-                                 f"{decisions[0].cause}: {decisions[0].detail[:300]}")
+                                 f"{other.cause}: {other.detail[:300]}")
+            for decision in reviews:
+                if not self.review(request, decision):
+                    return False
             if request:
                 self.owner_acts(request)
             time.sleep(3)
@@ -576,8 +622,12 @@ class Live:
             return
         slug, trunk = request.slug, self.target.trunk
         touches = [t["kind"] for t in self.store.touches(TARGET, slug)]
-        self.note(touches == ["gate1", "gate2"], "the owner was needed twice: the brief and "
-                  "the report", f"touches: {touches}")
+        between = touches[1:-1]
+        self.note(touches[:1] == ["gate1"] and touches[-1:] == ["gate2"]
+                  and len(between) == len(self.reviewed_components())
+                  and set(between) <= {"decision"},
+                  "the owner was needed for the brief, for each component the contract keeps "
+                  "for the owner, and for the report", f"touches: {touches}")
         components = self.store.components(TARGET, slug)
         runs = self.store.runs(TARGET, slug)
         self.note(bool(components) and all(c.state == st.MERGED for c in components),
@@ -589,7 +639,8 @@ class Live:
 
         brief = self.record.get("bodies", {}).get("the brief", "")
         section = brief.partition("what only you can judge")[2].partition("\n## ")[0]
-        judged = re.findall(r"^\| ([A-Z][A-Z0-9]{0,5}) \| (.+?) \|$", section, re.M)
+        judged = [(row, text) for row, text in re.findall(
+            r"^\| ([A-Z][A-Z0-9]{0,5}) \| (.+?) \|$", section, re.M) if row != "ID"]
         self.note(bool(judged),
                   "the brief says which conclusions only the owner can judge",
                   "; ".join(f"{row}: {text[:160]}" for row, text in judged))
@@ -731,7 +782,7 @@ class Live:
         self.record["findings"] = findings
         self.save()
         self.note(bool(findings) and "Theil" in findings,
-                  "the reply holds the findings and a proposed follow-up",
+                  "the reply holds the findings and says what to file next, if anything",
                   f"{len(comments)} comment(s); the findings are {len(findings)} characters: "
                   + " ".join(findings.split())[:700])
         runs = self.store.runs(TARGET, slug)
@@ -782,15 +833,41 @@ class Live:
                   f"files {sorted(p.name for p in where.iterdir())}")
 
 
+    # -- stage: upkeep -----------------------------------------------------------------
+    def upkeep(self) -> None:
+        """What the daemon does on its own each night and each week, run here once."""
+        code, out = self.factory("gate", "nightly", "--target", TARGET, "--no-doctor", "--json")
+        try:
+            found = json.loads(out.splitlines()[-1])
+        except (IndexError, json.JSONDecodeError):
+            found = {}
+        trunk = next((b for b in found.get("branches", [])
+                      if b["branch"] == self.target.trunk), {})
+        rebuilt = [c for c in trunk.get("checks", []) if c["id"] == "report"]
+        self.note(code == 0 and bool(rebuilt) and all(c["passed"] for c in rebuilt),
+                  "the nightly stage rebuilds the report that is on the trunk",
+                  f"{trunk.get('branch')} at {str(trunk.get('commit'))[:10]}, seed "
+                  f"{trunk.get('seed')}: " + ", ".join(
+                      f"{c['id']} {'passed' if c['passed'] else 'FAILED'} ({c['seconds']:.0f}s)"
+                      for c in trunk.get("checks", [])))
+        code, out = self.factory("report")
+        line = next((text for text in out.splitlines() if "exploration(s)" in text), "")
+        self.note(code == 0 and bool(line), "the weekly report counts explorations apart",
+                  line.strip()[:300])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--stamp", default=time.strftime("%m%d-%H%M"))
     parser.add_argument("--minutes", type=int, default=180)
+    parser.add_argument("--reviewed", type=int, action="append", default=[],
+                        help="a component's pull request whose diff was read; repeatable")
     parser.add_argument("stages", nargs="*", default=[
         "seed", "data", "init", "correct", "contract", "doctor", "analysis", "verify",
-        "tamper", "explore", "audit"])
+        "tamper", "explore", "audit", "upkeep"])
     args = parser.parse_args()
     live = Live(args.stamp)
+    live.reviewed = set(args.reviewed)
     print(f"stamp {args.stamp}", flush=True)
     for stage in args.stages:
         live.say(f"== {stage}")
@@ -800,6 +877,9 @@ def main() -> int:
             getattr(live, stage)()
         if live.failed and stage in ("seed", "data", "init", "contract", "analysis"):
             break  # what follows needs it
+        request = live.request(stage) if stage in ("analysis", "explore") else None
+        if stage in ("analysis", "explore") and (request is None or request.state != st.R_DONE):
+            break  # it waits for whoever runs this
     live.record["seconds"]["everything"] = round(time.time() - live.record["started"])
     live.save()
     print(f"{live.failed} failed", flush=True)

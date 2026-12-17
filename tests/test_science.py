@@ -831,3 +831,36 @@ def test_the_gate_archives_a_decision_for_a_repository_that_asks(lab, tmp_path, 
     assert [c["id"] for c in manifest["checks"]] == ["lint", "tests", "props", "report"]
     assert manifest["checks"][0]["log"] == "logs/01-lint.log" and manifest["tools"]["python"]
     assert "**Owner change**" in (where / "verdict.md").read_text()
+
+
+# -- what leaves the machine ---------------------------------------------------------------
+
+def test_nothing_sent_to_github_names_the_home_directory(monkeypatch):
+    from factory import github
+
+    sent = []
+
+    class Answer:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    def urlopen(request, timeout=None):
+        sent.append(json.loads(request.data))
+        return Answer()
+
+    monkeypatch.setattr(github.urllib.request, "urlopen", urlopen)
+    home = str(Path.home())
+    github.call("PATCH", "/repos/o/r/pulls/1", token="t", body={
+        "body": f"kept under `{home}/.local/state/software-factory/audit/x`",
+        "labels": [f"{home}/a", "plain"], "draft": False, "count": 3})
+    assert sent == [{"body": "kept under `~/.local/state/software-factory/audit/x`",
+                     "labels": ["~/a", "plain"], "draft": False, "count": 3}]
+    assert home not in json.dumps(github.public({"deep": [{"er": f"at {home}"}]}))

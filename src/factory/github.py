@@ -40,6 +40,21 @@ def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
+def public(value: Any) -> Any:
+    """The same value with this account's home directory written as `~`.
+
+    Paths under the home directory name the account the factory runs as. That is
+    nobody's business on GitHub, so nothing this module sends carries one."""
+    home = str(Path.home())
+    if isinstance(value, str):
+        return value.replace(home, "~") if len(home) > 1 else value
+    if isinstance(value, dict):
+        return {key: public(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [public(item) for item in value]
+    return value
+
+
 def call(method: str, path: str, *, token: str | None = None, body: Any = None,
          accept: str = "application/vnd.github+json") -> tuple[int, Any]:
     """One API call. Returns (status, parsed body); never raises on an HTTP error."""
@@ -50,7 +65,7 @@ def call(method: str, path: str, *, token: str | None = None, body: Any = None,
         headers["Authorization"] = f"Bearer {token}"
     data = None
     if body is not None:
-        data = json.dumps(body).encode()
+        data = json.dumps(public(body)).encode()
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
