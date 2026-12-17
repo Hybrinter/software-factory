@@ -1,8 +1,10 @@
 //! Small root-finding routines.
 
 mod bisect;
+mod newton;
 
 pub use bisect::bisect;
+pub use newton::newton;
 
 /// Why a root could not be found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
