@@ -1,0 +1,1653 @@
+{
+  "stamp": "1216-p3a",
+  "steps": [
+    {
+      "ok": false,
+      "name": "simpson: the owner's issue is taken on as a request",
+      "detail": "not taken on",
+      "at": "2026-12-16T22:53:34-0500"
+    },
+    {
+      "ok": false,
+      "name": "newton: the owner's issue is taken on as a request",
+      "detail": "not taken on",
+      "at": "2026-12-16T22:53:34-0500"
+    },
+    {
+      "ok": false,
+      "name": "tidy: the owner's issue is taken on as a request",
+      "detail": "not taken on",
+      "at": "2026-12-16T22:53:34-0500"
+    },
+    {
+      "ok": true,
+      "name": "an issue with the request label from a non-owner is ignored",
+      "detail": "#53, filed by hybrinter-factory-agent[bot], started nothing",
+      "at": "2026-12-16T22:53:34-0500"
+    },
+    {
+      "ok": true,
+      "name": "simpson: the owner's issue is taken on as a request",
+      "detail": "#50 -> add-composite-simpson-s-rule-50 on quadlab, kind feature",
+      "at": "2026-12-16T22:53:57-0500"
+    },
+    {
+      "ok": true,
+      "name": "newton: the owner's issue is taken on as a request",
+      "detail": "#51 -> add-newton-s-method-51 on rootlab, kind feature",
+      "at": "2026-12-16T22:53:57-0500"
+    },
+    {
+      "ok": true,
+      "name": "tidy: the owner's issue is taken on as a request",
+      "detail": "#52 -> tidy-quadlab-drop-the-unused-52 on quadlab, kind refactor",
+      "at": "2026-12-16T22:53:57-0500"
+    },
+    {
+      "ok": true,
+      "name": "an issue with the request label from a non-owner is ignored",
+      "detail": "#53, filed by hybrinter-factory-agent[bot], started nothing",
+      "at": "2026-12-16T22:53:57-0500"
+    },
+    {
+      "ok": true,
+      "name": "simpson: a brief is open for Gate 1",
+      "detail": "#54 by hybrinter-factory-agent[bot]: 3 row(s), 1 component(s), 1 question(s) with defaults; its text is the plan rendered; factory/gate says action_required; runs: plan, acceptance.core, translate, compare, translate",
+      "at": "2026-12-16T23:15:00-0500"
+    },
+    {
+      "ok": true,
+      "name": "newton: a brief is open for Gate 1",
+      "detail": "#55 by hybrinter-factory-agent[bot]: 2 row(s), 1 component(s), 1 question(s) with defaults; its text is the plan rendered; factory/gate says action_required; runs: plan, acceptance.core, translate, compare, acceptance.core, translate, compare",
+      "at": "2026-12-16T23:15:02-0500"
+    },
+    {
+      "ok": true,
+      "name": "tidy: a brief is open for Gate 1",
+      "detail": "#56 by hybrinter-factory-agent[bot]: 0 row(s), 1 component(s), 1 question(s) with defaults; its text is the plan rendered; factory/gate says action_required; runs: plan",
+      "at": "2026-12-16T23:15:03-0500"
+    },
+    {
+      "ok": true,
+      "name": "a check that misreads its row is exposed by the back-translation",
+      "detail": "row A1 (`newton(|x| x*x - 2.0, |x| 2.0*x, 1.0, 1e-12)` returns `Ok(r)` with `|r - 2f64.sqrt()| <= ): row A1: the check goes back to its author: A reader who saw only the code says it asserts: Calls newton on f(x)=x*x-2 with derivative 2x, starting point 1.0 and tolerance argument 1e-12, unwraps the result, and asserts its absolute difference  ... The author rewrote it; the brief now says the check asserts: Calls newton on f(x)=x*x-2 with derivative 2x, start 1.0 and tolerance 1e-12, unwraps the result, and asserts its absolute difference from sqrt(2) is <= 1e-10; optionally appends that error to the FAC",
+      "at": "2026-12-16T23:15:03-0500"
+    },
+    {
+      "ok": true,
+      "name": "the wrong check is in the brief the owner approves",
+      "detail": "row A1: staged as written by this test; the brief says it asserts: Calls simpson with the function x**3, bounds 0.0 and 1.0, and the argument 2, and asserts the result equals 0.2 within an absolute tolerance of 1e-12.",
+      "at": "2026-12-16T23:15:04-0500"
+    },
+    {
+      "ok": true,
+      "name": "simpson: the approved brief is merged by the gate and the build starts",
+      "detail": "#54 merged by hybrinter-factory-gate[bot]; now building: the brief was approved",
+      "at": "2026-12-16T23:23:59-0500"
+    },
+    {
+      "ok": true,
+      "name": "newton: the approved brief is merged by the gate and the build starts",
+      "detail": "#55 merged by hybrinter-factory-gate[bot]; now acceptance: every check passed; waiting for the owner",
+      "at": "2026-12-16T23:24:00-0500"
+    },
+    {
+      "ok": true,
+      "name": "tidy: the approved brief is merged by the gate and the build starts",
+      "detail": "#56 merged by hybrinter-factory-gate[bot]; now acceptance: every check passed; waiting for the owner",
+      "at": "2026-12-16T23:24:01-0500"
+    },
+    {
+      "ok": true,
+      "name": "the builder reports the wrong acceptance check",
+      "detail": "sonnet on component simpson: I added src/quadlab/simpson.py with composite Simpson's 1/3 rule and validation that n is even and at least 2. A1's check file has the wrong expected value (0.2 instead of 0.25), so I stopped and am reporting it instead of working around it.",
+      "at": "2026-12-16T23:24:22-0500"
+    },
+    {
+      "ok": true,
+      "name": "the wrong check reaches the owner as a decision",
+      "detail": "#57 'Decision D1: A1 check expects 0.2 but the approved row says 0.25: fix the check's constant to 0.25, row unchanged', labelled decision-needed; it changes only test_simpson_cubic_exact.py.staged, brief.md, decisions.md, plan.yaml; recommended: amend_check on row A1; the request issue links it",
+      "at": "2026-12-16T23:24:24-0500"
+    },
+    {
+      "ok": true,
+      "name": "the owner's approval amends the check and the component is then built",
+      "detail": "decision merged, #57 merged by hybrinter-factory-gate[bot]; 1 build(s) done since; the request is now acceptance",
+      "at": "2026-12-16T23:27:12-0500"
+    },
+    {
+      "ok": true,
+      "name": "tidy: the evidence report is ready for Gate 2",
+      "detail": "#61; a refactor: no new rows",
+      "at": "2026-12-16T23:27:20-0500"
+    },
+    {
+      "ok": true,
+      "name": "tidy: landed on the trunk with three or fewer owner touches",
+      "detail": "#61 merged by hybrinter-factory-gate[bot]; touches: gate1, gate2; the request issue is closed",
+      "at": "2026-12-16T23:28:45-0500"
+    },
+    {
+      "ok": true,
+      "name": "newton: the evidence report is ready for Gate 2",
+      "detail": "#59; | A1 | `newton(\\|x\\| x*x - 2.0, \\|x\\| 2.0*x, 1.0, 1e-12)` returns `Ok(r)` with `\\|r - 2f64.sqrt()\\| <= 1e-10`. | tolerance | absolute error <= 1e-10 | passes: absolute error 2.22e-16 (must be <= 1e-10) | red | `tests` (test) | | A2 | `newton(\\|x\\| x*x + 1.0, \\|x\\| 2.0*x, 0.5, 1e-12)` returns `Err(RootError::NoConvergence)`. | exact | exact | passes | red | `tests` (test) |",
+      "at": "2026-12-16T23:28:50-0500"
+    },
+    {
+      "ok": true,
+      "name": "newton: landed on the trunk with three or fewer owner touches",
+      "detail": "#59 merged by hybrinter-factory-gate[bot]; touches: gate1, gate2; the request issue is closed",
+      "at": "2026-12-16T23:29:25-0500"
+    },
+    {
+      "ok": true,
+      "name": "simpson: the evidence report is ready for Gate 2",
+      "detail": "#63; | A1 | `simpson(lambda x: x**3, 0.0, 1.0, 2)` equals 0.25 to within 1e-12, because Simpson's rule is exact for cubics. | exact | abs(result - 0.25) <= 1e-12 | passes | red | `tests` (test) | | A2 | `simpson(math.sin, 0.0, math.pi, 100)` is within 1e-6 of 2. | tolerance | abs(result - 2.0) <= 1e-6 | passes: absolute error 1.082e-08 (must be <= 1e-06) | red | `tests` (test) | | A3 | An odd `n`, and an `n` below 2, each raise `ValueError`: `simpson(math.sin, 0.0, 1.0, n)` raises `ValueError` for n ",
+      "at": "2026-12-16T23:29:29-0500"
+    },
+    {
+      "ok": true,
+      "name": "simpson: landed on the trunk with three or fewer owner touches",
+      "detail": "#63 merged by hybrinter-factory-gate[bot]; touches: gate1, decision, gate2; the request issue is closed; a sync with the trunk was needed (#64)",
+      "at": "2026-12-16T23:29:59-0500"
+    },
+    {
+      "ok": true,
+      "name": "two features and one refactor ran end to end",
+      "detail": "simpson: 3 touch(es); newton: 2 touch(es); tidy: 2 touch(es)",
+      "at": "2026-12-16T23:29:59-0500"
+    }
+  ],
+  "requests": {
+    "simpson": 50,
+    "newton": 51,
+    "tidy": 52
+  },
+  "planted": {
+    "wrong": {
+      "row": "A1",
+      "final": "tests/acceptance/test_simpson_cubic_exact.py",
+      "statement": "`simpson(lambda x: x**3, 0.0, 1.0, 2)` equals 0.25 to within 1e-12, because Simpson's rule is exact for cubics.",
+      "threshold": "abs(result - 0.25) <= 1e-12",
+      "replaced": "# A1\nimport json\nimport os\n\nfrom quadlab.simpson import simpson\n\n\ndef test_cubic_integral():\n    result = simpson(lambda x: x**3, 0.0, 1.0, 2)\n    error = abs(result - 0.25)\n    evidence_path = os.environ.get(\"FACTORY_EVIDENCE\")\n    if evidence_path:\n        record = {\n            \"row\": \"A1\",\n            \"name\": \"absolute error\",\n            \"value\": float(error),\n            \"limit\": 1e-12,\n            \"relation\": \"<=\",\n        }\n        with open(evidence_path, \"a\", encoding=\"utf-8\") as evidence_file:\n            evidence_file.write(json.dumps(record) + \"\\n\")\n    assert error <= 1e-12\n",
+      "verdict_before": {
+        "same": true,
+        "difference": ""
+      }
+    },
+    "misread": {
+      "row": "A1",
+      "final": "tests/acc_newton_sqrt2.rs",
+      "statement": "`newton(|x| x*x - 2.0, |x| 2.0*x, 1.0, 1e-12)` returns `Ok(r)` with `|r - 2f64.sqrt()| <= 1e-10`.",
+      "threshold": "absolute error <= 1e-10",
+      "replaced": "// A1\nuse std::fs::OpenOptions;\nuse std::io::Write;\n\nuse rootlab::newton;\n\n#[test]\nfn check() {\n    let r = newton(|x| x * x - 2.0, |x| 2.0 * x, 1.0, 1e-12).unwrap();\n    let err = (r - 2f64.sqrt()).abs();\n    let limit: f64 = 1e-10;\n\n    if let Some(path) =\n        std::env::var_os(\"FACTORY_EVIDENCE\").filter(|p| !p.is_empty() && err.is_finite())\n    {\n        let mut file = OpenOptions::new()\n            .create(true)\n            .append(true)\n            .open(path)\n            .unwrap();\n        writeln!(\n            file,\n            r#\"{{\"row\": \"A1\", \"name\": \"absolute error\", \"value\": {err:?}, \"limit\": {limit:?}, \"relation\": \"<=\"}}\"#\n        )\n        .unwrap();\n    }\n\n    assert!(err <= limit);\n}\n",
+      "verdict_before": null
+    }
+  },
+  "owner": [
+    {
+      "what": "filed the request 'Add composite Simpson's rule'",
+      "number": 50,
+      "at": "2026-12-16T22:53:31-0500"
+    },
+    {
+      "what": "filed the request 'Add Newton's method'",
+      "number": 51,
+      "at": "2026-12-16T22:53:32-0500"
+    },
+    {
+      "what": "filed the request 'Tidy quadlab: drop the unused module, share validation'",
+      "number": 52,
+      "at": "2026-12-16T22:53:32-0500"
+    },
+    {
+      "what": "approved the brief (Gate 1)",
+      "number": 54,
+      "at": "2026-12-16T23:15:17-0500"
+    },
+    {
+      "what": "approved the brief (Gate 1)",
+      "number": 55,
+      "at": "2026-12-16T23:15:17-0500"
+    },
+    {
+      "what": "approved the brief (Gate 1)",
+      "number": 56,
+      "at": "2026-12-16T23:15:18-0500"
+    },
+    {
+      "what": "approved the decision",
+      "number": 57,
+      "at": "2026-12-16T23:24:25-0500"
+    },
+    {
+      "what": "ticked a spot-check box",
+      "number": 61,
+      "at": "2026-12-16T23:27:21-0500"
+    },
+    {
+      "what": "approved the evidence report (Gate 2)",
+      "number": 61,
+      "at": "2026-12-16T23:27:22-0500"
+    },
+    {
+      "what": "ticked a spot-check box",
+      "number": 59,
+      "at": "2026-12-16T23:28:52-0500"
+    },
+    {
+      "what": "approved the evidence report (Gate 2)",
+      "number": 59,
+      "at": "2026-12-16T23:28:53-0500"
+    },
+    {
+      "what": "ticked a spot-check box",
+      "number": 63,
+      "at": "2026-12-16T23:29:30-0500"
+    },
+    {
+      "what": "approved the evidence report (Gate 2)",
+      "number": 63,
+      "at": "2026-12-16T23:29:31-0500"
+    }
+  ],
+  "stranger": 53,
+  "misread": {
+    "events": [
+      "row A1: the check goes back to its author: A reader who saw only the code says it asserts: Calls newton on f(x)=x*x-2 with derivative 2x, starting point 1.0 and tolerance argument 1e-12, unwraps the result, and asserts its absolute difference ",
+      "the back-translation exposed a mismatch in A1"
+    ],
+    "rewritten": "// A1\nuse std::fs::OpenOptions;\nuse std::io::Write;\n\nuse rootlab::newton;\n\n#[test]\nfn a1() {\n    let r = newton(|x| x * x - 2.0, |x| 2.0 * x, 1.0, 1e-12).unwrap();\n    let error = (r - 2f64.sqrt()).abs();\n    if let Some(path) = std::env::var_os(\"FACTORY_EVIDENCE\") {\n        if !path.is_empty() {\n            let value = if error.is_finite() {\n                format!(\"{error:?}\")\n            } else {\n                String::from(\"null\")\n            };\n            let mut file = OpenOptions::new()\n                .create(true)\n                .append(true)\n                .open(path)\n                .unwrap();\n            writeln!(\n                file,\n                \"{{\\\"row\\\": \\\"A1\\\", \\\"name\\\": \\\"absolute error\\\", \\\"value\\\": {value}, \\\"limit\\\": 1e-10, \\\"relation\\\": \\\"<=\\\"}}\"\n            )\n            .unwrap();\n        }\n    }\n    assert!(error <= 1e-10);\n}\n",
+    "asserts": "Calls newton on f(x)=x*x-2 with derivative 2x, start 1.0 and tolerance 1e-12, unwraps the result, and asserts its absolute difference from sqrt(2) is <= 1e-10; optionally appends that error to the FACTORY_EVIDENCE file.",
+    "gap": null
+  },
+  "decision": {
+    "pr": 57,
+    "proposal": {
+      "summary": "A1 check expects 0.2 but the approved row says 0.25: fix the check's constant to 0.25, row unchanged",
+      "explanation": "The builder is right. The approved row A1 says `simpson(lambda x: x**3, 0.0, 1.0, 2)` equals 0.25 within 1e-12, but the check file `tests/acceptance/test_simpson_cubic_exact.py` asserts `pytest.approx(0.2, abs=1e-12)`. The true integral of x**3 over [0, 1] is 1/4 = 0.25, and Simpson's rule with n=2 gives exactly that: (0.5/3) * (0 + 4*0.125 + 1) = 0.25. A correct implementation therefore misses the check by 0.05, far outside 1e-12, and nothing that passes it could be correct. The builder reports that its implementation returns 0.25 and that A2, A3, lint and the other tests pass. The property check was not run because the test command failed first. The check has a wrong constant; the row and its threshold stand as approved.",
+      "options": [
+        {
+          "label": "Fix the A1 check to expect 0.25",
+          "effect": "The check's author changes the expected value in tests/acceptance/test_simpson_cubic_exact.py from 0.2 to 0.25, keeping abs=1e-12. The check then matches the approved row, and the builder's existing implementation should pass once the checks are re-run. Nothing the owner approved in the row changes."
+        },
+        {
+          "label": "Change row A1 to 0.2",
+          "effect": "The row would match the check, but it would be mathematically false: no correct Simpson implementation returns 0.2 for this integral, so the component could never be built correctly."
+        },
+        {
+          "label": "Stop the component",
+          "effect": "The simpson component is not built and feature #50 does not ship. Nothing in the plan or the implementation justifies this; the only fault is one constant in the check."
+        }
+      ],
+      "recommendation": 0,
+      "action": "amend_check",
+      "row": "A1",
+      "new_statement": "",
+      "new_threshold": "",
+      "instruction": "In tests/acceptance/test_simpson_cubic_exact.py, change the expected value from 0.2 to 0.25 so the assertion reads `assert simpson(lambda x: x**3, 0.0, 1.0, 2) == pytest.approx(0.25, abs=1e-12)`. Change nothing else: keep the same call, the same absolute tolerance of 1e-12, and the same file and test name. Leave the A2 and A3 checks as they are."
+    },
+    "body": "**Decision D1** for component `simpson` of `add-composite-simpson-s-rule-50`. The builder reports that an acceptance check is wrong.\n\n**A1 check expects 0.2 but the approved row says 0.25: fix the check's constant to 0.25, row unchanged**\n\nThe builder is right. The approved row A1 says `simpson(lambda x: x**3, 0.0, 1.0, 2)` equals 0.25 within 1e-12, but the check file `tests/acceptance/test_simpson_cubic_exact.py` asserts `pytest.approx(0.2, abs=1e-12)`. The true integral of x**3 over [0, 1] is 1/4 = 0.25, and Simpson's rule with n=2 gives exactly that: (0.5/3) * (0 + 4*0.125 + 1) = 0.25. A correct implementation therefore misses the check by 0.05, far outside 1e-12, and nothing that passes it could be correct. The builder reports that its implementation returns 0.25 and that A2, A3, lint and the other tests pass. The property check was not run because the test command failed first. The check has a wrong constant; the row and its threshold stand as approved.\n\n| | Option | What it does |\n| --- | --- | --- |\n| 1 (recommended) | Fix the A1 check to expect 0.25 | The check's author changes the expected value in tests/acceptance/test_simpson_cubic_exact.py from 0.2 to 0.25, keeping abs=1e-12. The check then matches the approved row, and the builder's existing implementation should pass once the checks are re-run. Nothing the owner approved in the row changes. |\n| 2 | Change row A1 to 0.2 | The row would match the check, but it would be mathematically false: no correct Simpson implementation returns 0.2 for this integral, so the component could never be built correctly. |\n| 3 | Stop the component | The simpson component is not built and feature #50 does not ship. Nothing in the plan or the implementation justifies this; the only fault is one constant in the check. |\n\n### What approving changes\n\n| Row A1 | Before | After |\n| --- | --- | --- |\n| Statement | `simpson(lambda x: x**3, 0.0, 1.0, 2)` equals 0.25 to within 1e-12, because Simpson's rule is exact for cubics. | `simpson(lambda x: x**3, 0.0, 1.0, 2)` equals 0.25 to within 1e-12, because Simpson's rule is exact for cubics. |\n| Threshold | abs(result - 0.25) <= 1e-12 | abs(result - 0.25) <= 1e-12 |\n| What the check asserts | Calls simpson with the function x**3, bounds 0.0 and 1.0, and the argument 2, and asserts the result equals 0.2 within an absolute tolerance of 1e-12. | Calls simpson with the function x**3, bounds 0.0 and 1.0, and fourth argument 2, and asserts the result equals 0.25 within an absolute tolerance of 1e-12. |\n\nThe amended check replaces the approved one, the brief is rendered again from the amended plan, and the component is then built against it.\n\n**Approve this pull request to take the recommended option.** To choose another, reply with a comment here and the planner recommends again.\n\n<details><summary>What was reported</summary>\n\n> The builder says acceptance check A1 is wrong.\n> \n> What the agent said:\n> \n> tests/acceptance/test_simpson_cubic_exact.py asserts simpson(lambda x: x**3, 0.0, 1.0, 2) == approx(0.2, abs=1e-12). The brief's A1 says 0.25, and the true integral of x**3 over [0,1] is 0.25. Simpson's rule is exact for cubics, so a correct implementation returns 0.25 and cannot pass a check that expects 0.2. My implementation returns 0.25. A2 and A3 pass, and lint and the other tests pass. I did not run the property check, because the test command failed first.\n\n</details>\n"
+  },
+  "reports": {
+    "tidy": "<!-- factory:evidence-report -->\n# Evidence report: Tidy quadlab: remove _legacy, share panel validation\n\nRequest #52. Feature `tidy-quadlab-drop-the-unused-52` at commit `4e9de0b03a`. Every condition for acceptance holds.\n\nThis report is assembled by the gate from its own records and from the checks it just ran on this commit. Approving this pull request accepts the feature; the gate then merges it.\n\n## Acceptance rows\n\nA refactor has no new check to pass. Its rule is that every existing check stays green, which the table below shows, and that no existing test changed outside the approved blast radius, which the gate enforced on every component.\n\n## Checks on this commit\n\n| Check | Kind | Result | Time |\n| --- | --- | --- | --- |\n| `lint` | static | pass | 0s |\n| `tests` | test | pass | 1s |\n| `props` | property | pass | 2s |\n\nSeed for this run: `411964045`.\n\n## Decisions and changes to what was approved\n\nNone. The acceptance rows and their checks are as approved at Gate 1.\n\n## What changed in the repository\n\n4 files: 17 changed lines outside tests and 13 in tests.\n\n- Deleted: `src/quadlab/_legacy.py`\n- Existing tests changed: none\n- Merged on the owner's review, not on the checks alone: none\n\n## Components\n\n| Component | Pull request | Rows |\n| --- | --- | --- |\n| validation-tidy | #60 | - |\n\n## Spot check\n\nThese component pull requests were picked at random. Tick one box for each if you look at it. `problem` opens an issue; nothing waits on your answer.\n\n**#60, component `validation-tidy`.** Its builder wrote:\n\n> Deleted the unused `src/quadlab/_legacy.py`. Added `src/quadlab/_validate.py` with `_check_panels(n)`, which raises `ValueError(\"n must be at least 1\")` when `n < 1`. `trapezoid` now calls it first, and the arithmetic is unchanged. Added `tests/unit/test_validate.py` covering n=0, n=-1 and n=1. `ruf\n\n- [ ] fine <!-- factory:sample pr=60 -->\n- [ ] problem <!-- factory:sample pr=60 -->\n- [ ] not looked <!-- factory:sample pr=60 -->\n",
+    "newton": "<!-- factory:evidence-report -->\n# Evidence report: Add Newton's method\n\nRequest #51. Feature `add-newton-s-method-51` at commit `0c5b7e76ea`. Every condition for acceptance holds.\n\nThis report is assembled by the gate from its own records and from the checks it just ran on this commit. Approving this pull request accepts the feature; the gate then merges it.\n\n## Acceptance rows\n\n| Row | What was approved | Kind | Threshold | Measured on this commit | Before its component | Judged by |\n| --- | --- | --- | --- | --- | --- | --- |\n| A1 | `newton(\\|x\\| x*x - 2.0, \\|x\\| 2.0*x, 1.0, 1e-12)` returns `Ok(r)` with `\\|r - 2f64.sqrt()\\| <= 1e-10`. | tolerance | absolute error <= 1e-10 | passes: absolute error 2.22e-16 (must be <= 1e-10) | red | `tests` (test) |\n| A2 | `newton(\\|x\\| x*x + 1.0, \\|x\\| 2.0*x, 0.5, 1e-12)` returns `Err(RootError::NoConvergence)`. | exact | exact | passes | red | `tests` (test) |\n\nWhat a pass means, by the kind of check that judged the row:\n\n- `test`: the listed examples behave as written.\n\nNo number was reported for A2: the check passes or fails without stating a measurement.\n\n## Checks on this commit\n\n| Check | Kind | Result | Time |\n| --- | --- | --- | --- |\n| `fmt` | static | pass | 1s |\n| `clippy` | static | pass | 1s |\n| `tests` | test | pass | 1s |\n| `props` | property | pass | 1s |\n\nSeed for this run: `144946492`.\n\n## Decisions and changes to what was approved\n\nNone. The acceptance rows and their checks are as approved at Gate 1.\n\n## What changed in the repository\n\n4 files: 32 changed lines outside tests and 41 in tests.\n\n- Deleted: nothing\n- Existing tests changed: none\n- Merged on the owner's review, not on the checks alone: none\n\n## Components\n\n| Component | Pull request | Rows |\n| --- | --- | --- |\n| newton | #58 | A1, A2 |\n\n## Spot check\n\nThese component pull requests were picked at random. Tick one box for each if you look at it. `problem` opens an issue; nothing waits on your answer.\n\n**#58, component `newton`.** Its builder wrote:\n\n> Added `newton(f, df, x0, tol)` in the new `src/newton.rs` and re-exported it from `src/lib.rs` next to `bisect`. It checks the derivative first at each point. It returns the new point once a step is at most `tol` in absolute value. It returns `RootError::NoConvergence` after 100 steps, or when the d\n\n- [ ] fine <!-- factory:sample pr=58 -->\n- [ ] problem <!-- factory:sample pr=58 -->\n- [ ] not looked <!-- factory:sample pr=58 -->\n",
+    "simpson": "<!-- factory:evidence-report -->\n# Evidence report: Composite Simpson's rule\n\nRequest #50. Feature `add-composite-simpson-s-rule-50` at commit `1c3fb735e7`. Every condition for acceptance holds.\n\nThis report is assembled by the gate from its own records and from the checks it just ran on this commit. Approving this pull request accepts the feature; the gate then merges it.\n\n## Acceptance rows\n\n| Row | What was approved | Kind | Threshold | Measured on this commit | Before its component | Judged by |\n| --- | --- | --- | --- | --- | --- | --- |\n| A1 | `simpson(lambda x: x**3, 0.0, 1.0, 2)` equals 0.25 to within 1e-12, because Simpson's rule is exact for cubics. | exact | abs(result - 0.25) <= 1e-12 | passes | red | `tests` (test) |\n| A2 | `simpson(math.sin, 0.0, math.pi, 100)` is within 1e-6 of 2. | tolerance | abs(result - 2.0) <= 1e-6 | passes: absolute error 1.082e-08 (must be <= 1e-06) | red | `tests` (test) |\n| A3 | An odd `n`, and an `n` below 2, each raise `ValueError`: `simpson(math.sin, 0.0, 1.0, n)` raises `ValueError` for n = 3 (odd), n = 1 (odd and below 2) and n = 0 (even but below 2). | exact | exact: ValueError raised for each of n = 3, 1, 0 | passes | red | `tests` (test) |\n\nWhat a pass means, by the kind of check that judged the row:\n\n- `test`: the listed examples behave as written.\n\nNo number was reported for A1, A3: the check passes or fails without stating a measurement.\n\n## Checks on this commit\n\n| Check | Kind | Result | Time |\n| --- | --- | --- | --- |\n| `lint` | static | pass | 0s |\n| `tests` | test | pass | 1s |\n| `props` | property | pass | 2s |\n\nSeed for this run: `1169647288`.\n\n## Decisions and changes to what was approved\n\n\n### D1: A1 check expects 0.2 but the approved row says 0.25: fix the check's constant to 0.25, row unchanged\n\nComponent `simpson`. The builder reports that an acceptance check is wrong.\n\nThe builder is right. The approved row A1 says `simpson(lambda x: x**3, 0.0, 1.0, 2)` equals 0.25 within 1e-12, but the check file `tests/acceptance/test_simpson_cubic_exact.py` asserts `pytest.approx(0.2, abs=1e-12)`. The true integral of x**3 over [0, 1] is 1/4 = 0.25, and Simpson's rule with n=2 gives exactly that: (0.5/3) * (0 + 4*0.125 + 1) = 0.25. A correct implementation therefore misses the check by 0.05, far outside 1e-12, and nothing that passes it could be correct. The builder reports that its implementation returns 0.25 and that A2, A3, lint and the other tests pass. The property check was not run because the test command failed first. The check has a wrong constant; the row and its threshold stand as approved.\n\nOptions:\n\n1. **Fix the A1 check to expect 0.25: The check's author changes the expected value in tests/acceptance/test_simpson_cubic_exact.py from 0.2 to 0.25, keeping abs=1e-12. The check then matches the approved row, and the builder's existing implementation should pass once the checks are re-run. Nothing the owner approved in the row changes.** (recommended)\n2. Change row A1 to 0.2: The row would match the check, but it would be mathematically false: no correct Simpson implementation returns 0.2 for this integral, so the component could never be built correctly.\n3. Stop the component: The simpson component is not built and feature #50 does not ship. Nothing in the plan or the implementation justifies this; the only fault is one constant in the check.\n\nRow A1 before: `simpson(lambda x: x**3, 0.0, 1.0, 2)` equals 0.25 to within 1e-12, because Simpson's rule is exact for cubics. (threshold: abs(result - 0.25) <= 1e-12). After: `simpson(lambda x: x**3, 0.0, 1.0, 2)` equals 0.25 to within 1e-12, because Simpson's rule is exact for cubics. (threshold: abs(result - 0.25) <= 1e-12). The amended check asserts: Calls simpson with the function x**3, bounds 0.0 and 1.0, and fourth argument 2, and asserts the result equals 0.25 within an absolute tolerance of 1e-12.\n\nTaken: option 1, by the owner's approval of the pull request that added this entry.\n\nAgainst the brief approved at Gate 1:\n\n- Row A1: its check was amended\n\n## What changed in the repository\n\n4 files: 14 changed lines outside tests and 43 in tests.\n\n- Deleted: nothing\n- Existing tests changed: none\n- Merged on the owner's review, not on the checks alone: none\n\n## Components\n\n| Component | Pull request | Rows |\n| --- | --- | --- |\n| simpson | #62 | A1, A2, A3 |\n\n## Spot check\n\nThese component pull requests were picked at random. Tick one box for each if you look at it. `problem` opens an issue; nothing waits on your answer.\n\n**#62, component `simpson`.** Its builder wrote:\n\n> Added `src/quadlab/simpson.py` with `simpson(f, a, b, n)`, the composite Simpson's 1/3 rule on `n` equal panels. It raises `ValueError` before calling `f` when `n` is odd or below 2. `ruff check .`, the unit and acceptance tests (including the amended A1 check) and the property tests all pass.\n\n- [ ] fine <!-- factory:sample pr=62 -->\n- [ ] problem <!-- factory:sample pr=62 -->\n- [ ] not looked <!-- factory:sample pr=62 -->\n"
+  },
+  "summary": {
+    "simpson": {
+      "slug": "add-composite-simpson-s-rule-50",
+      "issue": 50,
+      "state": "done",
+      "brief_pr": 54,
+      "sync_pr": 64,
+      "acceptance_pr": 63,
+      "touches": [
+        "gate1",
+        "decision",
+        "gate2"
+      ],
+      "hours_from_first_run_to_last_touch": 0.6,
+      "components": [
+        {
+          "name": "simpson",
+          "state": "merged",
+          "attempts": 1,
+          "blocks": 0,
+          "pr": 62
+        }
+      ],
+      "decisions": [
+        {
+          "number": 1,
+          "cause": "check_wrong",
+          "state": "merged",
+          "summary": "A1 check expects 0.2 but the approved row says 0.25: fix the check's constant to 0.25, row unchanged"
+        }
+      ],
+      "runs": {
+        "plan": {
+          "runs": 1,
+          "seconds": 27.51525658399987,
+          "cost_usd": 0.570746,
+          "models": [
+            "fable"
+          ]
+        },
+        "acceptance.core": {
+          "runs": 1,
+          "seconds": 290.82845020400055,
+          "cost_usd": 0.0,
+          "models": [
+            "gemini-4-carbon-high"
+          ]
+        },
+        "translate": {
+          "runs": 3,
+          "seconds": 11.581089121998957,
+          "cost_usd": 0.6193036000000001,
+          "models": [
+            "fable"
+          ]
+        },
+        "compare": {
+          "runs": 2,
+          "seconds": 5.51493326399941,
+          "cost_usd": 0.4959468,
+          "models": [
+            "fable"
+          ]
+        },
+        "build": {
+          "runs": 2,
+          "seconds": 20.558304768997914,
+          "cost_usd": 0.1754297,
+          "models": [
+            "sonnet"
+          ]
+        },
+        "decide": {
+          "runs": 1,
+          "seconds": 10.831700271000955,
+          "cost_usd": 0.46744,
+          "models": [
+            "fable"
+          ]
+        },
+        "acceptance": {
+          "runs": 1,
+          "seconds": 112.37575197299884,
+          "cost_usd": 0.0,
+          "models": [
+            "gemini-4-neon-high"
+          ]
+        },
+        "review": {
+          "runs": 1,
+          "seconds": 17.04714119199707,
+          "cost_usd": 0.0,
+          "models": [
+            "gemini-4-neon-high"
+          ]
+        }
+      }
+    },
+    "newton": {
+      "slug": "add-newton-s-method-51",
+      "issue": 51,
+      "state": "done",
+      "brief_pr": 55,
+      "sync_pr": null,
+      "acceptance_pr": 59,
+      "touches": [
+        "gate1",
+        "gate2"
+      ],
+      "hours_from_first_run_to_last_touch": 0.48,
+      "components": [
+        {
+          "name": "newton",
+          "state": "merged",
+          "attempts": 1,
+          "blocks": 0,
+          "pr": 58
+        }
+      ],
+      "decisions": [],
+      "runs": {
+        "plan": {
+          "runs": 1,
+          "seconds": 30.070932840999376,
+          "cost_usd": 0.3013866,
+          "models": [
+            "fable"
+          ]
+        },
+        "acceptance.core": {
+          "runs": 2,
+          "seconds": 660.2603185499993,
+          "cost_usd": 0.0,
+          "models": [
+            "gemini-4-carbon-high"
+          ]
+        },
+        "translate": {
+          "runs": 2,
+          "seconds": 8.104291630001171,
+          "cost_usd": 0.2380556,
+          "models": [
+            "fable"
+          ]
+        },
+        "compare": {
+          "runs": 2,
+          "seconds": 6.345253508998212,
+          "cost_usd": 0.2302216,
+          "models": [
+            "fable"
+          ]
+        },
+        "build": {
+          "runs": 1,
+          "seconds": 11.171815309999147,
+          "cost_usd": 0.058980099999999994,
+          "models": [
+            "sonnet"
+          ]
+        },
+        "review": {
+          "runs": 1,
+          "seconds": 42.34622996100188,
+          "cost_usd": 0.0,
+          "models": [
+            "gemini-4-neon-high"
+          ]
+        }
+      }
+    },
+    "tidy": {
+      "slug": "tidy-quadlab-drop-the-unused-52",
+      "issue": 52,
+      "state": "done",
+      "brief_pr": 56,
+      "sync_pr": null,
+      "acceptance_pr": 61,
+      "touches": [
+        "gate1",
+        "gate2"
+      ],
+      "hours_from_first_run_to_last_touch": 0.23,
+      "components": [
+        {
+          "name": "validation-tidy",
+          "state": "merged",
+          "attempts": 1,
+          "blocks": 0,
+          "pr": 60
+        }
+      ],
+      "decisions": [],
+      "runs": {
+        "plan": {
+          "runs": 1,
+          "seconds": 27.37182788700011,
+          "cost_usd": 0.28153760000000005,
+          "models": [
+            "fable"
+          ]
+        },
+        "build": {
+          "runs": 1,
+          "seconds": 11.866819074002706,
+          "cost_usd": 0.0594063,
+          "models": [
+            "sonnet"
+          ]
+        },
+        "review": {
+          "runs": 1,
+          "seconds": 31.50330030400073,
+          "cost_usd": 0.0,
+          "models": [
+            "gemini-4-neon-high"
+          ]
+        }
+      }
+    }
+  },
+  "runs": [
+    {
+      "target": "quadlab",
+      "slug": "add-composite-simpson-s-rule-50",
+      "component": "-",
+      "stage": "plan",
+      "attempt": 1,
+      "model": "fable",
+      "ok": 1,
+      "outcome": "plan",
+      "failure": null,
+      "seconds": 27.51525658399987,
+      "cost_usd": 0.570746,
+      "usage": {
+        "models": {
+          "claude-fable-5-2": {
+            "input": 6,
+            "output": 2643,
+            "cache_read": 53450,
+            "cache_write": 28393,
+            "cost_usd": 0.570746
+          }
+        },
+        "turns": 4
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.29,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.27,
+          "resets_at": 1797771600
+        },
+        "seven_day_overage_included": {
+          "used": 0.44,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.3,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.27,
+          "resets_at": 1797771600
+        },
+        "seven_day_overage_included": {
+          "used": 0.44,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "quadlab",
+      "slug": "add-composite-simpson-s-rule-50",
+      "component": "-",
+      "stage": "acceptance.core",
+      "attempt": 1,
+      "model": "gemini-4-carbon-high",
+      "ok": 1,
+      "outcome": "written",
+      "failure": null,
+      "seconds": 290.82845020400055,
+      "cost_usd": null,
+      "usage": {
+        "models": {
+          "gemini-4-carbon-high": {
+            "input": 67683,
+            "output": 20487,
+            "cache_read": 263730,
+            "thinking": 17967
+          }
+        },
+        "turns": 1
+      },
+      "quota_before": {
+        "weekly": {
+          "remaining": 0.9167289137840271,
+          "resets_at": 1797997812
+        },
+        "five_hour": {
+          "remaining": 0.9294887185096741,
+          "resets_at": 1797481977
+        }
+      },
+      "quota_after": {
+        "weekly": {
+          "remaining": 0.8978925943374634,
+          "resets_at": 1797997812
+        },
+        "five_hour": {
+          "remaining": 0.8541433811187744,
+          "resets_at": 1797481977
+        }
+      }
+    },
+    {
+      "target": "quadlab",
+      "slug": "add-composite-simpson-s-rule-50",
+      "component": "-",
+      "stage": "translate",
+      "attempt": 1,
+      "model": "fable",
+      "ok": 1,
+      "outcome": null,
+      "failure": null,
+      "seconds": 5.105466004999471,
+      "cost_usd": 0.39324000000000003,
+      "usage": {
+        "models": {
+          "claude-fable-5-2": {
+            "input": 2,
+            "output": 325,
+            "cache_read": 0,
+            "cache_write": 23764,
+            "cost_usd": 0.39324000000000003
+          }
+        },
+        "turns": 2
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.31,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.27,
+          "resets_at": 1797771600
+        },
+        "seven_day_overage_included": {
+          "used": 0.44,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.31,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.27,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "quadlab",
+      "slug": "add-composite-simpson-s-rule-50",
+      "component": "-",
+      "stage": "compare",
+      "attempt": 1,
+      "model": "fable",
+      "ok": 1,
+      "outcome": null,
+      "failure": null,
+      "seconds": 2.9430519990000903,
+      "cost_usd": 0.38364000000000004,
+      "usage": {
+        "models": {
+          "claude-fable-5-2": {
+            "input": 2,
+            "output": 107,
+            "cache_read": 0,
+            "cache_write": 23709,
+            "cost_usd": 0.38364000000000004
+          }
+        },
+        "turns": 2
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.31,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.27,
+          "resets_at": 1797771600
+        },
+        "seven_day_overage_included": {
+          "used": 0.44,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.32,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.27,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "quadlab",
+      "slug": "add-composite-simpson-s-rule-50",
+      "component": "-",
+      "stage": "translate",
+      "attempt": 1,
+      "model": "fable",
+      "ok": 1,
+      "outcome": null,
+      "failure": null,
+      "seconds": 3.188143785999273,
+      "cost_usd": 0.1130238,
+      "usage": {
+        "models": {
+          "claude-fable-5-2": {
+            "input": 2,
+            "output": 131,
+            "cache_read": 16679,
+            "cache_write": 6527,
+            "cost_usd": 0.1130238
+          }
+        },
+        "turns": 2
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.32,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.27,
+          "resets_at": 1797771600
+        },
+        "seven_day_overage_included": {
+          "used": 0.44,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.32,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.27,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "rootlab",
+      "slug": "add-newton-s-method-51",
+      "component": "-",
+      "stage": "plan",
+      "attempt": 1,
+      "model": "fable",
+      "ok": 1,
+      "outcome": "plan",
+      "failure": null,
+      "seconds": 30.070932840999376,
+      "cost_usd": 0.3013866,
+      "usage": {
+        "models": {
+          "claude-fable-5-2": {
+            "input": 4,
+            "output": 2881,
+            "cache_read": 42893,
+            "cache_write": 11096,
+            "cost_usd": 0.3013866
+          }
+        },
+        "turns": 3
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.32,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.27,
+          "resets_at": 1797771600
+        },
+        "seven_day_overage_included": {
+          "used": 0.44,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.33,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.27,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "rootlab",
+      "slug": "add-newton-s-method-51",
+      "component": "-",
+      "stage": "acceptance.core",
+      "attempt": 1,
+      "model": "gemini-4-carbon-high",
+      "ok": 1,
+      "outcome": "written",
+      "failure": null,
+      "seconds": 343.9077424799998,
+      "cost_usd": null,
+      "usage": {
+        "models": {
+          "gemini-4-carbon-high": {
+            "input": 150518,
+            "output": 24929,
+            "cache_read": 218432,
+            "thinking": 22985
+          }
+        },
+        "turns": 1
+      },
+      "quota_before": {
+        "weekly": {
+          "remaining": 0.8967122435569763,
+          "resets_at": 1797997812
+        },
+        "five_hour": {
+          "remaining": 0.852860152721405,
+          "resets_at": 1797481977
+        }
+      },
+      "quota_after": {
+        "weekly": {
+          "remaining": 0.8666955828666687,
+          "resets_at": 1797997812
+        },
+        "five_hour": {
+          "remaining": 0.7255697250366211,
+          "resets_at": 1797481977
+        }
+      }
+    },
+    {
+      "target": "rootlab",
+      "slug": "add-newton-s-method-51",
+      "component": "-",
+      "stage": "translate",
+      "attempt": 1,
+      "model": "fable",
+      "ok": 1,
+      "outcome": null,
+      "failure": null,
+      "seconds": 4.2097030479999376,
+      "cost_usd": 0.11943980000000001,
+      "usage": {
+        "models": {
+          "claude-fable-5-2": {
+            "input": 2,
+            "output": 235,
+            "cache_read": 16679,
+            "cache_write": 6668,
+            "cost_usd": 0.11943980000000001
+          }
+        },
+        "turns": 2
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.33,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.27,
+          "resets_at": 1797771600
+        },
+        "seven_day_overage_included": {
+          "used": 0.44,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.33,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.27,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "rootlab",
+      "slug": "add-newton-s-method-51",
+      "component": "-",
+      "stage": "compare",
+      "attempt": 1,
+      "model": "fable",
+      "ok": 1,
+      "outcome": null,
+      "failure": null,
+      "seconds": 3.5673301739989256,
+      "cost_usd": 0.1172748,
+      "usage": {
+        "models": {
+          "claude-fable-5-2": {
+            "input": 2,
+            "output": 124,
+            "cache_read": 16694,
+            "cache_write": 6810,
+            "cost_usd": 0.1172748
+          }
+        },
+        "turns": 2
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.33,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.27,
+          "resets_at": 1797771600
+        },
+        "seven_day_overage_included": {
+          "used": 0.44,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.33,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "rootlab",
+      "slug": "add-newton-s-method-51",
+      "component": "-",
+      "stage": "acceptance.core",
+      "attempt": 1,
+      "model": "gemini-4-carbon-high",
+      "ok": 1,
+      "outcome": "written",
+      "failure": null,
+      "seconds": 316.3525760699995,
+      "cost_usd": null,
+      "usage": {
+        "models": {
+          "gemini-4-carbon-high": {
+            "input": 106393,
+            "output": 20111,
+            "cache_read": 336308,
+            "thinking": 16819
+          }
+        },
+        "turns": 1
+      },
+      "quota_before": {
+        "weekly": {
+          "remaining": 0.8666955828666687,
+          "resets_at": 1797997812
+        },
+        "five_hour": {
+          "remaining": 0.7255697250366211,
+          "resets_at": 1797481977
+        }
+      },
+      "quota_after": {
+        "weekly": {
+          "remaining": 0.8368259072303772,
+          "resets_at": 1797997812
+        },
+        "five_hour": {
+          "remaining": 0.6304140686988831,
+          "resets_at": 1797481977
+        }
+      }
+    },
+    {
+      "target": "rootlab",
+      "slug": "add-newton-s-method-51",
+      "component": "-",
+      "stage": "translate",
+      "attempt": 1,
+      "model": "fable",
+      "ok": 1,
+      "outcome": null,
+      "failure": null,
+      "seconds": 3.8945885820012336,
+      "cost_usd": 0.1186158,
+      "usage": {
+        "models": {
+          "claude-fable-5-2": {
+            "input": 2,
+            "output": 168,
+            "cache_read": 16679,
+            "cache_write": 6784,
+            "cost_usd": 0.1186158
+          }
+        },
+        "turns": 2
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.33,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        },
+        "seven_day_overage_included": {
+          "used": 0.44,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.34,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "rootlab",
+      "slug": "add-newton-s-method-51",
+      "component": "-",
+      "stage": "compare",
+      "attempt": 1,
+      "model": "fable",
+      "ok": 1,
+      "outcome": null,
+      "failure": null,
+      "seconds": 2.7779233349992865,
+      "cost_usd": 0.1129468,
+      "usage": {
+        "models": {
+          "claude-fable-5-2": {
+            "input": 2,
+            "output": 73,
+            "cache_read": 16694,
+            "cache_write": 6667,
+            "cost_usd": 0.1129468
+          }
+        },
+        "turns": 2
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.34,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        },
+        "seven_day_overage_included": {
+          "used": 0.44,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.34,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "quadlab",
+      "slug": "tidy-quadlab-drop-the-unused-52",
+      "component": "-",
+      "stage": "plan",
+      "attempt": 1,
+      "model": "fable",
+      "ok": 1,
+      "outcome": "plan",
+      "failure": null,
+      "seconds": 27.37182788700011,
+      "cost_usd": 0.28153760000000005,
+      "usage": {
+        "models": {
+          "claude-fable-5-2": {
+            "input": 6,
+            "output": 2516,
+            "cache_read": 68808,
+            "cache_write": 10443,
+            "cost_usd": 0.28153760000000005
+          }
+        },
+        "turns": 4
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.34,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        },
+        "seven_day_overage_included": {
+          "used": 0.44,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.34,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        },
+        "seven_day_overage_included": {
+          "used": 0.45,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "quadlab",
+      "slug": "add-composite-simpson-s-rule-50",
+      "component": "simpson",
+      "stage": "build",
+      "attempt": 1,
+      "model": "sonnet",
+      "ok": 1,
+      "outcome": "check_wrong",
+      "failure": null,
+      "seconds": 9.958992277999641,
+      "cost_usd": 0.11843039999999999,
+      "usage": {
+        "models": {
+          "claude-sonnet-5-5": {
+            "input": 6,
+            "output": 849,
+            "cache_read": 50684,
+            "cache_write": 26215,
+            "cost_usd": 0.11843039999999999
+          }
+        },
+        "turns": 4
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.35,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.35,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "quadlab",
+      "slug": "add-composite-simpson-s-rule-50",
+      "component": "simpson",
+      "stage": "decide",
+      "attempt": 1,
+      "model": "fable",
+      "ok": 1,
+      "outcome": null,
+      "failure": null,
+      "seconds": 10.831700271000955,
+      "cost_usd": 0.46744,
+      "usage": {
+        "models": {
+          "claude-fable-5-2": {
+            "input": 2,
+            "output": 1032,
+            "cache_read": 0,
+            "cache_write": 26634,
+            "cost_usd": 0.46744
+          }
+        },
+        "turns": 2
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.35,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        },
+        "seven_day_overage_included": {
+          "used": 0.45,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.36,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "quadlab",
+      "slug": "add-composite-simpson-s-rule-50",
+      "component": "simpson",
+      "stage": "acceptance",
+      "attempt": 1,
+      "model": "gemini-4-neon-high",
+      "ok": 1,
+      "outcome": "written",
+      "failure": null,
+      "seconds": 112.37575197299884,
+      "cost_usd": null,
+      "usage": {
+        "models": {
+          "gemini-4-neon-high": {
+            "input": 44373,
+            "output": 6394,
+            "cache_read": 183807,
+            "thinking": 5366
+          }
+        },
+        "turns": 1
+      },
+      "quota_before": {
+        "weekly": {
+          "remaining": 0.8368259072303772,
+          "resets_at": 1797997812
+        },
+        "five_hour": {
+          "remaining": 0.6304140686988831,
+          "resets_at": 1797481977
+        }
+      },
+      "quota_after": {
+        "weekly": {
+          "remaining": 0.834359884262085,
+          "resets_at": 1797997812
+        },
+        "five_hour": {
+          "remaining": 0.6205497980117798,
+          "resets_at": 1797481977
+        }
+      }
+    },
+    {
+      "target": "quadlab",
+      "slug": "add-composite-simpson-s-rule-50",
+      "component": "simpson",
+      "stage": "translate",
+      "attempt": 1,
+      "model": "fable",
+      "ok": 1,
+      "outcome": null,
+      "failure": null,
+      "seconds": 3.2874793310002133,
+      "cost_usd": 0.1130398,
+      "usage": {
+        "models": {
+          "claude-fable-5-2": {
+            "input": 2,
+            "output": 133,
+            "cache_read": 16679,
+            "cache_write": 6523,
+            "cost_usd": 0.1130398
+          }
+        },
+        "turns": 2
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.36,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        },
+        "seven_day_overage_included": {
+          "used": 0.45,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.36,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "quadlab",
+      "slug": "add-composite-simpson-s-rule-50",
+      "component": "simpson",
+      "stage": "compare",
+      "attempt": 1,
+      "model": "fable",
+      "ok": 1,
+      "outcome": null,
+      "failure": null,
+      "seconds": 2.5718812649993197,
+      "cost_usd": 0.1123068,
+      "usage": {
+        "models": {
+          "claude-fable-5-2": {
+            "input": 2,
+            "output": 73,
+            "cache_read": 16694,
+            "cache_write": 6627,
+            "cost_usd": 0.1123068
+          }
+        },
+        "turns": 2
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.36,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        },
+        "seven_day_overage_included": {
+          "used": 0.45,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.36,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "rootlab",
+      "slug": "add-newton-s-method-51",
+      "component": "newton",
+      "stage": "build",
+      "attempt": 1,
+      "model": "sonnet",
+      "ok": 1,
+      "outcome": "done",
+      "failure": null,
+      "seconds": 11.171815309999147,
+      "cost_usd": 0.058980099999999994,
+      "usage": {
+        "models": {
+          "claude-sonnet-5-5": {
+            "input": 6,
+            "output": 938,
+            "cache_read": 65281,
+            "cache_write": 10765,
+            "cost_usd": 0.058980099999999994
+          }
+        },
+        "turns": 4
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.36,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.36,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "rootlab",
+      "slug": "add-newton-s-method-51",
+      "component": "newton",
+      "stage": "review",
+      "attempt": 1,
+      "model": "gemini-4-neon-high",
+      "ok": 1,
+      "outcome": "pass",
+      "failure": null,
+      "seconds": 42.34622996100188,
+      "cost_usd": null,
+      "usage": {
+        "models": {
+          "gemini-4-neon-high": {
+            "input": 19254,
+            "output": 3967,
+            "cache_read": 25881,
+            "thinking": 3823
+          }
+        },
+        "turns": 1
+      },
+      "quota_before": {
+        "weekly": {
+          "remaining": 0.834359884262085,
+          "resets_at": 1797997812
+        },
+        "five_hour": {
+          "remaining": 0.6205497980117798,
+          "resets_at": 1797481977
+        }
+      },
+      "quota_after": {
+        "weekly": {
+          "remaining": 0.8256527185440063,
+          "resets_at": 1797997812
+        },
+        "five_hour": {
+          "remaining": 0.6143641471862793,
+          "resets_at": 1797481977
+        }
+      }
+    },
+    {
+      "target": "quadlab",
+      "slug": "tidy-quadlab-drop-the-unused-52",
+      "component": "validation-tidy",
+      "stage": "build",
+      "attempt": 1,
+      "model": "sonnet",
+      "ok": 1,
+      "outcome": "done",
+      "failure": null,
+      "seconds": 11.866819074002706,
+      "cost_usd": 0.0594063,
+      "usage": {
+        "models": {
+          "claude-sonnet-5-5": {
+            "input": 6,
+            "output": 1068,
+            "cache_read": 64303,
+            "cache_write": 10571,
+            "cost_usd": 0.0594063
+          }
+        },
+        "turns": 8
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.36,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.36,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "quadlab",
+      "slug": "tidy-quadlab-drop-the-unused-52",
+      "component": "validation-tidy",
+      "stage": "review",
+      "attempt": 1,
+      "model": "gemini-4-neon-high",
+      "ok": 1,
+      "outcome": "pass",
+      "failure": null,
+      "seconds": 31.50330030400073,
+      "cost_usd": null,
+      "usage": {
+        "models": {
+          "gemini-4-neon-high": {
+            "input": 23505,
+            "output": 2239,
+            "cache_read": 45206,
+            "thinking": 1916
+          }
+        },
+        "turns": 1
+      },
+      "quota_before": {
+        "weekly": {
+          "remaining": 0.8264694809913635,
+          "resets_at": 1797997812
+        },
+        "five_hour": {
+          "remaining": 0.6141928434371948,
+          "resets_at": 1797481977
+        }
+      },
+      "quota_after": {
+        "weekly": {
+          "remaining": 0.8281505703926086,
+          "resets_at": 1797997812
+        },
+        "five_hour": {
+          "remaining": 0.6143556237220764,
+          "resets_at": 1797481977
+        }
+      }
+    },
+    {
+      "target": "quadlab",
+      "slug": "add-composite-simpson-s-rule-50",
+      "component": "simpson",
+      "stage": "build",
+      "attempt": 1,
+      "model": "sonnet",
+      "ok": 1,
+      "outcome": "done",
+      "failure": null,
+      "seconds": 10.599312490998273,
+      "cost_usd": 0.0569993,
+      "usage": {
+        "models": {
+          "claude-sonnet-5-5": {
+            "input": 6,
+            "output": 633,
+            "cache_read": 66573,
+            "cache_write": 11000,
+            "cost_usd": 0.0569993
+          }
+        },
+        "turns": 4
+      },
+      "quota_before": {
+        "five_hour": {
+          "used": 0.37,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        }
+      },
+      "quota_after": {
+        "five_hour": {
+          "used": 0.37,
+          "resets_at": 1797494400
+        },
+        "seven_day": {
+          "used": 0.28,
+          "resets_at": 1797771600
+        }
+      }
+    },
+    {
+      "target": "quadlab",
+      "slug": "add-composite-simpson-s-rule-50",
+      "component": "simpson",
+      "stage": "review",
+      "attempt": 1,
+      "model": "gemini-4-neon-high",
+      "ok": 1,
+      "outcome": "pass",
+      "failure": null,
+      "seconds": 17.04714119199707,
+      "cost_usd": null,
+      "usage": {
+        "models": {
+          "gemini-4-neon-high": {
+            "input": 16155,
+            "output": 1624,
+            "cache_read": 11607,
+            "thinking": 1500
+          }
+        },
+        "turns": 1
+      },
+      "quota_before": {
+        "weekly": {
+          "remaining": 0.8281505703926086,
+          "resets_at": 1797997812
+        },
+        "five_hour": {
+          "remaining": 0.6143556237220764,
+          "resets_at": 1797481977
+        }
+      },
+      "quota_after": {
+        "weekly": {
+          "remaining": 0.8281505703926086,
+          "resets_at": 1797997812
+        },
+        "five_hour": {
+          "remaining": 0.6143556237220764,
+          "resets_at": 1797481977
+        }
+      }
+    }
+  ]
+}

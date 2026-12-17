@@ -22,6 +22,7 @@ ROW_KINDS = ("exact", "tolerance", "convergence", "invariant", "reference", "reg
              "statistical", "judgement")
 CORE_ROW_KINDS = ("tolerance", "convergence", "invariant", "statistical")
 COMPONENT_CLASSES = ("routine", "core")
+MAX_QUESTIONS = 5
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -30,6 +31,10 @@ class PlanError(ValueError):
     def __init__(self, problems: list[str]) -> None:
         super().__init__("\n".join(problems))
         self.problems = problems
+
+
+def _text(value) -> str:
+    return "\n".join(str(v) for v in value) if isinstance(value, list) else str(value)
 
 
 def plan_path(slug: str) -> str:
@@ -47,6 +52,7 @@ class Component:
     rows: tuple[str, ...]
     depends_on: tuple[str, ...]
     declared_class: str | None = None  # "routine" or "core", when the planner set it
+    purpose: str = ""  # one line for the brief
 
 
 @dataclass(frozen=True)
@@ -60,6 +66,28 @@ class AcceptanceFile:
     final: str
     component: str
     check: str
+    # What the owner approves, shown in the brief and again in the evidence report.
+    statement: str = ""
+    threshold: str = ""
+    source: str = ""  # where the threshold comes from
+    asserts: str = ""  # the back-translation: what the check's code asserts
+    gap: str = ""  # a known difference between the row and its check, stated to the owner
+
+
+@dataclass(frozen=True)
+class Question:
+    question: str
+    options: tuple[str, ...]
+    default: str
+
+
+@dataclass(frozen=True)
+class Blast:
+    """The blast radius the owner approves. Only `changed_tests` is enforced."""
+
+    deleted: tuple[str, ...] = ()
+    dependencies: tuple[str, ...] = ()
+    notes: str = ""
 
 
 @dataclass(frozen=True)
@@ -71,6 +99,15 @@ class Plan:
     changed_tests: tuple[str, ...]
     max_changed_lines: int | None
     request: int | None = None  # the issue this feature came from
+    title: str = ""
+    summary: str = ""  # what will be built, in prose
+    interfaces: str = ""  # names and signatures, so a check can be written without the code
+    questions: tuple[Question, ...] = ()
+    assumptions: tuple[str, ...] = ()
+    blast: Blast = Blast()
+
+    def row(self, row: str) -> AcceptanceFile | None:
+        return next((a for a in self.acceptance if a.row == row), None)
 
     def component(self, name: str) -> Component | None:
         return next((c for c in self.components if c.name == name), None)
@@ -117,6 +154,20 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
     if kind not in PLAN_KINDS:
         problems.append(f"plan.yaml.kind: must be one of {', '.join(PLAN_KINDS)}")
     request = top.take("request", int)  # the issue number
+    title = str(top.take("title", str, ""))
+    summary = str(top.take("summary", str, ""))
+    interfaces = str(top.take("interfaces", str, ""))
+    assumptions = tuple(str(a) for a in top.take("assumptions", list, []))
+    questions: list[Question] = []
+    for index, item in enumerate(top.take("questions", list, [])):
+        reader = _Reader(item, f"questions[{index}]", problems)
+        questions.append(Question(
+            question=str(reader.take("question", str, "", required=True)),
+            options=tuple(str(o) for o in reader.take("options", list, [])),
+            default=str(reader.take("default", str, "", required=True))))
+        reader.done()
+    if len(questions) > MAX_QUESTIONS:
+        problems.append(f"plan.yaml.questions: at most {MAX_QUESTIONS}")
 
     components: list[Component] = []
     for index, item in enumerate(top.take("components", list, [], required=True)):
@@ -128,6 +179,7 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
             rows=tuple(str(r) for r in reader.take("rows", list, [])),
             depends_on=tuple(str(d) for d in reader.take("depends_on", list, [])),
             declared_class=reader.take("class", str),  # for model routing, not the gate
+            purpose=str(reader.take("purpose", str, "")),
         )
         reader.done()
         if component.declared_class not in (None, *COMPONENT_CLASSES):
@@ -156,6 +208,11 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
             final=reader.take("final", str, "", required=True),
             component=reader.take("component", str, "", required=True),
             check=reader.take("check", str, "", required=True),
+            statement=str(reader.take("statement", str, "")),
+            threshold=str(reader.take("threshold", (str, int, float), "")),
+            source=str(reader.take("source", str, "")),
+            asserts=str(reader.take("asserts", str, "")),
+            gap=str(reader.take("gap", str, "")),
         )
         reader.done()
         where = f"acceptance[{entry.row or index}]"
@@ -198,8 +255,14 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
 
     blast = _Reader(top.take("blast_radius", dict, {}), "blast_radius", problems)
     changed_tests = blast.globs("changed_tests")
-    for key in ("deleted", "dependencies", "notes"):
-        blast.take(key, (list, str))  # shown to the owner in the brief; not enforced here
+    # Shown to the owner in the brief; not enforced here.
+    deleted = blast.take("deleted", (list, str), [])
+    dependencies = blast.take("dependencies", (list, str), [])
+    shown = Blast(
+        deleted=tuple(str(d) for d in ([deleted] if isinstance(deleted, str) else deleted)),
+        dependencies=tuple(str(d) for d in ([dependencies] if isinstance(dependencies, str)
+                                            else dependencies)),
+        notes=_text(blast.take("notes", (list, str), "")))
     blast.done()
 
     plan = Plan(
@@ -210,6 +273,12 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
         changed_tests=changed_tests,
         max_changed_lines=top.take("max_changed_lines", int),
         request=request,
+        title=title,
+        summary=summary,
+        interfaces=interfaces,
+        questions=tuple(questions),
+        assumptions=assumptions,
+        blast=shown,
     )
     top.done()
     if problems:

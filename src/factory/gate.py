@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import enum
 import hashlib
+import re
 from dataclasses import dataclass, field
 
+from factory.brief import brief_path, render_brief
 from factory.contract import CONTRACT_PATH, Contract, ContractError, load_contract
 from factory.git import Repo
 from factory.plan import (
@@ -22,8 +24,12 @@ from factory.plan import (
     load_plan,
     plan_path,
 )
-from factory.runner import Outcome, Runner
+from factory.runner import EVIDENCE_ENV, Outcome, Runner
 from factory.treebuilder import BuildResult, build
+
+# Only an approved acceptance check may report a measurement. A component that wrote
+# to the evidence file could put its own numbers in front of the owner.
+BUILTIN_FORBIDDEN = (re.compile(EVIDENCE_ENV),)
 
 
 class State(enum.Enum):
@@ -41,6 +47,7 @@ class RowRecord:
     check: str
     before: str  # "red", "not shown red", "deferred to the feature stage"
     tree_before: str | None = None
+    sha256: str | None = None  # the approved check this record is about
 
 
 @dataclass
@@ -196,7 +203,7 @@ def evaluate_component(repo: Repo, base: str, head: str, slug: str, component_na
         if entry.deleted or entry.path in finals:
             continue
         for line in repo.added_lines(base, head, entry.path):
-            for pattern in contract.forbid_patterns:
+            for pattern in (*contract.forbid_patterns, *BUILTIN_FORBIDDEN):
                 if pattern.search(line):
                     reasons.append(f"`{entry.path}` adds a forbidden pattern "
                                    f"`{pattern.pattern}`: `{line.strip()[:80]}`")
@@ -216,11 +223,9 @@ def evaluate_component(repo: Repo, base: str, head: str, slug: str, component_na
     outcomes = run_checks(runner, contract, result.built_tree, ("component",), status_lookup)
     verdict = Verdict(State.GREEN, title, build=result, outcomes=outcomes, seed=runner.seed,
                       changed_lines=counted, review_reasons=review_reasons)
-    bad = [o for o in outcomes if not o.passed]
+    bad = failing(outcomes)
     if bad:
-        verdict.state = State.FAILED
-        verdict.reasons = [f"Check `{o.check_id}` " + ("timed out." if o.timed_out else
-                           f"did not run: {o.error}" if o.error else "failed.") for o in bad]
+        verdict.state, verdict.reasons = State.FAILED, bad
         return verdict
 
     # Each promoted acceptance check must fail without the component, tried alone.
@@ -228,16 +233,19 @@ def evaluate_component(repo: Repo, base: str, head: str, slug: str, component_na
         acceptance = promotion.acceptance
         judge = contract.check(acceptance.check)
         if judge.status is not None:
-            verdict.rows.append(RowRecord(acceptance.row, judge.id, "not shown red"))
+            verdict.rows.append(RowRecord(acceptance.row, judge.id, "not shown red",
+                                          sha256=acceptance.sha256))
             continue
         if judge.stage != "component":
             verdict.rows.append(RowRecord(acceptance.row, judge.id,
-                                          "deferred to the feature stage"))
+                                          "deferred to the feature stage",
+                                          sha256=acceptance.sha256))
             continue
         before = repo.build_tree(result.base_tree, [("100644", promotion.blob, acceptance.final)])
         outcome = runner.run(judge, before)
         if outcome.failed_cleanly:
-            verdict.rows.append(RowRecord(acceptance.row, judge.id, "red", before))
+            verdict.rows.append(RowRecord(acceptance.row, judge.id, "red", before,
+                                          acceptance.sha256))
         elif outcome.passed:
             verdict.state = State.FAILED
             verdict.reasons.append(
@@ -278,37 +286,33 @@ def evaluate_component(repo: Repo, base: str, head: str, slug: str, component_na
     return verdict
 
 
-def evaluate_brief(repo: Repo, base: str, head: str, slug: str, approved: bool) -> Verdict:
-    """A brief pull request into a new feature branch (design section 2.4.3)."""
-    title = f"Brief {slug}"
-    if not repo.is_ancestor(base, head):
-        return Verdict(State.PENDING, title, ["The branch is behind the feature branch."],
-                       waiting="sync")
-    try:
-        contract = read_contract(repo, base)
-    except ContractError as err:
-        return failed(title, [f"Invalid contract: {p}" for p in err.problems])
-    if contract is None:
-        return failed(title, [f"The repository has no {CONTRACT_PATH}."])
-
+def spec_problems(repo: Repo, base: str, head: str, slug: str, contract: Contract,
+                  what: str) -> tuple[Plan | None, list[str]]:
+    """Whether a pull request that changes a feature's specification is well formed: it
+    touches nothing else, its plan is valid, its staged checks match the plan's hashes,
+    and its brief is exactly the plan rendered for a person."""
     reasons = []
     prefix = f"{SPECS_DIR}/{slug}/"
     for entry in repo.diff(base, head):
         if not entry.path.startswith(prefix):
-            reasons.append(f"`{entry.path}`: a brief may only change {prefix}")
+            reasons.append(f"`{entry.path}`: {what} may only change {prefix}")
         elif not entry.regular:
             reasons.append(f"`{entry.path}`: not a regular file")
     if reasons:
-        return failed(title, reasons)
+        return None, reasons
 
     try:
         plan = read_plan(repo, head, slug, contract)
     except PlanError as err:
-        return failed(title, [f"plan.yaml: {p}" for p in err.problems])
+        return None, [f"plan.yaml: {p}" for p in err.problems]
     if plan is None:
-        return failed(title, [f"{plan_path(slug)} is missing."])
-    if repo.entry_at(head, f"{prefix}brief.md") is None:
-        reasons.append(f"{prefix}brief.md is missing.")
+        return None, [f"{plan_path(slug)} is missing."]
+    brief = repo.read(head, brief_path(slug))
+    if brief is None:
+        reasons.append(f"{brief_path(slug)} is missing.")
+    elif brief.decode("utf-8", "replace") != render_brief(plan):
+        reasons.append(f"{brief_path(slug)} is not the rendering of plan.yaml, so what the "
+                       "owner reads could differ from what the gate enforces.")
     staged = {a.staged: a for a in plan.acceptance}
     for path, (_mode, sha) in repo.files(head).items():
         if not path.startswith(acceptance_dir(slug)):
@@ -323,19 +327,151 @@ def evaluate_brief(repo: Repo, base: str, head: str, slug: str, approved: bool) 
     for path in staged:
         if repo.entry_at(head, path) is None:
             reasons.append(f"`{path}`: listed in plan.yaml but missing")
+    return plan, reasons
+
+
+def evaluate_brief(repo: Repo, base: str, head: str, slug: str, approved: bool,
+                   trunk: str | None = None) -> Verdict:
+    """A brief pull request into a new feature branch (design section 2.4.3).
+
+    The daemon creates feature branches, so the gate checks where one starts: with
+    `trunk` given, a brief is accepted only into a branch that holds nothing the trunk
+    does not. Everything that reaches the branch later goes through the gate."""
+    title = f"Brief {slug}"
+    if not repo.is_ancestor(base, head):
+        return Verdict(State.PENDING, title, ["The branch is behind the feature branch."],
+                       waiting="sync")
+    if trunk is not None and not repo.is_ancestor(base, trunk):
+        return failed(title, ["The feature branch holds commits that are not on the trunk, so "
+                              "it is not a new feature branch."])
+    try:
+        contract = read_contract(repo, base)
+    except ContractError as err:
+        return failed(title, [f"Invalid contract: {p}" for p in err.problems])
+    if contract is None:
+        return failed(title, [f"The repository has no {CONTRACT_PATH}."])
+    if repo.read(base, plan_path(slug)) is not None:
+        return failed(title, ["This feature already has an approved plan. A change to it is a "
+                              "decision, not a brief."])
+    _plan, reasons = spec_problems(repo, base, head, slug, contract, "a brief")
     if reasons:
         return failed(title, reasons)
-
     if not approved:
         return Verdict(State.REVIEW, title, ["The brief is well formed."],
                        review_reasons=["A brief needs an approver's review on this exact commit."])
     return Verdict(State.GREEN, title, ["The brief is well formed and approved."])
 
 
+def failing(outcomes: list[Outcome]) -> list[str]:
+    return [f"Check `{o.check_id}` " + ("timed out." if o.timed_out else
+            f"did not run: {o.error}" if o.error else "failed.")
+            for o in outcomes if not o.passed]
+
+
+def evaluate_decision(repo: Repo, base: str, head: str, slug: str, runner_factory,
+                      approved: bool, status_lookup=None) -> Verdict:
+    """A decision pull request into a feature branch: a change to what the owner
+    approved at Gate 1, such as an amended acceptance check (design section 2.4.3)."""
+    title = f"Decision on {slug}"
+    if not repo.is_ancestor(base, head):
+        return Verdict(State.PENDING, title, ["The branch is behind the feature branch."],
+                       waiting="sync")
+    try:
+        contract = read_contract(repo, base)
+        if contract is None:
+            return failed(title, [f"The repository has no {CONTRACT_PATH}."])
+        old = read_plan(repo, base, slug, contract)
+    except (ContractError, PlanError) as err:
+        return failed(title, [f"Invalid contract or plan: {p}" for p in err.problems])
+    if old is None:
+        return failed(title, [f"No approved plan at {plan_path(slug)} on the feature branch."])
+    plan, reasons = spec_problems(repo, base, head, slug, contract, "a decision")
+    if plan is not None:
+        for acceptance in plan.acceptance:
+            final = repo.entry_at(base, acceptance.final)
+            staged = repo.entry_at(head, acceptance.staged)
+            if final is not None and staged is not None and final[1] != staged[1]:
+                reasons.append(f"Row {acceptance.row}: its check has already been promoted to "
+                               f"`{acceptance.final}`. Amending a promoted check is not "
+                               "supported.")
+    if reasons:
+        return failed(title, reasons)
+    if not approved:
+        return Verdict(State.REVIEW, title, ["The decision is well formed."],
+                       review_reasons=["A decision needs an approver's review on this exact "
+                                       "commit."])
+    runner = runner_factory(contract, base)
+    outcomes = run_checks(runner, contract, repo.tree(head), ("component",), status_lookup)
+    verdict = Verdict(State.GREEN, title, outcomes=outcomes, seed=runner.seed)
+    bad = failing(outcomes)
+    if bad:
+        verdict.state, verdict.reasons = State.FAILED, bad
+    else:
+        verdict.reasons = ["The decision is well formed and approved, and every required "
+                           "check passes with it."]
+    return verdict
+
+
+def evaluate_sync(repo: Repo, base: str, head: str, trunk: str, runner_factory,
+                  status_lookup=None) -> Verdict:
+    """A sync pull request: the trunk merged into a feature branch. The gate accepts it
+    only if its tree is the merge the gate computes itself (design section 2.3.1)."""
+    title = "Sync with the trunk"
+    if not repo.is_ancestor(base, head):
+        return Verdict(State.PENDING, title, ["The feature branch moved; the sync must be "
+                                              "made again."], waiting="sync")
+    if repo.is_ancestor(trunk, base):
+        return failed(title, ["The feature branch already holds the trunk; there is nothing "
+                              "to sync."])
+    if not repo.is_ancestor(trunk, head):
+        return failed(title, ["The pull request does not hold the trunk's current tip; the "
+                              "sync must be made again."])
+    merged = repo.merge_tree(base, trunk)
+    if merged is None:
+        return failed(title, ["The trunk and the feature branch conflict. The conflict needs "
+                              "a builder."])
+    if repo.tree(head) != merged:
+        paths = [f"`{e.path}`: differs from the merge the gate computed"
+                 for e in repo.diff(merged, repo.tree(head))]
+        return failed(title, paths[:30])
+    # Both sides were trusted, and the tree is their merge, so the result is trusted.
+    try:
+        contract = read_contract(repo, head)
+    except ContractError as err:
+        return failed(title, [f"Invalid contract: {p}" for p in err.problems])
+    if contract is None:
+        return failed(title, [f"The repository has no {CONTRACT_PATH}."])
+    runner = runner_factory(contract, head)
+    outcomes = run_checks(runner, contract, merged, ("component",), status_lookup)
+    verdict = Verdict(State.GREEN, title, outcomes=outcomes, seed=runner.seed)
+    bad = failing(outcomes)
+    if bad:
+        verdict.state, verdict.reasons = State.FAILED, bad
+    else:
+        verdict.reasons = ["The tree equals the merge of the trunk into the feature branch, "
+                           "and every required check passes on it."]
+    return verdict
+
+
+def merge_records(records: list[dict], slug: str) -> dict[str, dict]:
+    """The gate's record of each component it merged for a feature, newest last."""
+    merged = {}
+    for record in records:
+        if (record.get("kind") == "component" and record.get("slug") == slug
+                and record.get("merged") and record.get("state") == State.GREEN.value):
+            merged[record.get("component")] = record
+    return merged
+
+
 def evaluate_trunk(repo: Repo, base: str, head: str, runner_factory, approved: bool,
-                   slug: str | None = None, status_lookup=None) -> Verdict:
+                   slug: str | None = None, status_lookup=None,
+                   records: list[dict] | None = None) -> Verdict:
     """A pull request into the trunk: a finished feature (`slug` given) or a change
-    the owner makes directly, such as the first contract."""
+    the owner makes directly, such as the first contract.
+
+    `records` are the gate's own records of earlier decisions. With them, a feature is
+    accepted only if the gate merged every component and saw every promoted check fail
+    before its component (design section 2.4.3)."""
     title = f"Acceptance of {slug}" if slug else "Owner change"
     if not repo.is_ancestor(base, head):
         return Verdict(State.PENDING, title, ["The branch is behind the trunk; it needs a sync."],
@@ -360,6 +496,8 @@ def evaluate_trunk(repo: Repo, base: str, head: str, runner_factory, approved: b
         return failed(title, [f"The repository has no {CONTRACT_PATH}."])
 
     reasons = []
+    rows: list[RowRecord] = []
+    late: list = []  # rows a feature-stage check judges, proven below
     if slug is not None:
         try:
             plan = read_plan(repo, head, slug, contract)
@@ -376,16 +514,59 @@ def evaluate_trunk(repo: Repo, base: str, head: str, runner_factory, approved: b
                                "has not merged.")
         if reasons:
             return failed(title, reasons)
+        if records is not None:
+            merged = merge_records(records, slug)
+            for component in plan.components:
+                if component.name not in merged:
+                    reasons.append(f"Component `{component.name}`: the gate has no record of "
+                                   "merging it.")
+            for acceptance in plan.acceptance:
+                record = merged.get(acceptance.component) or {}
+                seen = next((r for r in record.get("rows") or []
+                             if r.get("row") == acceptance.row
+                             and r.get("sha256") == acceptance.sha256), None)
+                judge = contract.check(acceptance.check)
+                if seen is None:
+                    if acceptance.component in merged:
+                        reasons.append(f"Row {acceptance.row}: the gate has no record of its "
+                                       "check failing before the component.")
+                elif seen["before"] in ("red", "not shown red"):
+                    rows.append(RowRecord(acceptance.row, judge.id, seen["before"],
+                                          seen.get("tree_before"), acceptance.sha256))
+                else:
+                    late.append((acceptance, judge))
+            if reasons:
+                return failed(title, reasons)
 
     runner = runner_factory(contract, trusted)
+    # A row judged by a feature-stage check is proven here: red on the trunk plus the
+    # check alone, green on the finished feature (design section 2.5.2).
+    for acceptance, judge in late:
+        blob = repo.entry_at(head, acceptance.final)[1]
+        before = repo.build_tree(repo.tree(base), [("100644", blob, acceptance.final)])
+        outcome = runner.run(judge, before)
+        if outcome.failed_cleanly:
+            rows.append(RowRecord(acceptance.row, judge.id, "red", before, acceptance.sha256))
+        elif outcome.passed:
+            reasons.append(f"Acceptance check {acceptance.row} already passes on the trunk "
+                           "without the feature, so it does not test the change.")
+        else:
+            reasons.append(f"Acceptance check {acceptance.row} could not be shown to fail "
+                           f"before the feature: "
+                           f"{'timed out' if outcome.timed_out else outcome.error}.")
+    if reasons:
+        return failed(title, reasons, rows=rows)
+
     stages = ("component", "feature") if slug else ("component",)
     outcomes = run_checks(runner, contract, repo.tree(head), stages, status_lookup)
-    verdict = Verdict(State.GREEN, title, outcomes=outcomes, seed=runner.seed)
-    bad = [o for o in outcomes if not o.passed]
+    verdict = Verdict(State.GREEN, title, outcomes=outcomes, seed=runner.seed, rows=rows)
+    bad = failing(outcomes)
     if bad:
-        verdict.state = State.FAILED
-        verdict.reasons = [f"Check `{o.check_id}` " + ("timed out." if o.timed_out else
-                           f"did not run: {o.error}" if o.error else "failed.") for o in bad]
+        verdict.state, verdict.reasons = State.FAILED, bad
+    elif slug and records is not None:
+        verdict.reasons = ["Every component was merged by the gate, every promoted check was "
+                           "red before its component, and every required check passes on "
+                           "this commit."]
     else:
         verdict.reasons = ["Every required check passed on this commit."]
     return verdict

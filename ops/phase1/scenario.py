@@ -11,6 +11,8 @@ import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from factory.brief import brief_for
+
 QUADLAB = Path(__file__).resolve().parents[1] / "sandbox" / "quadlab"
 
 SYMLINK = "symlink:"  # a file value starting with this is a link to the rest
@@ -141,9 +143,14 @@ def plan(slug: str, component: str, rows: dict[str, tuple[str, str, str]]) -> st
             "blast_radius:\n  changed_tests: [\"tests/unit/test_api.py\"]\n")
 
 
-def brief_files(slug: str, component: str, rows: dict[str, tuple[str, str, str]],
-                brief: str = BRIEF) -> dict[str, str]:
-    files = {f"specs/{slug}/brief.md": brief, f"specs/{slug}/plan.yaml": plan(slug, component, rows)}
+def brief_files(slug: str, component: str, rows: dict[str, tuple[str, str, str]]
+                ) -> dict[str, str]:
+    """The brief is the plan rendered for a person; since phase 3 the gate insists on it."""
+    text = plan(slug, component, rows)
+    contract = (Path(__file__).resolve().parent.parent / "sandbox" / "quadlab" / ".factory"
+                / "repo.yaml").read_text(encoding="utf-8")
+    files = {f"specs/{slug}/brief.md": brief_for(text, slug, contract),
+             f"specs/{slug}/plan.yaml": text}
     for _row, (_kind, name, content) in rows.items():
         files[f"specs/{slug}/acceptance/{name}.staged"] = content
     return files

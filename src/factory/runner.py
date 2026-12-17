@@ -9,6 +9,8 @@ change reaches the environment the checks run in.
 from __future__ import annotations
 
 import hashlib
+import json
+import math
 import os
 import secrets
 import shutil
@@ -24,6 +26,14 @@ from factory.contract import Check, Contract
 from factory.git import Repo
 
 TAIL_BYTES = 6000
+# An acceptance check may report what it measured by appending one JSON object per line
+# to the file this variable names: {"row", "name", "value", "limit", "relation"}. The
+# evidence report shows those numbers beside the row (design section 2.5.1).
+EVIDENCE_ENV = "FACTORY_EVIDENCE"
+EVIDENCE_FILE = "evidence.jsonl"
+EVIDENCE_MAX_BYTES = 256_000
+EVIDENCE_MAX_LINES = 400
+RELATIONS = ("<=", ">=", "<", ">", "==")
 # Podman's own exit codes: it could not run the container or the command.
 INFRASTRUCTURE_EXIT_CODES = (125, 126, 127)
 
@@ -38,6 +48,7 @@ class Outcome:
     timed_out: bool = False
     error: str | None = None
     tail: str = ""
+    evidence: tuple[dict, ...] = ()  # measurements the check reported, already validated
 
     @property
     def passed(self) -> bool:
@@ -58,6 +69,46 @@ class Runner(Protocol):
 
 def _tail(data: bytes) -> str:
     return data[-TAIL_BYTES:].decode("utf-8", "replace")
+
+
+def _number(value) -> float | int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def parse_evidence(raw: bytes) -> tuple[dict, ...]:
+    """The measurements in an evidence file. Anything that is not a well-formed line is
+    dropped: this is text written by code under test, shown later to the owner."""
+    found = []
+    for line in raw[:EVIDENCE_MAX_BYTES].decode("utf-8", "replace").splitlines():
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(item, dict) or not isinstance(item.get("row"), str):
+            continue
+        value = _number(item.get("value"))
+        if value is None:
+            continue
+        relation = item.get("relation")
+        found.append({"row": item["row"][:24], "name": str(item.get("name", ""))[:120],
+                      "value": value, "limit": _number(item.get("limit")),
+                      "relation": relation if relation in RELATIONS else None})
+        if len(found) >= EVIDENCE_MAX_LINES:
+            break
+    return tuple(found)
+
+
+def read_evidence(folder: Path) -> tuple[dict, ...]:
+    path = folder / EVIDENCE_FILE
+    try:
+        if path.is_symlink() or not path.is_file():
+            return ()
+        with path.open("rb") as handle:
+            return parse_evidence(handle.read(EVIDENCE_MAX_BYTES))
+    except OSError:
+        return ()
 
 
 class PodmanRunner:
@@ -122,6 +173,8 @@ class PodmanRunner:
         env = self.contract.environment
         name = f"factory-check-{uuid.uuid4().hex[:12]}"
         work = Path(tempfile.mkdtemp(prefix="factory-tree-"))
+        evidence = Path(tempfile.mkdtemp(prefix="factory-evidence-"))
+        evidence.chmod(0o777)  # the image may run its checks as another user
         try:
             self.repo.export(tree, work)
             command = [
@@ -130,7 +183,9 @@ class PodmanRunner:
                 "--cpus", str(env.cpus), "--memory", f"{env.memory_gb}g", "--pids-limit", "4096",
                 "--security-opt", "no-new-privileges",
                 "--volume", f"{work}:/work:rw", "--workdir", "/work",
+                "--volume", f"{evidence}:/factory-evidence:rw",
                 "--env", "HOME=/tmp", "--env", "CI=1",
+                "--env", f"{EVIDENCE_ENV}=/factory-evidence/{EVIDENCE_FILE}",
             ]
             if env.seed_env:
                 command += ["--env", f"{env.seed_env}={self.seed}"]
@@ -153,11 +208,14 @@ class PodmanRunner:
                 return Outcome(check.id, check.kind, tree, done.returncode, seconds,
                                error=f"the container could not run the check: {tail[-400:]}",
                                tail=tail)
-            return Outcome(check.id, check.kind, tree, done.returncode, seconds, tail=tail)
+            return Outcome(check.id, check.kind, tree, done.returncode, seconds, tail=tail,
+                           evidence=read_evidence(evidence))
         finally:
             # Files a check wrote belong to the container's user namespace.
-            subprocess.run([self.podman, "unshare", "rm", "-rf", str(work)], capture_output=True)
-            shutil.rmtree(work, ignore_errors=True)
+            for folder in (work, evidence):
+                subprocess.run([self.podman, "unshare", "rm", "-rf", str(folder)],
+                               capture_output=True)
+                shutil.rmtree(folder, ignore_errors=True)
 
 
 class UnsafeLocalRunner:
@@ -174,9 +232,11 @@ class UnsafeLocalRunner:
         self.calls.append((check.id, tree))
         if check.run is None:
             return Outcome(check.id, check.kind, tree, None, 0.0, error="external status check")
-        with tempfile.TemporaryDirectory(prefix="factory-tree-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="factory-tree-") as tmp, \
+                tempfile.TemporaryDirectory(prefix="factory-evidence-") as evidence:
             self.repo.export(tree, Path(tmp))
             env = dict(os.environ)
+            env[EVIDENCE_ENV] = str(Path(evidence) / EVIDENCE_FILE)
             if self.seed_env:
                 env[self.seed_env] = self.seed
             started = time.monotonic()
@@ -187,4 +247,5 @@ class UnsafeLocalRunner:
                 return Outcome(check.id, check.kind, tree, None, time.monotonic() - started,
                                timed_out=True)
             return Outcome(check.id, check.kind, tree, done.returncode,
-                           time.monotonic() - started, tail=_tail(done.stdout + done.stderr))
+                           time.monotonic() - started, tail=_tail(done.stdout + done.stderr),
+                           evidence=read_evidence(Path(evidence)))

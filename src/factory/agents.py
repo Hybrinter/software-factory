@@ -33,12 +33,14 @@ from factory.prompts import BUILD_SCHEMA, GROUNDS, REVIEW_SCHEMA
 from factory.sandbox import AGY, CLAUDE, PROXY_IMAGE, Mount, Sandbox
 
 BUILDER_TOOLS = "Bash Read Edit Write Glob Grep"
+READ_TOOLS = "Bash Read Glob Grep"
 
 # `agy -p` reports a denied tool call on stderr and still exits 0 (design 2.6.1). A
 # run whose stderr says any of this did not do what it reports, so it counts as failed.
 SOFT_DENIAL = re.compile(
     r"\b(denied|rejected|not permitted|not allowed|permission required|requires approval|"
     r"requires permission|needs approval)\b", re.IGNORECASE)
+BUILD_OUTCOMES = tuple(BUILD_SCHEMA["properties"]["outcome"]["enum"])
 LIMIT_TEXT = re.compile(
     r"(usage limit|session limit|weekly limit|rate limit|hit your limit|quota|"
     r"resource[_ ]exhausted|\b429\b)", re.IGNORECASE)
@@ -130,8 +132,10 @@ def _claude_usage(result: dict) -> dict:
     return {"models": models, "turns": result.get("num_turns")}
 
 
-def interpret_claude(stream: ClaudeStream, completed, model: str) -> AgentResult:
-    """Turn a finished `claude -p` run into a result."""
+def interpret_claude(stream: ClaudeStream, completed, model: str,
+                     outcomes: tuple[str, ...] | None = BUILD_OUTCOMES) -> AgentResult:
+    """Turn a finished `claude -p` run into a result. `outcomes` lists the values of
+    `outcome` the job's schema allows; None means the schema has no such field."""
     result = AgentResult("claude", model, seconds=completed.seconds,
                          quota_before=stream.windows_first, quota_after=stream.windows_last)
     final = stream.result or {}
@@ -164,12 +168,12 @@ def interpret_claude(stream: ClaudeStream, completed, model: str) -> AgentResult
             result.summary = f"{final.get('subtype')}: {result.text[-600:]}"
         return result
     structured = final.get("structured_output")
-    if not isinstance(structured, dict) or structured.get("outcome") not in \
-            BUILD_SCHEMA["properties"]["outcome"]["enum"]:
+    if not isinstance(structured, dict) or (
+            outcomes is not None and structured.get("outcome") not in outcomes):
         result.failure = "no_result"
         result.summary = "The run finished without the structured result."
         return result
-    result.ok, result.detail, result.outcome = True, structured, structured["outcome"]
+    result.ok, result.detail, result.outcome = True, structured, structured.get("outcome")
     result.summary = str(structured.get("summary", ""))
     result.text += "\n" + json.dumps(structured)
     return result
@@ -227,18 +231,19 @@ def validate_findings(detail: dict, changed: set[str]) -> tuple[list[dict], list
     return blocking, dropped
 
 
-def interpret_agy(completed, model: str, changed: set[str]) -> AgentResult:
-    """Turn a finished `agy -p --output-format json` review into a result."""
+def read_agy(completed, model: str) -> tuple[AgentResult, dict | None]:
+    """Turn a finished `agy -p --output-format json` run into a result and its structured
+    output. The result is not yet `ok`: the caller checks the shape it asked for."""
     result = AgentResult("agy", model, seconds=completed.seconds)
     if completed.timed_out:
-        result.failure, result.summary = "timeout", "The review went over its time limit."
-        return result
+        result.failure, result.summary = "timeout", "The run went over its time limit."
+        return result, None
     denial = SOFT_DENIAL.search(completed.stderr or "")
     if denial:
         line = next((ln for ln in completed.stderr.splitlines() if SOFT_DENIAL.search(ln)), "")
         result.failure = "soft_denial"
         result.summary = f"agy reported a denied action and still exited: {line.strip()[:300]}"
-        return result
+        return result, None
     try:
         data = json.loads(completed.stdout.strip().splitlines()[-1])
     except (json.JSONDecodeError, IndexError):
@@ -247,7 +252,7 @@ def interpret_agy(completed, model: str, changed: set[str]) -> AgentResult:
         tail = ((completed.stderr or "") + (completed.stdout or ""))[-600:].strip()
         result.failure = "usage_limit" if LIMIT_TEXT.search(tail) else "no_result"
         result.summary = f"agy gave no JSON result: {tail}"
-        return result
+        return result, None
     usage = data.get("usage") or {}
     result.usage = {"models": {model: {"input": usage.get("input_tokens", 0),
                                        "output": usage.get("output_tokens", 0),
@@ -259,9 +264,21 @@ def interpret_agy(completed, model: str, changed: set[str]) -> AgentResult:
         error = str(data.get("error", "")) or result.text
         result.failure = "usage_limit" if LIMIT_TEXT.search(error) else "error"
         result.summary = f"agy failed: {error[-600:]}"
-        return result
+        return result, None
     structured = data.get("structured_output")
-    if not isinstance(structured, dict) or not isinstance(structured.get("findings"), list):
+    if not isinstance(structured, dict):
+        result.failure, result.summary = "no_result", "The run had no structured result."
+        return result, None
+    result.text += "\n" + json.dumps(structured)
+    return result, structured
+
+
+def interpret_agy(completed, model: str, changed: set[str]) -> AgentResult:
+    """Turn a finished review into a result."""
+    result, structured = read_agy(completed, model)
+    if structured is None:
+        return result
+    if not isinstance(structured.get("findings"), list):
         result.failure, result.summary = "no_result", "The review had no structured result."
         return result
     blocking, dropped = validate_findings(structured, changed)
@@ -270,7 +287,6 @@ def interpret_agy(completed, model: str, changed: set[str]) -> AgentResult:
     result.detail = {"findings": blocking, "dropped": dropped,
                      "summary": str(structured.get("summary", ""))[:1000]}
     result.summary = result.detail["summary"]
-    result.text += "\n" + json.dumps(structured)
     return result
 
 
@@ -288,7 +304,7 @@ class Agents:
     def _claude(self, image: str, model: str, prompt: str, *, worktree: Path | None,
                 system_file: Path | None, schema: dict | None, env: dict[str, str],
                 timeout_s: int, cpus: float, memory_gb: float, log: Path | None,
-                binary: Path | None = None):
+                binary: Path | None = None, tools: str = BUILDER_TOOLS):
         home = Path(tempfile.mkdtemp(prefix="factory-home-"))
         scratch = None
         if worktree is None:
@@ -298,7 +314,7 @@ class Agents:
                   *self.sandbox.tool_mounts()]
         argv = ["claude", "-p", "--model", model, "--setting-sources", "user",
                 "--output-format", "stream-json", "--verbose",
-                "--allowedTools", BUILDER_TOOLS]
+                "--allowedTools", tools]
         if schema:
             argv += ["--json-schema", json.dumps(schema)]
         if system_file:
@@ -334,6 +350,21 @@ class Agents:
         result.log = str(log) if log else None
         return result
 
+    def claude_task(self, *, job: str, model: str, prompt: str, schema: dict,
+                    outcomes: tuple[str, ...] | None = None, image: str = PROXY_IMAGE,
+                    worktree: Path | None = None, tools: str = READ_TOOLS,
+                    timeout_s: int = 1800, cpus: float = 2, memory_gb: float = 4,
+                    log: Path | None = None, binary: Path | None = None) -> AgentResult:
+        """One Claude run that answers in `schema`: the planner, the back-translation,
+        the comparison, a decision. `worktree`, when given, is a copy it may read."""
+        stream, completed = self._claude(
+            image, model, prompt, worktree=worktree, system_file=None, schema=schema, env={},
+            timeout_s=timeout_s, cpus=cpus, memory_gb=memory_gb, log=log, binary=binary,
+            tools=tools)
+        result = interpret_claude(stream, completed, model, outcomes)
+        result.log = str(log) if log else None
+        return result
+
     def claude_quota(self, image: str = PROXY_IMAGE) -> dict | None:
         """How much of each Claude usage window is used, read from one tiny request.
         Claude Code reports it at the start of a run and nowhere else."""
@@ -343,7 +374,8 @@ class Agents:
         return stream.windows_last
 
     def _agy(self, argv: list[str], *, mounts: list[Mount], timeout_s: int,
-             binary: Path | None = None):
+             binary: Path | None = None, image: str = PROXY_IMAGE, cpus: float = 2,
+             memory_gb: float = 4, env: dict[str, str] | None = None):
         home = Path(tempfile.mkdtemp(prefix="factory-home-"))
         try:
             login = home / ".gemini" / "antigravity-cli"
@@ -353,11 +385,12 @@ class Agents:
                 if source.exists():
                     shutil.copy2(source, login / name)
             return self.sandbox.run(
-                AGY, PROXY_IMAGE, ["agy", *argv],
+                AGY, image, ["agy", *argv],
                 mounts=[Mount(home, "/home/agent", writable=True),
                         Mount(binary or agy_binary(), "/usr/local/bin/agy"), *mounts],
-                env={"HOME": "/home/agent", "AGY_CLI_DISABLE_AUTO_UPDATE": "true"},
-                timeout_s=timeout_s, cpus=2, memory_gb=4)
+                env={"HOME": "/home/agent", "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+                     **(env or {})},
+                timeout_s=timeout_s, cpus=cpus, memory_gb=memory_gb)
         finally:
             self.sandbox.remove_tree(home)
 
@@ -376,6 +409,31 @@ class Agents:
             log.write_text(completed.stdout + "\n--- stderr ---\n" + completed.stderr,
                            encoding="utf-8")
         result = interpret_agy(completed, model, changed)
+        result.log = str(log) if log else None
+        return result
+
+    def agy_task(self, *, job: str, model: str, prompt: str, schema: dict,
+                 worktree: Path, image: str = PROXY_IMAGE, writable: bool = True,
+                 env: dict[str, str] | None = None, timeout_s: int = 1800, cpus: float = 2,
+                 memory_gb: float = 4, log: Path | None = None,
+                 binary: Path | None = None) -> AgentResult:
+        """One Gemini run that answers in `schema`: the acceptance author. It works in
+        `worktree`, a copy of the trusted branch, inside the repository's own image so
+        that it can run the repository's formatter and test runner on what it writes."""
+        completed = self._agy(
+            ["-p", prompt, "--model", model, "--output-format", "json",
+             "--json-schema", json.dumps(schema),
+             "--print-timeout", f"{max(60, timeout_s - 30)}s"],
+            mounts=[Mount(worktree, "/work", writable=writable)], timeout_s=timeout_s,
+            binary=binary, image=image, cpus=cpus, memory_gb=memory_gb, env=env)
+        if log:
+            log.write_text(completed.stdout + "\n--- stderr ---\n" + completed.stderr,
+                           encoding="utf-8")
+        result, structured = read_agy(completed, model)
+        if structured is not None:
+            result.ok, result.detail = True, structured
+            result.outcome = structured.get("outcome")
+            result.summary = str(structured.get("summary", ""))[:1000]
         result.log = str(log) if log else None
         return result
 

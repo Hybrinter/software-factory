@@ -1,0 +1,336 @@
+"""Stand-ins for the daemon's tests: GitHub as a few dictionaries, scripted agents, and
+the gate's real rules run in-process on the fixture repository."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from pathlib import Path
+
+from conftest import Fixture
+from factory import evidence
+from factory import store as st
+from factory.agents import AgentResult
+from factory.config import DEFAULT_ROUTES, Config, RepoConfig
+from factory.credentials import Scanner
+from factory.daemon import Daemon, Workshop
+from factory.gate import (
+    State,
+    evaluate_brief,
+    evaluate_component,
+    evaluate_decision,
+    evaluate_sync,
+    evaluate_trunk,
+    merge_records,
+    read_contract,
+    read_plan,
+)
+from factory.runner import UnsafeLocalRunner
+from factory.service import REVIEW_PASS, Kind, classify
+
+TARGET = RepoConfig("fix", "o/r", "trunk", "feat/", "work/", ("owner",))
+TOKEN = "sk-ant-oat01-" + "Zq9" * 30  # shaped like a credential; not one
+
+
+class FakeHub:
+    def __init__(self) -> None:
+        self.pulls: dict[int, tuple[str, str]] = {}
+        self.titles: dict[int, str] = {}
+        self.bodies: dict[int, str] = {}
+        self.merged: set[int] = set()
+        self.closed: set[int] = set()
+        self.heads: dict[int, str] = {}  # set by the stand-in gate
+        self.reviews: list[tuple[int, str, str]] = []
+        self.comments: list[tuple[int, str]] = []
+        self.labels: list[tuple[int, str]] = []
+        self.issues: dict[int, dict] = {}
+        self.approvals: dict[int, str] = {}  # the commit the owner approved on each pull
+        self.words: list[tuple[int, str, str]] = []  # what the owner wrote: number, time, text
+        self.clock = 0
+
+    def tick(self) -> str:
+        self.clock += 1
+        return f"2026-01-01T00:{self.clock // 60:02d}:{self.clock % 60:02d}Z"
+
+    # -- what the daemon calls ------------------------------------------------------
+    def ensure_pr(self, head, base, title, body):
+        for number, pair in self.pulls.items():
+            if pair == (head, base) and number not in self.merged | self.closed:
+                return number
+        number = 100 + len(self.pulls)
+        self.pulls[number] = (head, base)
+        self.titles[number], self.bodies[number] = title, body
+        return number
+
+    def update_pr(self, number, body, title=None):
+        self.bodies[number] = body
+        if title:
+            self.titles[number] = title
+
+    def pull(self, number):
+        gone = number in self.merged or number in self.closed
+        return {"state": "closed" if gone else "open", "merged": number in self.merged,
+                "head": self.heads.get(number, ""), "body": self.bodies.get(number, "")}
+
+    def approved(self, number, sha, owners):
+        return self.approvals.get(number) == sha
+
+    def owner_words(self, number, since, owners):
+        return sorted((at, body) for n, at, body in self.words if n == number
+                      and at > (since or ""))
+
+    def post_review(self, number, sha, body):
+        self.reviews.append((number, sha, body))
+
+    def comment(self, number, body):
+        self.comments.append((number, body))
+        return self.tick()
+
+    def label(self, number, label):
+        self.labels.append((number, label))
+
+    def unlabel(self, number, label):
+        self.labels = [pair for pair in self.labels if pair != (number, label)]
+
+    def open_requests(self):
+        return [issue for issue in self.issues.values() if issue["state"] == "open"
+                and "factory-request" in issue["labels"]]
+
+    def issue(self, number):
+        return self.issues.get(number)
+
+    def issue_text(self, number):
+        issue = self.issues.get(number)
+        return f"{issue['title']}\n\n{issue['body']}".strip() if issue else None
+
+    def open_issue(self, title, body, labels):
+        number = 900 + len(self.issues)
+        self.issues[number] = {"number": number, "title": title, "body": body, "state": "open",
+                               "labels": list(labels), "user": {"login": "factory-agent[bot]"}}
+        return number
+
+    def close_issue(self, number):
+        self.issues[number]["state"] = "closed"
+
+    # -- what a test does as the owner, or reads ------------------------------------
+    def file(self, number, title, body, author="owner", labels=("factory-request",)):
+        self.issues[number] = {"number": number, "title": title, "body": body, "state": "open",
+                               "labels": list(labels), "user": {"login": author}}
+
+    def say(self, number, body):
+        self.words.append((number, self.tick(), body))
+
+    def review_for(self, number, sha):
+        found = None
+        for pr, commit, body in self.reviews:
+            if pr == number and commit == sha:
+                found = (REVIEW_PASS in body, body)
+        return found
+
+    def said(self, number) -> str:
+        """Everything the factory posted on an issue or pull request."""
+        return "\n\n".join(body for n, body in self.comments if n == number)
+
+
+class FakeAgents:
+    """Scripted agents. Each run pops the next script for its job."""
+
+    def __init__(self) -> None:
+        self.builds: list = []
+        self.reviews: list = []
+        self.tasks: dict[str, list] = {}
+        self.build_calls: list[dict] = []
+        self.review_calls: list[dict] = []
+        self.task_calls: list[dict] = []
+        self.claude_used = 0.20
+
+    def build(self, **kw):
+        self.build_calls.append(kw)
+        script = self.builds.pop(0)
+        result = script(kw["worktree"]) if callable(script) else script
+        if result is None:
+            result = AgentResult("claude", kw["model"], ok=True, outcome="done",
+                                 summary="Built it.", text="Built it.")
+        result.model = kw["model"]
+        result.quota_before = {"seven_day": {"used": self.claude_used}}
+        self.claude_used += 0.01
+        return result
+
+    def claude_quota(self):
+        return {"seven_day": {"used": self.claude_used}}
+
+    def review(self, **kw):
+        self.review_calls.append(kw)
+        findings = self.reviews.pop(0) if self.reviews else []
+        if isinstance(findings, AgentResult):
+            return findings
+        return AgentResult("agy", kw["model"], ok=True, outcome="block" if findings else "pass",
+                           detail={"findings": findings, "summary": "Read the change."},
+                           summary="Read the change.", text="Read the change.")
+
+    def agy_quota(self):
+        return {"weekly": {"remaining": 0.9, "resets_at": time.time() + 1000},
+                "five_hour": {"remaining": 0.9, "resets_at": time.time() + 1000}}
+
+    def calls(self, job: str) -> list[dict]:
+        return [call for call in self.task_calls if call["job"].split(".")[0] == job]
+
+    def claude_task(self, **kw):
+        self.task_calls.append(kw)
+        queue = self.tasks.get(kw["job"]) or []
+        if queue:
+            script = queue.pop(0)
+            detail = script(kw) if callable(script) else script
+        elif kw["job"] == "translate":  # by default, a reader who says something for each
+            detail = {"rows": [{"row": row, "asserts": f"what {row}'s code asserts"}
+                               for row in re.findall(r"^### (\w+): ", kw["prompt"], re.M)]}
+        elif kw["job"] == "compare":  # by default, every check says what its row says
+            detail = {"rows": [{"row": row, "same": True, "difference": ""}
+                               for row in re.findall(r"^### (\w+)$", kw["prompt"], re.M)]}
+        else:
+            return AgentResult("claude", kw["model"], failure="no_result",
+                               summary="nothing was scripted for this run")
+        if isinstance(detail, AgentResult):
+            return detail
+        self.claude_used += 0.01
+        return AgentResult("claude", kw["model"], ok=True, outcome=detail.get("outcome"),
+                           detail=detail, summary=str(detail.get("summary", "")),
+                           text=json.dumps(detail))
+
+    def agy_task(self, **kw):
+        self.task_calls.append(kw)
+        queue = self.tasks.get("acceptance") or []
+        if not queue:
+            return AgentResult("agy", kw["model"], failure="no_result",
+                               summary="nothing was scripted for this run")
+        script = queue.pop(0)
+        detail = script(kw["worktree"]) if callable(script) else script
+        if isinstance(detail, AgentResult):
+            return detail
+        detail = detail or {"outcome": "written", "summary": "Wrote the checks."}
+        return AgentResult("agy", kw["model"], ok=True, outcome=detail["outcome"], detail=detail,
+                           summary=detail["summary"], text=json.dumps(detail))
+
+
+def write(files: dict[str, str]):
+    """A script for an agent run: write these files into its working directory."""
+    def script(worktree: Path):
+        for name, content in files.items():
+            target = worktree / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+    return script
+
+
+class World:
+    """A daemon with stand-in sides. With `feature`, the fixture's hand-made brief for
+    `cube` is already merged and queued, as in phase 2; without, there is only a trunk."""
+
+    def __init__(self, fx: Fixture, tmp: Path, feature: bool = True) -> None:
+        self.fx = fx
+        self.hub, self.agents = FakeHub(), FakeAgents()
+        self.store = st.Store(":memory:")
+        if feature:
+            fx._git("branch", "feat/cube", fx.feature)
+            self.store.add_feature("fix", "cube")
+        # Nothing is checked out by name, so the daemon may push to any branch.
+        fx._git("checkout", "-q", "--detach", "trunk")
+        self.gate_calls = 0
+        self.records: list[dict] = []
+        self.daemon = Daemon(
+            Config({"fix": TARGET}, dict(DEFAULT_ROUTES)), self.store, self.agents,
+            scanner=Scanner({"CLAUDE_CODE_OAUTH_TOKEN": TOKEN}), state_root=tmp / "state",
+            hubs=lambda target: self.hub,
+            workshops=lambda target: Workshop(target, tmp / "mirror.git", remote=str(fx.path)),
+            gate=self.gate, images=lambda repo, contract, trusted: "image",
+            runners=lambda repo, contract, trusted: UnsafeLocalRunner(
+                repo, contract.environment.seed_env),
+            log=lambda _: None)
+        self.daemon.poll_seconds = 0
+
+    def gate(self, target, number) -> dict:
+        """The gate's real rules, on the stand-in remote. Green merges by moving the base
+        branch, as GitHub would."""
+        self.gate_calls += 1
+        repo = self.fx.repo
+        head_ref, base_ref = self.hub.pulls[number]
+        if number in self.hub.merged | self.hub.closed:
+            return {"kind": "not ours", "state": None, "why": "closed"}
+        head, base = repo.commit(f"refs/heads/{head_ref}"), repo.commit(f"refs/heads/{base_ref}")
+        trunk = repo.commit("refs/heads/trunk")
+        self.hub.heads[number] = head
+        what = classify(TARGET, base_ref, head_ref, True)
+        approved = self.hub.approvals.get(number) == head
+        factory = self.fx.runner_factory()
+        if what.kind is Kind.COMPONENT:
+            verdict = evaluate_component(
+                repo, base, head, what.slug, what.component, factory, approved=approved,
+                review_lookup=lambda: self.hub.review_for(number, head))
+        elif what.kind is Kind.BRIEF:
+            verdict = evaluate_brief(repo, base, head, what.slug, approved, trunk)
+        elif what.kind is Kind.DECISION:
+            verdict = evaluate_decision(repo, base, head, what.slug, factory, approved)
+        elif what.kind is Kind.SYNC:
+            verdict = evaluate_sync(repo, base, head, trunk, factory)
+        else:
+            assert what.kind is Kind.ACCEPTANCE, what
+            verdict = evaluate_trunk(repo, base, head, factory, approved, slug=what.slug,
+                                     records=[r for r in self.records if r["slug"] == what.slug])
+            if verdict.state is not State.PENDING:
+                self.report(number, what.slug, base, head, verdict)
+        merged = None
+        if verdict.state is State.GREEN and (what.kind is not Kind.ACCEPTANCE or approved):
+            self.fx._git("update-ref", f"refs/heads/{base_ref}", head)
+            self.hub.merged.add(number)
+            merged = True
+        self.records.append({
+            "pr": number, "kind": what.kind.value, "slug": what.slug,
+            "component": what.component, "state": verdict.state.value, "merged": merged,
+            "approved": approved,
+            "rows": [{"row": r.row, "check": r.check, "before": r.before,
+                      "tree_before": r.tree_before, "sha256": r.sha256} for r in verdict.rows]})
+        return {"kind": what.kind.value, "state": verdict.state.value, "slug": what.slug,
+                "component": what.component, "waiting": verdict.waiting, "merged": merged,
+                "reasons": verdict.reasons, "review_reasons": verdict.review_reasons,
+                "checks": [{"id": o.check_id, "passed": o.passed, "tail": o.tail}
+                           for o in verdict.outcomes]}
+
+    def report(self, number, slug, base, head, verdict) -> None:
+        """The evidence report, written into the acceptance pull request as the gate does."""
+        repo = self.fx.repo
+        contract = read_contract(repo, head)
+        plan = read_plan(repo, head, slug, contract)
+        merged = merge_records(self.records, slug)
+        samples = [evidence.Sample(component, pr, self.hub.bodies.get(pr, "").split("\n\n")[0])
+                   for component, pr in evidence.pick_samples(head, merged)]
+        body = evidence.report(
+            repo, base, head, plan, contract, state=verdict.state.value, reasons=verdict.reasons,
+            outcomes=verdict.outcomes, rows=verdict.rows, seed=verdict.seed, merged=merged,
+            samples=samples)
+        self.hub.bodies[number] = evidence.carry_ticks(self.hub.bodies.get(number, ""), body)
+
+    # -- what a test does or reads ---------------------------------------------------
+    def state(self, component: str = "cube", slug: str = "cube") -> st.ComponentState:
+        return self.store.component("fix", slug, component)
+
+    def run(self, max_steps: int = 60) -> None:
+        self.daemon.run(until_idle=True, max_steps=max_steps)
+
+    def approve(self, number: int) -> None:
+        """The owner approves a pull request as it stands now."""
+        self.hub.approvals[number] = self.fx.repo.commit(f"refs/heads/{self.hub.pulls[number][0]}")
+
+    def commit(self, branch: str, files: dict, message: str = "change") -> str:
+        """Commit on a branch of the stand-in remote, as someone other than the daemon."""
+        sha = self.fx.commit(branch, branch, files, message)
+        self.fx._git("checkout", "-q", "--detach")
+        return sha
+
+    def remote_has(self, branch: str) -> bool:
+        return self.fx.repo.run("rev-parse", "--verify", "-q", f"refs/heads/{branch}",
+                                check=False).returncode == 0
+
+    def read(self, branch: str, path: str) -> str | None:
+        raw = self.fx.repo.read(branch, path)
+        return raw.decode() if raw is not None else None

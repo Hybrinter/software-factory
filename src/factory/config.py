@@ -54,6 +54,15 @@ DEFAULT_ROUTES = {
     "build.routine": Route("claude", ("sonnet", "opus", "fable")),
     "build.core": Route("claude", ("opus", "opus", "fable")),
     "review": Route("agy", ("gemini-4-neon-high",)),
+    # The planner and everything it writes: the brief, what each check asserts, whether
+    # that matches the row, and decisions.
+    "plan": Route("claude", ("fable",)),
+    "translate": Route("claude", ("fable",)),
+    "compare": Route("claude", ("fable",)),
+    "decide": Route("claude", ("fable",)),
+    # The acceptance author is never a model from the builders' vendor.
+    "acceptance": Route("agy", ("gemini-4-neon-high",)),
+    "acceptance.core": Route("agy", ("gemini-4-carbon-high",)),
 }
 
 

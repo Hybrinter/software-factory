@@ -29,11 +29,36 @@ CREATE TABLE IF NOT EXISTS components (
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     target TEXT NOT NULL, slug TEXT NOT NULL, component TEXT NOT NULL,
-    stage TEXT NOT NULL,                  -- build, review
+    stage TEXT NOT NULL,                  -- build, review, plan, author, translate, ...
     attempt INTEGER NOT NULL, harness TEXT NOT NULL, model TEXT NOT NULL,
     started_at REAL NOT NULL, finished_at REAL,
     ok INTEGER, outcome TEXT, failure TEXT, summary TEXT,
     seconds REAL, cost_usd REAL, usage TEXT, quota_before TEXT, quota_after TEXT, log TEXT);
+CREATE TABLE IF NOT EXISTS requests (
+    target TEXT NOT NULL, issue INTEGER NOT NULL, slug TEXT NOT NULL, kind TEXT NOT NULL,
+    state TEXT NOT NULL,                  -- see the R_ constants below
+    failures INTEGER NOT NULL DEFAULT 0,  -- agent runs in a row that gave nothing usable
+    revisions INTEGER NOT NULL DEFAULT 0, -- times the owner sent the brief back
+    brief_pr INTEGER, sync_pr INTEGER, acceptance_pr INTEGER,
+    head TEXT,                            -- the commit of whichever pull request is open
+    seen TEXT,                            -- the newest owner comment already acted on
+    note TEXT, updated_at TEXT,
+    PRIMARY KEY (target, issue));
+CREATE TABLE IF NOT EXISTS decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    target TEXT NOT NULL, slug TEXT NOT NULL, component TEXT NOT NULL,
+    number INTEGER NOT NULL,              -- D1, D2, ... within the feature
+    state TEXT NOT NULL,                  -- see the D_ constants below
+    cause TEXT NOT NULL,                  -- why work stopped: a key of decisions.CAUSES
+    detail TEXT NOT NULL,                 -- what the builder, the gate or the reviewer said
+    proposal TEXT,                        -- the planner's recommendation, as JSON
+    reply TEXT,                           -- what the owner answered to the last proposal
+    failures INTEGER NOT NULL DEFAULT 0,  -- agent runs in a row that gave nothing usable
+    pr INTEGER, head TEXT, seen TEXT, created_at TEXT, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS touches (
+    target TEXT NOT NULL, slug TEXT NOT NULL, at REAL NOT NULL,
+    kind TEXT NOT NULL,                   -- gate1, revision, answer, decision, reply, gate2
+    ref TEXT);
 CREATE TABLE IF NOT EXISTS parking (
     vendor TEXT PRIMARY KEY, until REAL NOT NULL, reason TEXT NOT NULL, since REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS events (
@@ -41,6 +66,29 @@ CREATE TABLE IF NOT EXISTS events (
 """
 
 READY, GATE, REVIEW, MERGED, DECISION = "ready", "gate", "review", "merged", "decision"
+
+# Where a request stands (design section 2.1).
+R_NEW = "new"                # filed; nothing planned yet
+R_QUESTIONS = "questions"    # the planner asked the owner and waits for the answer
+R_DRAFTING = "drafting"      # plan, acceptance checks, back-translation, comparison
+R_BRIEF = "brief"            # the brief pull request is open: Gate 1
+R_BUILDING = "building"      # the brief merged; components are being built
+R_SYNC = "sync"              # the trunk moved; a sync pull request is open
+R_ACCEPTANCE = "acceptance"  # the acceptance pull request is open: Gate 2
+R_DONE = "done"              # landed on the trunk
+R_STOPPED = "stopped"        # declined, unsupported, or waiting for the owner to restart it
+R_ACTIVE = (R_NEW, R_QUESTIONS, R_DRAFTING, R_BRIEF, R_BUILDING, R_SYNC, R_ACCEPTANCE)
+
+# Where a decision stands (design section 2.5.1).
+D_NEW = "new"            # work stopped; the planner has not written the decision yet
+D_AMENDING = "amending"  # the recommended option changes a check, which is being rewritten
+D_OPEN = "open"          # the decision pull request is open and waits for the owner
+D_REVIEW = "review"      # the owner is asked to review the component's own pull request
+D_MANUAL = "manual"      # the owner was told; nothing the factory can prepare
+D_MERGED = "merged"      # the owner took the recommendation
+D_DISMISSED = "dismissed"  # the planner found the builder's objection wrong; no owner needed
+D_REPLACED = "replaced"  # closed without being taken
+D_ACTIVE = (D_NEW, D_AMENDING, D_OPEN, D_REVIEW, D_MANUAL)
 
 
 @dataclass
@@ -56,6 +104,41 @@ class ComponentState:
     head: str | None = None
     note: str | None = None
     feedback: str | None = None
+
+
+@dataclass
+class RequestState:
+    target: str
+    issue: int
+    slug: str
+    kind: str
+    state: str = R_NEW
+    failures: int = 0
+    revisions: int = 0
+    brief_pr: int | None = None
+    sync_pr: int | None = None
+    acceptance_pr: int | None = None
+    head: str | None = None
+    seen: str | None = None
+    note: str | None = None
+
+
+@dataclass
+class Decision:
+    target: str
+    slug: str
+    component: str
+    number: int
+    cause: str
+    detail: str
+    state: str = D_NEW
+    proposal: dict | None = None
+    reply: str | None = None
+    failures: int = 0
+    pr: int | None = None
+    head: str | None = None
+    seen: str | None = None
+    id: int | None = None
 
 
 class Store:
@@ -75,6 +158,89 @@ class Store:
     def features(self) -> list[tuple[str, str]]:
         rows = self.db.execute("SELECT target, slug FROM features ORDER BY added_at, slug")
         return [(r["target"], r["slug"]) for r in rows]
+
+    # -- requests ----------------------------------------------------------------
+    def request(self, target: str, issue: int) -> RequestState | None:
+        row = self.db.execute("SELECT * FROM requests WHERE target = ? AND issue = ?",
+                              (target, issue)).fetchone()
+        return RequestState(**{k: row[k] for k in row.keys() if k != "updated_at"}) \
+            if row else None
+
+    def request_for(self, target: str, slug: str) -> RequestState | None:
+        row = self.db.execute("SELECT * FROM requests WHERE target = ? AND slug = ?",
+                              (target, slug)).fetchone()
+        return RequestState(**{k: row[k] for k in row.keys() if k != "updated_at"}) \
+            if row else None
+
+    def requests(self, states: tuple[str, ...] | None = None) -> list[RequestState]:
+        rows = self.db.execute("SELECT * FROM requests ORDER BY issue")
+        found = [RequestState(**{k: r[k] for k in r.keys() if k != "updated_at"}) for r in rows]
+        return [r for r in found if states is None or r.state in states]
+
+    def save_request(self, request: RequestState) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO requests (target, issue, slug, kind, state, failures, "
+                "revisions, brief_pr, sync_pr, acceptance_pr, head, seen, note, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (request.target, request.issue, request.slug, request.kind, request.state,
+                 request.failures, request.revisions, request.brief_pr, request.sync_pr,
+                 request.acceptance_pr, request.head, request.seen, request.note,
+                 time.strftime("%Y-%m-%dT%H:%M:%S%z")))
+
+    # -- decisions ---------------------------------------------------------------
+    def _decision(self, row) -> Decision:
+        fields = {k: row[k] for k in row.keys() if k not in ("created_at", "updated_at")}
+        fields["proposal"] = json.loads(fields["proposal"]) if fields["proposal"] else None
+        return Decision(**fields)
+
+    def decisions(self, target: str | None = None, slug: str | None = None,
+                  state: str | None = None) -> list[Decision]:
+        rows = self.db.execute("SELECT * FROM decisions ORDER BY id")
+        found = [self._decision(r) for r in rows]
+        return [d for d in found if (target is None or d.target == target)
+                and (slug is None or d.slug == slug) and (state is None or d.state == state)]
+
+    def active_decision(self, target: str, slug: str, component: str) -> Decision | None:
+        """The decision a component is waiting on, if any."""
+        found = [d for d in self.decisions(target, slug)
+                 if d.component == component and d.state in D_ACTIVE]
+        return found[-1] if found else None
+
+    def save_decision(self, decision: Decision) -> Decision:
+        now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        proposal = json.dumps(decision.proposal) if decision.proposal is not None else None
+        with self.db:
+            if decision.id is None:
+                cursor = self.db.execute(
+                    "INSERT INTO decisions (target, slug, component, number, state, cause, "
+                    "detail, proposal, reply, failures, pr, head, seen, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (decision.target, decision.slug, decision.component, decision.number,
+                     decision.state, decision.cause, decision.detail, proposal, decision.reply,
+                     decision.failures, decision.pr, decision.head, decision.seen, now, now))
+                decision.id = cursor.lastrowid
+            else:
+                self.db.execute(
+                    "UPDATE decisions SET state = ?, cause = ?, detail = ?, proposal = ?, "
+                    "reply = ?, failures = ?, pr = ?, head = ?, seen = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (decision.state, decision.cause, decision.detail, proposal, decision.reply,
+                     decision.failures, decision.pr, decision.head, decision.seen, now,
+                     decision.id))
+        return decision
+
+    # -- owner touches -----------------------------------------------------------
+    def touch(self, target: str, slug: str, kind: str, ref: str = "") -> None:
+        """Record one thing the owner did for a feature (design section 2.9)."""
+        with self.db:
+            self.db.execute("INSERT INTO touches VALUES (?, ?, ?, ?, ?)",
+                            (target, slug, time.time(), kind, ref))
+
+    def touches(self, target: str, slug: str) -> list[dict]:
+        rows = self.db.execute("SELECT * FROM touches WHERE target = ? AND slug = ? ORDER BY at",
+                               (target, slug))
+        return [dict(r) for r in rows]
 
     # -- components --------------------------------------------------------------
     def component(self, target: str, slug: str, component: str) -> ComponentState:

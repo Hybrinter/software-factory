@@ -14,8 +14,11 @@ and that every check is red before its component and green after.
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
+
+from factory.brief import brief_for
 
 HERE = Path(__file__).resolve().parent
 SANDBOX = HERE.parent / "sandbox"
@@ -74,6 +77,8 @@ class Feature:
         lines = ["version: 1", f"slug: {slug}", "kind: feature"]
         if request:
             lines.append(f"request: {request}")
+        # JSON strings are valid YAML, which saves quoting by hand.
+        lines += [f"title: {json.dumps(self.title)}", f"summary: {json.dumps(self.body.strip())}"]
         lines.append("components:")
         for part in self.parts:
             rows = ", ".join(r.id for r in self.rows if r.component == part.name)
@@ -86,31 +91,25 @@ class Feature:
             digest = hashlib.sha256(self.acceptance_text(row).encode()).hexdigest()
             lines.append(
                 f"  - row: {row.id}\n    kind: {row.kind}\n"
+                f"    statement: {json.dumps(row.statement)}\n"
+                f"    threshold: {json.dumps(row.threshold)}\n"
+                f"    asserts: {json.dumps(row.asserts)}\n"
                 f"    staged: specs/{slug}/acceptance/{row.file}.staged\n"
                 f"    sha256: {digest}\n    final: {self.final_dir}{row.file}\n"
                 f"    component: {row.component}\n    check: tests")
+        lines.append(f"blast_radius:\n  notes: {json.dumps(self.blast)}")
         if self.changed_tests:
             tests = ", ".join(f'"{t}"' for t in self.changed_tests)
-            lines.append(f"blast_radius:\n  changed_tests: [{tests}]")
+            lines.append(f"  changed_tests: [{tests}]")
         return "\n".join(lines) + "\n"
 
-    def brief(self) -> str:
-        table = ["| ID | Statement | Kind | Threshold | What the check asserts |",
-                 "| --- | --- | --- | --- | --- |"]
-        table += [f"| {r.id} | {r.statement} | {r.kind} | {r.threshold} | {r.asserts} |"
-                  for r in self.rows]
-        parts = ["| Name | Paths | Rows | Depends on |", "| --- | --- | --- | --- |"]
-        for part in self.parts:
-            rows = ", ".join(r.id for r in self.rows if r.component == part.name)
-            paths = ", ".join(f"`{p}`" for p in part.paths)
-            parts.append(f"| {part.name} | {paths} | {rows} | "
-                         f"{', '.join(part.depends_on) or 'nothing'} |")
-        return (f"# Brief: {self.title}\n\n{self.body.strip()}\n\n## Acceptance\n\n"
-                + "\n".join(table) + f"\n\n## Blast radius\n\n{self.blast}\n\n## Components\n\n"
-                + "\n".join(parts) + "\n")
+    def brief(self, slug: str, request: int | None = None) -> str:
+        """The plan rendered for a person; since phase 3 the gate insists on exactly this."""
+        contract = read(SANDBOX / self.target / ".factory" / "repo.yaml")
+        return brief_for(self.plan(slug, request), slug, contract)
 
     def brief_files(self, slug: str, request: int | None = None) -> dict[str, str]:
-        files = {f"specs/{slug}/brief.md": self.brief(),
+        files = {f"specs/{slug}/brief.md": self.brief(slug, request),
                  f"specs/{slug}/plan.yaml": self.plan(slug, request)}
         for row in self.rows:
             files[f"specs/{slug}/acceptance/{row.file}.staged"] = self.acceptance_text(row)

@@ -1,0 +1,46 @@
+name: Factory request
+description: Ask the factory to build, restructure or look into something.
+labels: ["factory-request"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        The planner reads this and replies with a brief: a pull request you approve or
+        comment on. Nothing is built before you approve it. Only requests filed by an
+        owner of the target are taken on.
+  - type: textarea
+    id: what
+    attributes:
+      label: What
+      description: What should exist or be different when this is done.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: What it is for. This lets the planner choose sensible defaults.
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints
+      description: Anything fixed in advance, such as interfaces, tolerances or files to leave alone.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      description: >
+        A feature adds or changes behaviour (a bug fix is a feature). A refactor changes
+        none. Analysis and explore requests are not built yet.
+      options: [feature, refactor, analysis, explore]
+      default: 0
+    validations:
+      required: true
+  - type: dropdown
+    id: target
+    attributes:
+      label: Target
+      description: Which target in factory.yaml this is for.
+      options: [quadlab, rootlab]
+    validations:
+      required: true

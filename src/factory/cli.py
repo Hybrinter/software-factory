@@ -89,6 +89,7 @@ def verdict_json(target, verdict) -> dict:
         return {"kind": target.kind.value, "state": None, "why": target.why}
     return {
         "kind": target.kind.value, "state": verdict.state.value, "title": verdict.title,
+        "slug": target.slug, "component": target.component,
         "waiting": verdict.waiting, "merged": verdict.merged, "reasons": verdict.reasons,
         "review_reasons": verdict.review_reasons,
         "checks": [{"id": o.check_id, "passed": o.passed, "timed_out": o.timed_out,
@@ -150,10 +151,57 @@ def cmd_daemon_status(args: argparse.Namespace) -> int:
         if parked:
             until = time.strftime("%Y-%m-%d %H:%M", time.localtime(parked[0]))
             print(f"{vendor}: parked until {until} ({parked[1]})")
+    for request in store.requests():
+        pulls = ", ".join(f"{name} #{number}" for name, number in (
+            ("brief", request.brief_pr), ("sync", request.sync_pr),
+            ("acceptance", request.acceptance_pr)) if number)
+        touches = len(store.touches(request.target, request.slug))
+        print(f"{request.target}/{request.slug} (request #{request.issue}, {request.kind}): "
+              f"{request.state}; {touches} owner touch(es){'; ' + pulls if pulls else ''}. "
+              f"{request.note or ''}")
     for state in store.components():
         pr = f"#{state.pr}" if state.pr else "-"
         print(f"{state.target}/{state.slug}/{state.component}: {state.state} "
               f"(attempts {state.attempts}, blocks {state.blocks}, {pr}) {state.note or ''}")
+    for decision in store.decisions():
+        summary = (decision.proposal or {}).get("summary", "")
+        pr = f" #{decision.pr}" if decision.pr else ""
+        print(f"{decision.target}/{decision.slug}/{decision.component} decision "
+              f"D{decision.number}: {decision.state} ({decision.cause}){pr} {summary}")
+    return 0
+
+
+def cmd_daemon_retry(args: argparse.Namespace) -> int:
+    """Put stopped work back in the queue. This is the owner's own decision, made at
+    the command line instead of on GitHub."""
+    from factory import store as st
+
+    target = repo_config(args.target)
+    store = st.Store(state_dir() / "factory.db")
+    if args.component:
+        state = store.component(target.name, args.slug, args.component)
+        if state.state != st.DECISION:
+            print(f"{args.component} is {state.state}, not waiting for a decision")
+            return 1
+        decision = store.active_decision(target.name, args.slug, args.component)
+        if decision is not None:
+            decision.state = st.D_REPLACED
+            store.save_decision(decision)
+        state.state, state.attempts, state.blocks, state.review_failures = st.READY, 0, 0, 0
+        state.note = "put back in the queue by the owner"
+        store.save(state)
+        print(f"{target.name}/{args.slug}/{args.component}: ready")
+        return 0
+    request = store.request_for(target.name, args.slug)
+    if request is None or request.state != st.R_STOPPED:
+        print(f"{args.slug} is not a stopped request")
+        return 1
+    # It resumes where its pull requests show it had got to.
+    request.state = st.R_BUILDING if store.components(target.name, args.slug) \
+        or (target.name, args.slug) in store.features() else st.R_DRAFTING
+    request.failures, request.note = 0, "put back in the queue by the owner"
+    store.save_request(request)
+    print(f"{target.name}/{args.slug}: {request.state}")
     return 0
 
 
@@ -199,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
     poll.add_argument("--no-merge", action="store_true")
     poll.set_defaults(run=cmd_gate_poll)
 
-    daemon = commands.add_parser("daemon", help="build queued features")
+    daemon = commands.add_parser("daemon", help="take requests from intake to the trunk")
     daemon_commands = daemon.add_subparsers(dest="action", required=True)
     add = daemon_commands.add_parser("add", help="queue a feature whose brief has merged")
     add.add_argument("--target", required=True)
@@ -210,7 +258,12 @@ def main(argv: list[str] | None = None) -> int:
                       help="stop when nothing can move, instead of polling")
     loop.add_argument("--interval", type=int, default=60)
     loop.set_defaults(run=cmd_daemon_run)
-    status = daemon_commands.add_parser("status", help="where each component stands")
+    retry = daemon_commands.add_parser("retry", help="put stopped work back in the queue")
+    retry.add_argument("--target", required=True)
+    retry.add_argument("--slug", required=True)
+    retry.add_argument("--component", help="a component waiting for a decision")
+    retry.set_defaults(run=cmd_daemon_retry)
+    status = daemon_commands.add_parser("status", help="where each request and component stands")
     status.add_argument("--report", action="store_true",
                         help="quota per merged component, by builder model, as JSON")
     status.set_defaults(run=cmd_daemon_status)
