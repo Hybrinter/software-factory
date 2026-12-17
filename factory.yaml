@@ -32,6 +32,12 @@ repositories:
     # Where this machine keeps the directories the contract lists under
     # `environment.data`. The default is ~/.local/share/software-factory/data/<name>/.
     # data: /srv/factory-data/statlab
+  - name: pact-factory
+    repo: Hybrinter/PACT-Factory
+    trunk: main
+    feature_prefix: feature/
+    work_prefix: work/
+    owners: [Hybrinter]
 
 # Which model does each job, by attempt (design section 2.6.4). Builders are always
 # Claude models, because Gemini writes the acceptance checks and reviews.
