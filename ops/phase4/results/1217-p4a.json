@@ -1,0 +1,214 @@
+{
+  "stamp": "1217-p4a",
+  "issue": 66,
+  "started": 1797487358.3077404,
+  "steps": [
+    {
+      "ok": true,
+      "name": "the installed daemon is running as a service",
+      "detail": "factory-daemon.service is active; revision REVISION=8e4d7a2a3fab PYTHONUNBUFFERED=1",
+      "at": "2026-12-17T01:02:38-0500"
+    },
+    {
+      "ok": true,
+      "name": "the request is filed",
+      "detail": "#66: Add the composite midpoint rule",
+      "at": "2026-12-17T01:02:39-0500"
+    },
+    {
+      "ok": true,
+      "name": "the owner approved the brief",
+      "detail": "#67 at 4956082e79",
+      "at": "2026-12-17T01:10:22-0500"
+    },
+    {
+      "ok": true,
+      "name": "the owner approved the evidence report",
+      "detail": "#69 at cae6185ab8",
+      "at": "2026-12-17T01:21:09-0500"
+    },
+    {
+      "ok": true,
+      "name": "the request finished",
+      "detail": "done: landed on sandbox/main as #69",
+      "at": "2026-12-17T01:21:22-0500"
+    },
+    {
+      "ok": true,
+      "name": "the daemon was stopped at every chosen moment",
+      "detail": "plan: SIGKILL to the service and its children; acceptance: SIGKILL to the service and its children; build: frozen with SIGSTOP, then WSL shut down from Windows; gate: SIGKILL to the service and its children; review: SIGKILL to the service and its children",
+      "at": "2026-12-17T01:22:16-0500"
+    },
+    {
+      "ok": true,
+      "name": "every stop was followed by a start that closed the run it cut off",
+      "detail": "6 starts; runs cut off: ['plan:add-the-composite-midpoint-66:-', 'acceptance.core:add-the-composite-midpoint-66:-', 'build:add-the-composite-midpoint-66:midpoint', 'review:add-the-composite-midpoint-66:midpoint', 'review:add-the-composite-midpoint-66:midpoint']; left-overs cleared at each start: [2, 3, 2, 0, 3, 5]",
+      "at": "2026-12-17T01:22:16-0500"
+    },
+    {
+      "ok": true,
+      "name": "the request finished",
+      "detail": "done",
+      "at": "2026-12-17T01:22:16-0500"
+    },
+    {
+      "ok": true,
+      "name": "no pull request was opened twice",
+      "detail": "{'add-the-composite-midpoint-66': [69], 'midpoint': [68], 'brief': [67]}",
+      "at": "2026-12-17T01:22:17-0500"
+    },
+    {
+      "ok": true,
+      "name": "every one of them merged",
+      "detail": "3 pull requests, all merged by the gate",
+      "at": "2026-12-17T01:22:17-0500"
+    },
+    {
+      "ok": true,
+      "name": "no comment was posted twice",
+      "detail": "3 comments by the factory on the request and its pull requests; repeated: []",
+      "at": "2026-12-17T01:22:19-0500"
+    },
+    {
+      "ok": true,
+      "name": "nothing is still waiting to be said",
+      "detail": "0 unsent",
+      "at": "2026-12-17T01:22:19-0500"
+    },
+    {
+      "ok": true,
+      "name": "#68 has one review for each commit reviewed",
+      "detail": "1 review(s) on 1 commit(s)",
+      "at": "2026-12-17T01:22:19-0500"
+    },
+    {
+      "ok": true,
+      "name": "with Google's queue parked, a Claude model reviewed on the API credit",
+      "detail": "1 review(s) marked same-vendor; sonnet $0.0210",
+      "at": "2026-12-17T01:22:19-0500"
+    },
+    {
+      "ok": true,
+      "name": "the owner was needed twice, as without stops",
+      "detail": "touches: ['gate1', 'gate2']; this script approved: ['filed the request', 'approved the brief', 'approved the evidence report']",
+      "at": "2026-12-17T01:22:19-0500"
+    },
+    {
+      "ok": true,
+      "name": "a run that was cut off cost no attempt",
+      "detail": "2 build run(s), 1 cut off or parked; attempts recorded: [('midpoint', 1)]",
+      "at": "2026-12-17T01:22:19-0500"
+    },
+    {
+      "ok": true,
+      "name": "the feature is on the trunk",
+      "detail": "src/quadlab/midpoint.py on sandbox/main: HTTP 200",
+      "at": "2026-12-17T01:22:19-0500"
+    },
+    {
+      "ok": true,
+      "name": "the request is closed",
+      "detail": "#66 is closed",
+      "at": "2026-12-17T01:22:20-0500"
+    },
+    {
+      "ok": true,
+      "name": "no working branch is left behind",
+      "detail": "left: []",
+      "at": "2026-12-17T01:22:20-0500"
+    },
+    {
+      "ok": true,
+      "name": "the gate has a record of every merge",
+      "detail": "3 merge record(s) for 3 pull request(s); 0 completed after a stop",
+      "at": "2026-12-17T01:22:20-0500"
+    },
+    {
+      "ok": true,
+      "name": "no container of a stopped daemon is left running",
+      "detail": "0",
+      "at": "2026-12-17T01:22:21-0500"
+    },
+    {
+      "ok": true,
+      "name": "a long check output is condensed by a small model",
+      "detail": "claude-api haiku, $0.0008, 4s: 1 failing test: - tests/unit/test_midpoint.py::test_sine FAILED   E   AssertionError: midpoint(sin, 0, pi, 200) = 1.9999588 differs from 2 by 4.1e-05 > 1e-06   The output gives no line number for this assertion. All other tests shown (tests/unit/test_api.py::test_case_269 through test_case_399, and ",
+      "at": "2026-12-17T01:22:27-0500"
+    }
+  ],
+  "stops": [
+    {
+      "at": "plan",
+      "what": "the planner is running (fable, run 50, 25s in)",
+      "when": 1797487446.1877282,
+      "starts_before": 0,
+      "containers_before": 1,
+      "unfinished": [
+        "plan:50"
+      ],
+      "how": "SIGKILL to the service and its children"
+    },
+    {
+      "at": "acceptance",
+      "what": "the acceptance author is running (gemini-4-carbon-high, run 52, 26s in)",
+      "when": 1797487526.2019174,
+      "starts_before": 1,
+      "containers_before": 1,
+      "unfinished": [
+        "acceptance.core:52"
+      ],
+      "how": "SIGKILL to the service and its children"
+    },
+    {
+      "at": "build",
+      "what": "a builder is running (sonnet, run 56, 6s in)",
+      "when": 1797487841.8363674,
+      "starts_before": 2,
+      "containers_before": 1,
+      "unfinished": [
+        "build:56"
+      ],
+      "how": "frozen with SIGSTOP, then WSL shut down from Windows"
+    },
+    {
+      "at": "gate",
+      "what": "the gate is running a component's checks (process 1084, 10s)",
+      "when": 1797487990.0924218,
+      "starts_before": 3,
+      "containers_before": 0,
+      "unfinished": [],
+      "how": "SIGKILL to the service and its children"
+    },
+    {
+      "at": "review",
+      "what": "the reviewer is running (sonnet, run 58, 7s in)",
+      "when": 1797488032.5121207,
+      "starts_before": 4,
+      "containers_before": 1,
+      "unfinished": [
+        "review:58"
+      ],
+      "how": "SIGKILL to the service and its children"
+    }
+  ],
+  "owner": [
+    {
+      "what": "filed the request",
+      "number": 66,
+      "at": "2026-12-17T01:02:39-0500"
+    },
+    {
+      "what": "approved the brief",
+      "number": 67,
+      "head": "4956082e79e6e8e1ffc768cf35fa7ef5183cfa07",
+      "at": "2026-12-17T01:10:22-0500"
+    },
+    {
+      "what": "approved the evidence report",
+      "number": 69,
+      "head": "cae6185ab8b6f4e740eb638e854a72c26dd12d0d",
+      "at": "2026-12-17T01:21:09-0500"
+    }
+  ],
+  "parked": 1797487835.8248322
+}

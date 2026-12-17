@@ -17,21 +17,26 @@ Build progress follows the phases in section 3 of the design.
 | 1. Gate and contract | Passed | [`ops/phase1/`](ops/phase1/README.md) |
 | 2. One dark component | Passed | [`ops/phase2/`](ops/phase2/README.md) |
 | 3. The full loop | Passed | [`ops/phase3/`](ops/phase3/README.md) |
+| 4. Unattended operation | Kill and restart passed; the unattended week is running | [`ops/phase4/`](ops/phase4/README.md) |
 
 The factory is validated on branches of this repository. Two branches stand in for the `main`
-of two target repositories, and neither shares history with this one:
+of two target repositories, and neither shares history with this one. The third target is the
+factory itself:
 
 | Target | Trunk | What it holds |
 | --- | --- | --- |
 | `quadlab` | `sandbox/main` | A small numerical package in Python |
 | `rootlab` | `sandbox-rs/main` | A small numerical crate in Rust |
+| `factory` | `main` | This repository, under the contract in [`.factory/repo.yaml`](.factory/repo.yaml) |
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
-| `src/factory/` | The gate (contract and plan schemas, tree builder, auto-merge rule, check runner, `doctor`, the service that reports `factory/gate`) and the daemon (intake, planner and acceptance author, back-translation, builder and reviewer runs, decisions, sync and acceptance, agent sandbox, credential scan, quota records) |
-| `tests/` | The factory's own tests, on a fixture repository with scripted agents |
+| `src/factory/` | The gate (contract and plan schemas, tree builder, auto-merge rule, check runner, `doctor`, the service that reports `factory/gate`) and the daemon (intake, planner and acceptance author, back-translation, builder and reviewer runs, decisions, sync and acceptance, agent sandbox, credential scan, quota records, recovery after a stop, the API-credit fallback, the nightly stage and the weekly report) |
+| `tests/` | The factory's own tests, on a fixture repository with scripted agents, including a stop at every step of a request (`test_recovery.py`) and property tests (`properties/`) |
+| `.factory/`, `CODEOWNERS` | The factory's own contract, the image its checks run in, and who must approve changes to `main` |
+| `tools/` | The mutation check the nightly stage runs |
 | `.github/ISSUE_TEMPLATE/` | The form a request is filed with |
 | `factory.yaml` | The targets the factory may act on, and which model does which work |
 | `ops/` | Per-phase setup and exit tests, and the two sandbox packages |
@@ -42,9 +47,15 @@ the vendors' own command-line tools in containers.
 
 ## Using it
 
-File an issue with the "Factory request" form and run `factory daemon run` inside WSL. The
-planner answers with a brief, a pull request to approve or reply to. Once it is approved the
-work is built and merged without you, and comes back as an evidence report to approve. If a
-decision is needed in between, it arrives as a small pull request with a recommendation. See
-[`ops/phase3/README.md`](ops/phase3/README.md) for the commands and
+Install the daemon once inside WSL with `bash ops/phase4/install.sh`; it runs as a service,
+starts with the machine and picks up where it was after any stop. Then file an issue with the
+"Factory request" form. The planner answers with a brief, a pull request to approve or reply
+to. Once it is approved the work is built and merged without you, and comes back as an evidence
+report to approve. If a decision is needed in between, it arrives as a small pull request with
+a recommendation. Once a week the daemon posts a report on a pinned issue.
+
+See [`ops/phase4/README.md`](ops/phase4/README.md) for installing, updating and what runs
+unattended, [`ops/phase3/README.md`](ops/phase3/README.md) for the loop and its commands, and
 [`ops/phase2/README.md`](ops/phase2/README.md) for the sandbox the agents run in.
+
+Merged code does not run until `install.sh` is run again: the daemon never updates itself.
