@@ -1,0 +1,179 @@
+"""The brief the owner approves at Gate 1 (design section 2.2).
+
+`plan.yaml` is the machine form of a feature's plan and `brief.md` is the same content
+for a person. The brief is not written by hand or by a model: it is rendered from the
+plan by this module, and the gate refuses a brief pull request whose `brief.md` is not
+exactly that rendering. What the owner reads is therefore what the gate enforces.
+"""
+
+from __future__ import annotations
+
+import hashlib
+
+import yaml
+
+from factory.contract import load_contract
+from factory.plan import STAGED_SUFFIX, Plan, acceptance_dir, load_plan
+
+BRIEF_NAME = "brief.md"
+DECISIONS_NAME = "decisions.md"
+
+
+def brief_path(slug: str) -> str:
+    return f"specs/{slug}/{BRIEF_NAME}"
+
+
+def decisions_path(slug: str) -> str:
+    return f"specs/{slug}/{DECISIONS_NAME}"
+
+
+def _cell(text: str) -> str:
+    """Text made safe for one cell of a Markdown table."""
+    return " ".join(str(text).split()).replace("|", "\\|") or "-"
+
+
+def _code_list(items) -> str:
+    return ", ".join(f"`{item}`" for item in items) or "nothing"
+
+
+def render_brief(plan: Plan) -> str:
+    """`brief.md` for a plan. Deterministic: the same plan always gives the same text."""
+    lines = [f"# Brief: {plan.title or plan.slug}", ""]
+    origin = f"Request #{plan.request}. " if plan.request else ""
+    lines += [f"{origin}Kind: {plan.kind}.", ""]
+    if plan.summary.strip():
+        lines += [plan.summary.strip(), ""]
+
+    lines += ["## Acceptance", ""]
+    if plan.acceptance:
+        lines += ["Each row is something that will be true when the work is done. Approving this "
+                  "pull request approves the rows, their numbers and the checks that encode "
+                  "them. The last column is what a second model, shown only the check's code, "
+                  "says the check asserts.", "",
+                  "| ID | Statement | Kind | Threshold and where it comes from | "
+                  "What the check asserts |", "| --- | --- | --- | --- | --- |"]
+        for row in plan.acceptance:
+            threshold = _cell(row.threshold)
+            if row.source.strip():
+                threshold += f" ({_cell(row.source)})"
+            lines.append(f"| {row.row} | {_cell(row.statement)} | {row.kind} | {threshold} | "
+                         f"{_cell(row.asserts)} |")
+        gaps = [row for row in plan.acceptance if row.gap.strip()]
+        if gaps:
+            lines += ["", "**Known gaps.** These checks do not say the same thing as their "
+                      "rows. Approving the brief accepts the difference.", ""]
+            lines += [f"- {row.row}: {_cell(row.gap)}" for row in gaps]
+    elif plan.kind == "refactor":
+        cap = f" The change may be at most {plan.max_changed_lines} lines outside tests." \
+            if plan.max_changed_lines else ""
+        lines += ["A refactor changes no behaviour, so it has no new check to pass. Its rule is "
+                  "that every existing check stays green and no existing test changes, apart "
+                  f"from those listed under the blast radius.{cap}"]
+    else:
+        lines += ["No acceptance rows."]
+    lines.append("")
+
+    if plan.questions:
+        lines += ["## Questions, and the defaults taken", "",
+                  "The plan below assumes each default. Reply on this pull request to change one.",
+                  ""]
+        for number, question in enumerate(plan.questions, 1):
+            options = "; ".join(_cell(option) for option in question.options)
+            lines.append(f"{number}. {_cell(question.question)}"
+                         + (f" Options: {options}." if options else "")
+                         + f" **Default taken: {_cell(question.default).rstrip('.')}.**")
+        lines.append("")
+    if plan.assumptions:
+        lines += ["## Assumptions", ""] + [f"- {_cell(a)}" for a in plan.assumptions] + [""]
+    if plan.interfaces.strip():
+        lines += ["## Interfaces", "", plan.interfaces.strip(), ""]
+
+    lines += ["## Blast radius", "",
+              f"- Deleted or rewritten: {_code_list(plan.blast.deleted)}",
+              f"- New dependencies: {_code_list(plan.blast.dependencies)}",
+              f"- Existing tests that will change: {_code_list(plan.changed_tests)}"]
+    if plan.blast.notes.strip():
+        lines += ["", plan.blast.notes.strip()]
+    lines.append("")
+
+    lines += ["## Components", "", "| Name | What it is | Paths | Rows | Depends on |",
+              "| --- | --- | --- | --- | --- |"]
+    for component in plan.components:
+        lines.append(f"| {component.name} | {_cell(component.purpose)} | "
+                     f"{_code_list(component.paths)} | {', '.join(component.rows) or '-'} | "
+                     f"{', '.join(component.depends_on) or 'nothing'} |")
+    return "\n".join(lines) + "\n"
+
+
+def brief_for(plan_text: str, slug: str, contract_text: str) -> str:
+    """The brief for a plan given as text, under a contract given as text."""
+    return render_brief(load_plan(plan_text, slug, load_contract(contract_text)))
+
+
+def staged_path(slug: str, final: str) -> str:
+    """Where a check waits until its component promotes it. The file name is kept, with a
+    suffix so that no test runner collects it."""
+    return f"{acceptance_dir(slug)}{final.rsplit('/', 1)[-1]}{STAGED_SUFFIX}"
+
+
+def plan_document(draft: dict, slug: str, request: int | None, kind: str,
+                  checks: dict[str, str]) -> str:
+    """`plan.yaml` from the planner's draft and the acceptance checks written for it.
+
+    `draft` is the planner's structured result. `checks` maps a row to the text of its
+    check. Row fields the back-translation fills in (`asserts`, `gap`) are read from
+    the draft's rows when present."""
+    document: dict = {"version": 1, "slug": slug, "kind": kind}
+    if request:
+        document["request"] = request
+    document["title"] = str(draft.get("title", "")).strip()
+    for key in ("summary", "interfaces"):
+        if str(draft.get(key, "")).strip():
+            document[key] = str(draft[key]).strip() + "\n"
+    if draft.get("questions"):
+        document["questions"] = [
+            {"question": str(q["question"]), "options": [str(o) for o in q.get("options", [])],
+             "default": str(q["default"])} for q in draft["questions"]]
+    if draft.get("assumptions"):
+        document["assumptions"] = [str(a) for a in draft["assumptions"]]
+    rows = draft.get("rows") or []
+    components = []
+    for component in draft.get("components") or []:
+        entry: dict = {"name": component["name"],
+                       "paths": [str(p) for p in component.get("paths", [])],
+                       "rows": [r["id"] for r in rows if r.get("component") == component["name"]]}
+        if component.get("purpose"):
+            entry["purpose"] = str(component["purpose"])
+        if component.get("depends_on"):
+            entry["depends_on"] = [str(d) for d in component["depends_on"]]
+        if component.get("class"):
+            entry["class"] = component["class"]
+        components.append(entry)
+    document["components"] = components
+    acceptance = []
+    for row in rows:
+        text = checks[row["id"]]
+        entry = {"row": row["id"], "kind": row["kind"],
+                 "statement": str(row.get("statement", "")),
+                 "threshold": str(row.get("threshold", "")),
+                 "source": str(row.get("source", "")),
+                 "asserts": str(row.get("asserts", "")),
+                 "staged": staged_path(slug, row["final"]),
+                 "sha256": hashlib.sha256(text.encode()).hexdigest(),
+                 "final": row["final"], "component": row["component"], "check": row["check"]}
+        if str(row.get("gap", "")).strip():
+            entry["gap"] = str(row["gap"])
+        acceptance.append(entry)
+    if acceptance:
+        document["acceptance"] = acceptance
+    blast = draft.get("blast_radius") or {}
+    shown = {key: [str(v) for v in blast.get(key) or []]
+             for key in ("changed_tests", "deleted", "dependencies") if blast.get(key)}
+    if str(blast.get("notes", "")).strip():
+        shown["notes"] = str(blast["notes"]).strip()
+    if shown:
+        document["blast_radius"] = shown
+    if draft.get("max_changed_lines"):
+        document["max_changed_lines"] = int(draft["max_changed_lines"])
+    return yaml.safe_dump(document, sort_keys=False, allow_unicode=True, width=96,
+                          default_flow_style=False)

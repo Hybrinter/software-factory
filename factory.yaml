@@ -23,4 +23,12 @@ routing:
   build.routine: {harness: claude, models: [sonnet, opus, fable]}
   build.core: {harness: claude, models: [opus, opus, fable]}
   review: {harness: agy, models: [gemini-4-neon-high]}
+  # The planner writes the brief, says what each check asserts, compares that with the
+  # row, and writes decisions. The acceptance author is never from the builders' vendor.
+  plan: {harness: claude, models: [fable]}
+  translate: {harness: claude, models: [fable]}
+  compare: {harness: claude, models: [fable]}
+  decide: {harness: claude, models: [fable]}
+  acceptance: {harness: agy, models: [gemini-4-neon-high]}
+  acceptance.core: {harness: agy, models: [gemini-4-carbon-high]}
 max_attempts: 3

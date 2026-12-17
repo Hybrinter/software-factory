@@ -101,8 +101,8 @@ CONFIG = RepoConfig("t", "o/r", "sandbox/main", "sandbox/feature/", "sandbox/wor
     ("sandbox/main", "evil", False, Kind.UNSUPPORTED, None, None),
     ("sandbox/feature/heat", "sandbox/work/other/bdf2", True, Kind.UNSUPPORTED, "heat", None),
     ("sandbox/feature/heat", "sandbox/work/heat/a/b", True, Kind.UNSUPPORTED, "heat", None),
-    ("sandbox/feature/heat", "sandbox/work/heat/sync", True, Kind.UNSUPPORTED, "heat", None),
-    ("sandbox/feature/heat", "sandbox/work/heat/decision-1", True, Kind.UNSUPPORTED, "heat",
+    ("sandbox/feature/heat", "sandbox/work/heat/sync", True, Kind.SYNC, "heat", None),
+    ("sandbox/feature/heat", "sandbox/work/heat/decision-1", True, Kind.DECISION, "heat",
      None),
     ("sandbox/feature/a/b", "sandbox/work/a/x", True, Kind.NOT_OURS, None, None),
 ])

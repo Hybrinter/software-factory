@@ -8,7 +8,8 @@ import hashlib
 
 import pytest
 
-from conftest import A1_CHECK, A2_CHECK, CUBE, Fixture, Symlink, plan_yaml
+from conftest import A1_CHECK, A2_CHECK, CONTRACT, CUBE, Fixture, Symlink, plan_yaml
+from factory.brief import brief_for
 from factory.gate import State, evaluate_brief, evaluate_component, evaluate_trunk
 
 
@@ -209,9 +210,10 @@ def test_seed_is_fresh_and_recorded(fx):
 
 
 def brief_files(check: str = A1_CHECK) -> dict[str, str]:
+    plan = plan_yaml({"A1": check}).replace("cube", "sq")
     return {
-        "specs/sq/brief.md": "# Brief\n",
-        "specs/sq/plan.yaml": plan_yaml({"A1": check}).replace("cube", "sq"),
+        "specs/sq/brief.md": brief_for(plan, "sq", CONTRACT),
+        "specs/sq/plan.yaml": plan,
         "specs/sq/acceptance/test_a1.sh.staged": check,
     }
 

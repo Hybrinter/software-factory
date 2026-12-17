@@ -1,0 +1,175 @@
+"""From the last merged component to the trunk (design sections 2.3.1 and 2.5.1).
+
+When every component of a feature has merged, the daemon brings the feature branch up
+to date with the trunk if the trunk moved, and opens the acceptance pull request. The
+gate runs every check on it and writes the evidence report into its body. That is
+Gate 2: the owner approves, the gate merges, and the request is closed.
+"""
+
+from __future__ import annotations
+
+from factory import evidence
+from factory import store as st
+from factory.pipeline import DECISION_LABEL, MAX_FAILURES
+
+ESCAPED_LABEL = "escaped"
+ACCEPTANCE_PLACEHOLDER = ("The gate is running every check on this commit. It writes the "
+                          "evidence report here when it has finished.\n")
+
+
+class LandingSteps:
+    """Mixed into the daemon."""
+
+    def land(self, request: st.RequestState, feature) -> bool:
+        """Every component has merged: sync with the trunk if it moved, then open the
+        acceptance pull request."""
+        target = feature.target
+        workshop, hub = self.sides(target)
+        repo = workshop.repo
+        trunk = workshop.tip(target.trunk)
+        if not repo.is_ancestor(trunk, feature.tip):
+            merged = repo.merge_tree(feature.tip, trunk)
+            if merged is None:
+                self.stop_request(request, f"`{target.trunk}` changed while this feature was "
+                                  "built, and the two no longer merge cleanly. Resolving that "
+                                  "needs a builder, which the factory does not do yet.")
+                return True
+            commit = workshop.commit(
+                merged, feature.tip,
+                f"Sync {request.slug} with {target.trunk}\n\nMerges {trunk[:10]} into the "
+                "feature branch. The gate accepts this only if the tree is the merge it "
+                "computes itself.\n", trunk)
+            branch = target.work_branch(request.slug, "sync")
+            workshop.push(commit, branch)
+            request.sync_pr = hub.ensure_pr(
+                branch, feature.branch, f"Sync {request.slug} with {target.trunk}",
+                f"`{target.trunk}` moved while `{request.slug}` was being built. This merges "
+                "it into the feature branch so the finished feature is tested on top of it. "
+                "The gate decides whether it merges.")
+            request.state, request.head = st.R_SYNC, commit
+            request.note = f"the trunk moved; sync opened as #{request.sync_pr}"
+            self.store.save_request(request)
+            self.note(request, request.note)
+            return True
+
+        title = feature.plan.title or request.slug
+        number = hub.ensure_pr(feature.branch, target.trunk, f"Accept: {title}",
+                               ACCEPTANCE_PLACEHOLDER)
+        request.acceptance_pr, request.state, request.head = number, st.R_ACCEPTANCE, None
+        request.failures, request.note = 0, f"acceptance opened as #{number}"
+        self.store.save_request(request)
+        self.note(request, request.note)
+        return True
+
+    def sync_step(self, request: st.RequestState) -> bool:
+        target = self.config.target(request.target)
+        workshop, _hub = self.sides(target)
+        verdict = self._gate(target, request.sync_pr)
+        state = verdict.get("state")
+        reasons = "; ".join(str(r) for r in verdict.get("reasons") or [])
+        if state == "green" and verdict.get("merged"):
+            workshop.delete(target.work_branch(request.slug, "sync"))
+            workshop.fetch()
+            request.state, request.failures = st.R_BUILDING, 0
+            request.note = f"synced with the trunk (#{request.sync_pr})"
+            self.store.save_request(request)
+            self.note(request, request.note)
+            return True
+        if state == "failed" and "must be made again" not in reasons:
+            self.stop_request(request, f"After merging `{target.trunk}` into the feature "
+                              f"branch, the gate refused the result: {reasons}")
+            return True
+        if state in ("failed", "pending"):
+            # A branch moved under the sync. Make it again, a bounded number of times.
+            request.failures += 1
+            if request.failures >= MAX_FAILURES:
+                self.stop_request(request, "The sync with the trunk could not be completed: "
+                                  + reasons)
+                return True
+            request.state, request.note = st.R_BUILDING, "the sync is made again"
+            self.store.save_request(request)
+            return True
+        request.note = f"the gate could not run: {reasons[:300]}"
+        self.store.save_request(request)
+        return False
+
+    def acceptance_step(self, request: st.RequestState) -> bool:
+        """Gate 2: keep the evidence report current, and wait for the owner."""
+        target = self.config.target(request.target)
+        workshop, hub = self.sides(target)
+        pull = hub.pull(request.acceptance_pr)
+        if pull is None:
+            return False
+        if pull["merged"]:
+            return self.landed(request, pull)
+        if pull["state"] != "open":
+            request.state = st.R_STOPPED
+            request.note = "the acceptance pull request was closed without merging"
+            self.store.save_request(request)
+            self.note(request, request.note)
+            return True
+        trunk, tip = workshop.tip(target.trunk), workshop.tip(target.feature_branch(request.slug))
+        if not workshop.repo.is_ancestor(trunk, tip):
+            request.state, request.note = st.R_BUILDING, "the trunk moved before acceptance"
+            self.store.save_request(request)
+            self.note(request, request.note)
+            return True
+        # The gate runs every check, so it is called only when something changed: a new
+        # commit, or the owner's approval of this one.
+        approved = hub.approved(request.acceptance_pr, tip, target.owners)
+        mark = f"{tip}:{int(approved)}"
+        if request.head == mark:
+            return False
+        first = request.head is None
+        verdict = self._gate(target, request.acceptance_pr)
+        state = verdict.get("state")
+        reasons = "; ".join(str(r) for r in verdict.get("reasons") or [])
+        if state == "green" and verdict.get("merged"):
+            return self.landed(request, hub.pull(request.acceptance_pr) or pull)
+        if state == "failed":
+            self.stop_request(request, f"The gate refused the finished feature "
+                              f"(#{request.acceptance_pr}): {reasons}")
+            return True
+        if state != "green":
+            request.note = f"the gate has not decided: {reasons[:300]}"
+            self.store.save_request(request)
+            return False
+        request.head, request.note = mark, "every check passed; waiting for the owner"
+        self.store.save_request(request)
+        self.note(request, f"Gate 2: every check passed on {tip[:10]}; the evidence report is "
+                  f"on #{request.acceptance_pr}")
+        if first:
+            hub.comment(request.issue, "Every component has merged and every check passes. "
+                        f"The evidence report is on #{request.acceptance_pr}: approve it to "
+                        f"land the work on `{target.trunk}`.")
+        return True
+
+    def landed(self, request: st.RequestState, pull: dict) -> bool:
+        target = self.config.target(request.target)
+        workshop, hub = self.sides(target)
+        number = request.acceptance_pr
+        self.store.touch(request.target, request.slug, "gate2", f"#{number}")
+        # The spot check: what the owner ticked for the sampled pull requests.
+        answers = evidence.sample_answers(pull.get("body") or "")
+        for sampled, answer in sorted(answers.items()):
+            self.note(request, f"spot check of #{sampled}: {answer}")
+            if answer == "problem":
+                issue = hub.open_issue(
+                    f"Spot check: a problem in #{sampled} ({request.slug})",
+                    f"At Gate 2 of #{number}, the owner marked the sampled component pull "
+                    f"request #{sampled} as a problem. It had passed every check and the "
+                    f"reviewer, so this is a defect the factory let through. Request "
+                    f"#{request.issue}.", [ESCAPED_LABEL])
+                self.note(request, f"opened #{issue} for the problem in #{sampled}")
+        touches = self.store.touches(request.target, request.slug)
+        kinds = ", ".join(touch["kind"] for touch in touches)
+        request.state, request.note = st.R_DONE, f"landed on {target.trunk} as #{number}"
+        self.store.save_request(request)
+        workshop.fetch()
+        hub.comment(request.issue, f"Landed on `{target.trunk}` by #{number}. It took "
+                    f"{len(touches)} action(s) from you: {kinds}.")
+        hub.unlabel(request.issue, DECISION_LABEL)
+        hub.close_issue(request.issue)
+        self.note(request, f"Gate 2: accepted and landed (#{number}); {len(touches)} owner "
+                  f"touch(es): {kinds}")
+        return True

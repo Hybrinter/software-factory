@@ -15,6 +15,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 
+from factory import evidence
 from factory.config import RepoConfig
 from factory.contract import ContractError
 from factory.gate import (
@@ -22,9 +23,13 @@ from factory.gate import (
     Verdict,
     evaluate_brief,
     evaluate_component,
+    evaluate_decision,
+    evaluate_sync,
     evaluate_trunk,
     failed,
+    merge_records,
     read_contract,
+    read_plan,
 )
 from factory.git import Repo
 from factory.github import App, Client, app_record, state_dir
@@ -45,6 +50,8 @@ CONCLUSIONS = {State.GREEN: "success", State.FAILED: "failure", State.REVIEW: "a
 class Kind(enum.Enum):
     COMPONENT = "component"
     BRIEF = "brief"
+    DECISION = "decision"
+    SYNC = "sync"
     ACCEPTANCE = "acceptance"
     OWNER = "owner change"
     UNSUPPORTED = "unsupported"
@@ -79,9 +86,10 @@ def classify(config: RepoConfig, base_ref: str, head_ref: str, same_repo: bool) 
     name = head_ref[len(prefix):]
     if name == "brief":
         return Target(Kind.BRIEF, slug=slug)
-    if name == "sync" or name.startswith("decision"):
-        return Target(Kind.UNSUPPORTED, slug=slug,
-                      why="Sync and decision pull requests are not implemented yet.")
+    if name == "sync":
+        return Target(Kind.SYNC, slug=slug)
+    if name.startswith("decision"):
+        return Target(Kind.DECISION, slug=slug)
     return Target(Kind.COMPONENT, slug=slug, component=name)
 
 
@@ -179,12 +187,67 @@ class GateService:
                                          flagged=self.flagged_checks(), status_lookup=status,
                                          review_lookup=review)
         elif target.kind is Kind.BRIEF:
-            verdict = evaluate_brief(self.mirror, base, head, target.slug, approved)
-        else:
-            slug = target.slug if target.kind is Kind.ACCEPTANCE else None
+            trunk = self.mirror.commit(f"refs/heads/{self.config.trunk}")
+            verdict = evaluate_brief(self.mirror, base, head, target.slug, approved, trunk)
+        elif target.kind is Kind.DECISION:
+            verdict = evaluate_decision(self.mirror, base, head, target.slug,
+                                        self.runner_factory(), approved, status_lookup=status)
+        elif target.kind is Kind.SYNC:
+            trunk = self.mirror.commit(f"refs/heads/{self.config.trunk}")
+            verdict = evaluate_sync(self.mirror, base, head, trunk, self.runner_factory(),
+                                    status_lookup=status)
+        elif target.kind is Kind.ACCEPTANCE:
             verdict = evaluate_trunk(self.mirror, base, head, self.runner_factory(), approved,
-                                     slug=slug, status_lookup=status)
+                                     slug=target.slug, status_lookup=status,
+                                     records=self.records(target.slug))
+        else:
+            verdict = evaluate_trunk(self.mirror, base, head, self.runner_factory(), approved,
+                                     status_lookup=status)
         return target, verdict, head, approved
+
+    # -- the gate's own records ------------------------------------------------
+    def records(self, slug: str | None = None) -> list[dict]:
+        """What the gate has recorded for this target, oldest first."""
+        path = self.state / "gate-records.jsonl"
+        if not path.exists():
+            return []
+        found = []
+        for line in path.read_text().splitlines():
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            # Records written before targets had names carry the repository only.
+            if entry.get("target", self.config.name) != self.config.name \
+                    or entry.get("repo") != self.config.repo:
+                continue
+            if slug is None or entry.get("slug") == slug:
+                found.append(entry)
+        return found
+
+    def write_report(self, pull: dict, target: Target, verdict: Verdict, head: str) -> None:
+        """Put the evidence report in the acceptance pull request's body."""
+        base = self.mirror.commit(f"refs/heads/{pull['base']['ref']}")
+        try:
+            contract = read_contract(self.mirror, head)
+            plan = read_plan(self.mirror, head, target.slug, contract) if contract else None
+        except (ContractError, ValueError):
+            plan = None
+        if plan is None:
+            return
+        merged = merge_records(self.records(target.slug), target.slug)
+        samples = []
+        for component, number in evidence.pick_samples(head, merged):
+            status, data = self.github.request("GET", f"/pulls/{number}")
+            body = (data.get("body") or "") if status == 200 else ""
+            samples.append(evidence.Sample(component, number, body.split("\n\n")[0]))
+        body = evidence.report(
+            self.mirror, base, head, plan, contract, state=verdict.state.value,
+            reasons=verdict.reasons, outcomes=verdict.outcomes, rows=verdict.rows,
+            seed=verdict.seed, merged=merged, samples=samples)
+        body = evidence.carry_ticks(pull.get("body") or "", body)
+        if body != (pull.get("body") or ""):
+            self.github.request("PATCH", f"/pulls/{pull['number']}", {"body": body})
 
     def handle(self, number: int, merge: bool = True) -> tuple[Target, Verdict | None]:
         """Evaluate a pull request, report the check, and merge it if green."""
@@ -196,6 +259,8 @@ class GateService:
             return target, None
         self.github.report_check(CHECK_NAME, head, CONCLUSIONS[verdict.state],
                                  f"{verdict.state.value}: {verdict.title}", verdict.markdown())
+        if target.kind is Kind.ACCEPTANCE and verdict.state is not State.PENDING:
+            self.write_report(pull, target, verdict, head)
         merged = None
         # A finished feature lands only once the owner has approved it; until then the
         # gate reports green and leaves the pull request alone.
@@ -210,25 +275,27 @@ class GateService:
             if not merged:
                 verdict.reasons.append(f"GitHub did not merge it: {message}")
         verdict.merged = merged
-        self.record(number, pull, target, verdict, head, merged)
+        self.record(number, pull, target, verdict, head, merged, approved)
         return target, verdict
 
     def record(self, number: int, pull: dict, target: Target, verdict: Verdict, head: str,
-               merged: bool | None) -> None:
+               merged: bool | None, approved: bool = False) -> None:
         """Append what the gate saw. The evidence report is built from these records."""
         entry = {
             "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "repo": self.config.repo,
             "target": self.config.name, "pr": number, "waiting": verdict.waiting,
             "kind": target.kind.value, "slug": target.slug, "component": target.component,
             "base_ref": pull["base"]["ref"], "head": head, "state": verdict.state.value,
-            "merged": merged, "seed": verdict.seed, "changed_lines": verdict.changed_lines,
+            "merged": merged, "approved": approved, "seed": verdict.seed,
+            "changed_lines": verdict.changed_lines,
             "reasons": verdict.reasons, "review_reasons": verdict.review_reasons,
             "built_tree": verdict.build.built_tree if verdict.build else None,
             "checks": [{"id": o.check_id, "kind": o.kind, "passed": o.passed,
                         "exit_code": o.exit_code, "seconds": round(o.seconds, 1),
-                        "timed_out": o.timed_out, "tree": o.tree} for o in verdict.outcomes],
+                        "timed_out": o.timed_out, "tree": o.tree,
+                        "evidence": list(o.evidence)} for o in verdict.outcomes],
             "rows": [{"row": r.row, "check": r.check, "before": r.before,
-                      "tree_before": r.tree_before} for r in verdict.rows],
+                      "tree_before": r.tree_before, "sha256": r.sha256} for r in verdict.rows],
         }
         self.state.mkdir(parents=True, exist_ok=True)
         with (self.state / "gate-records.jsonl").open("a") as handle:

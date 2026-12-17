@@ -1,8 +1,11 @@
-"""`factoryd`: the loop that turns an approved plan into merged components
-(design sections 2.6.1, 2.6.2 and 2.6.4).
+"""`factoryd`: the loop that turns a request into work landed on the trunk (design
+sections 2.1 and 2.6).
 
-Deterministic code, not an agent. For each feature it was asked to build, it takes
-the components in dependency order and moves each one through the same steps:
+Deterministic code, not an agent. It takes each request through planning to the brief
+the owner approves (`pipeline.py`), builds the approved plan's components, raises
+decisions when only the owner can move one on (`decisions.py`), and brings the finished
+feature to the owner for acceptance (`landing.py`). This module holds the loop and the
+building: each component, in dependency order, moves through the same steps:
 
     ready   -> a builder run in a container; the daemon commits and pushes the result
     gate    -> the gate judges the pull request and merges it if it is green
@@ -32,17 +35,20 @@ from factory import store as st
 from factory.config import Config, RepoConfig
 from factory.contract import Contract, ContractError
 from factory.credentials import Scanner
+from factory.decisions import DecisionSteps
 from factory.gate import read_contract, read_plan
 from factory.git import GitError, Repo
 from factory.github import Client, call
 from factory.globs import matches_any
+from factory.intake import REQUEST_LABEL
+from factory.landing import LandingSteps
+from factory.pipeline import CheckSteps, RequestSteps
 from factory.plan import Plan, PlanError
 from factory.prompts import GROUNDS, builder_prompt, reviewer_prompt
 from factory.runner import PodmanRunner
 from factory.service import REVIEW_BLOCK, REVIEW_PASS
 
 RUN_MARKER = "<!-- factory:run target={target} slug={slug} component={component} -->"
-DECISION_LABEL = "decision-needed"
 INLINE_DIFF_BYTES = 60_000
 LOW_QUOTA = 0.02  # park a vendor when less than this share of a window is left
 DEFAULT_PARK_SECONDS = 3600
@@ -98,9 +104,9 @@ class Workshop:
     def has(self, sha: str) -> bool:
         return self.repo.run("cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode == 0
 
-    def push(self, sha: str, branch: str) -> None:
-        self.repo.run("push", "-q", "--force", self.remote, f"{sha}:refs/heads/{branch}",
-                      env=self._auth())
+    def push(self, sha: str, branch: str, force: bool = True) -> None:
+        self.repo.run("push", "-q", *(["--force"] if force else []), self.remote,
+                      f"{sha}:refs/heads/{branch}", env=self._auth())
 
     def delete(self, branch: str) -> None:
         self.repo.run("push", "-q", self.remote, f":refs/heads/{branch}", env=self._auth(),
@@ -127,11 +133,12 @@ class Workshop:
             git("add", "--all", "--", ".")
             return git("write-tree")
 
-    def commit(self, tree: str, parent: str, message: str) -> str:
+    def commit(self, tree: str, parent: str, message: str, *more_parents: str) -> str:
         name, email = self.identity
         env = {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email,
                "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email}
-        done = self.repo.run("commit-tree", tree, "-p", parent, stdin=message.encode(), env=env)
+        parents = [arg for sha in (parent, *more_parents) for arg in ("-p", sha)]
+        done = self.repo.run("commit-tree", tree, *parents, stdin=message.encode(), env=env)
         return done.stdout.decode().strip()
 
 
@@ -159,17 +166,81 @@ class Hub:
         if status != 200:
             raise RuntimeError(f"could not post the review on #{number}: {data}")
 
-    def comment(self, number: int, body: str) -> None:
-        self.client.request("POST", f"/issues/{number}/comments", {"body": body})
+    def update_pr(self, number: int, body: str, title: str | None = None) -> None:
+        self.client.request("PATCH", f"/pulls/{number}",
+                            {"body": body, **({"title": title} if title else {})})
+
+    def pull(self, number: int) -> dict | None:
+        """Where a pull request stands, or None if GitHub could not say."""
+        status, data = self.client.request("GET", f"/pulls/{number}")
+        if status != 200:
+            return None
+        return {"state": data["state"], "merged": bool(data.get("merged")),
+                "head": data["head"]["sha"], "body": data.get("body") or ""}
+
+    def approved(self, number: int, sha: str, owners) -> bool:
+        """Whether an owner's latest review approves exactly this commit."""
+        approving = {login.lower() for login in self.client.approving_logins(number, sha)}
+        return bool(approving & {owner.lower() for owner in owners})
+
+    def owner_words(self, number: int, since: str | None, owners) -> list[tuple[str, str]]:
+        """What the owners wrote on an issue or pull request after `since`, oldest first,
+        as (time, text): comments, and reviews that are not approvals."""
+        names = {owner.lower() for owner in owners}
+        since = since or ""
+        found = []
+
+        def take(item: dict, at_key: str) -> None:
+            body, at = (item.get("body") or "").strip(), item.get(at_key) or ""
+            if (item.get("user") or {}).get("login", "").lower() in names and body and at > since:
+                found.append((at, body))
+
+        for comment in self.client.pages(f"/issues/{number}/comments"):
+            take(comment, "created_at")
+        status, reviews = self.client.request("GET", f"/pulls/{number}/reviews?per_page=100")
+        if status == 200:  # a pull request, not an issue
+            for review in reviews:
+                if review.get("state") != "APPROVED":
+                    take(review, "submitted_at")
+            for comment in self.client.pages(f"/pulls/{number}/comments"):
+                take({**comment, "body": f"On `{comment.get('path')}`: {comment.get('body')}"},
+                     "created_at")
+        return sorted(found)
+
+    def comment(self, number: int, body: str) -> str | None:
+        """Post a comment. Returns GitHub's time for it."""
+        status, data = self.client.request("POST", f"/issues/{number}/comments", {"body": body})
+        return data.get("created_at") if status == 201 and isinstance(data, dict) else None
 
     def label(self, number: int, label: str) -> None:
         self.client.request("POST", f"/issues/{number}/labels", {"labels": [label]})
 
-    def issue_text(self, number: int) -> str | None:
+    def unlabel(self, number: int, label: str) -> None:
+        self.client.request("DELETE", f"/issues/{number}/labels/{urllib.parse.quote(label)}")
+
+    def open_requests(self) -> list[dict]:
+        """Open issues that carry the request label."""
+        query = urllib.parse.urlencode({"state": "open", "labels": REQUEST_LABEL})
+        return [issue for issue in self.client.pages(f"/issues?{query}")
+                if "pull_request" not in issue]
+
+    def issue(self, number: int) -> dict | None:
         status, data = self.client.request("GET", f"/issues/{number}")
-        if status != 200 or "pull_request" in data:
+        return data if status == 200 and "pull_request" not in data else None
+
+    def issue_text(self, number: int) -> str | None:
+        data = self.issue(number)
+        if data is None:
             return None
         return f"{data.get('title', '')}\n\n{data.get('body') or ''}".strip()
+
+    def open_issue(self, title: str, body: str, labels: list[str]) -> int | None:
+        status, data = self.client.request("POST", "/issues", {"title": title, "body": body,
+                                                               "labels": labels})
+        return data["number"] if status == 201 else None
+
+    def close_issue(self, number: int) -> None:
+        self.client.request("PATCH", f"/issues/{number}", {"state": "closed"})
 
 
 def bot_identity(slug: str) -> tuple[str, str]:
@@ -199,20 +270,22 @@ def remove_placeholders(worktree: Path, known: set[str], keep) -> list[str]:
     return removed
 
 
-class Daemon:
+class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps):
     def __init__(self, config: Config, store: st.Store, agents, *, scanner: Scanner,
                  state_root: Path, hubs=None, workshops=None, gate=None, images=None,
-                 log=print) -> None:
+                 runners=None, log=print) -> None:
         """`hubs(target)` and `workshops(target)` build the GitHub and git sides for a
         target; `gate(target, pr)` returns the gate's decision as a dict; `images(repo,
-        contract, trusted)` names the container image a builder runs in. All four have
-        real defaults and are replaced in tests."""
+        contract, trusted)` names the container image an agent runs in; `runners(repo,
+        contract, trusted)` gives what runs a check on a tree. All have real defaults and
+        are replaced in tests."""
         self.config, self.store, self.agents, self.scanner = config, store, agents, scanner
         self.state_root = state_root
         self._hubs, self._workshops = hubs, workshops
         self._gate = gate or self._run_gate
         self._images = images or (lambda repo, contract, trusted:
                                   PodmanRunner(repo, contract, trusted).image())
+        self._runners = runners or PodmanRunner
         self._log = log
         self._cache: dict[str, tuple[Workshop, Hub]] = {}
 
@@ -273,31 +346,120 @@ class Daemon:
             and (staged := repo.entry_at(feature.tip, row.staged)) is not None
             and final[1] == staged[1] for row in rows)
 
-    def decide(self, feature: Feature, state: st.ComponentState, note: str,
-               agent_text: str = "") -> None:
-        """Stop work on a component and hand it to the owner."""
-        state.state, state.note = st.DECISION, note
-        self.store.save(state)
-        self.say(f"needs a decision: {note}", state)
-        body = f"**{DECISION_LABEL}**: component `{state.component}` of `{state.slug}` is " \
-               f"waiting for the owner.\n\n{note}"
-        if agent_text and not self.scanner.scan(agent_text, "agent text"):
-            body += "\n\nWhat the agent said:\n\n> " + agent_text.strip().replace("\n", "\n> ")
-        number = state.pr or feature.plan.request
-        if number and not self.scanner.scan(body, "the decision comment"):
-            hub = self.sides(feature.target)[1]
-            hub.comment(number, body)
-            hub.label(number, DECISION_LABEL)
+    # -- agent runs other than builds and reviews --------------------------------------
+    def _finish(self, run_id: int, result) -> None:
+        self.store.finish_run(
+            run_id, ok=result.ok, outcome=result.outcome, failure=result.failure,
+            summary=result.summary, seconds=result.seconds, cost_usd=result.cost_usd,
+            usage=result.usage, quota_before=result.quota_before,
+            quota_after=result.quota_after, log=result.log)
+
+    def run_claude(self, target: str, slug: str, component: str, stage: str, *, prompt: str,
+                   schema: dict, outcomes=None, worktree: Path | None = None,
+                   image: str | None = None, attempt: int = 1):
+        """One Claude run that answers in a schema, recorded like any other run. None
+        when Claude's queue is parked, or this run met the usage limit and parked it."""
+        if self.store.parked("claude"):
+            return None
+        route = self.config.routes[stage]
+        model = route.model(attempt)
+        run_id = self.store.start_run(target, slug, component, stage, attempt, route.harness,
+                                      model)
+        log = self.state_root / "runs" / f"{run_id:05d}-{stage}-{slug}.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        self._log(f"{time.strftime('%H:%M:%S')} {target}/{slug}: {stage} with {model}")
+        result = self.agents.claude_task(
+            job=stage, model=model, prompt=prompt, schema=schema, outcomes=outcomes,
+            worktree=worktree, log=log, **({"image": image} if image else {}))
+        if self.config.measure_quota and result.failure != "usage_limit" and (
+                result.quota_after is None or result.quota_after == result.quota_before):
+            result.quota_after = self.agents.claude_quota() or result.quota_after
+        self._finish(run_id, result)
+        if result.failure == "usage_limit":
+            until = result.resets_at or time.time() + DEFAULT_PARK_SECONDS
+            self.store.park("claude", until, result.summary or "usage limit")
+            self._log(f"Claude's usage limit is reached; parked until "
+                      f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(until))}")
+            return None
+        return result
+
+    def agy_ready(self) -> tuple[bool, dict | None]:
+        """Whether a Gemini run may start, and the usage windows as they stand. Parks
+        Google's queue when a window is nearly used up."""
+        if self.store.parked("agy"):
+            return False, None
+        before = self.agents.agy_quota()
+        low = [(name, window) for name, window in (before or {}).items()
+               if window.get("remaining") is not None and window["remaining"] < LOW_QUOTA]
+        if low:
+            name, window = low[0]
+            until = window.get("resets_at") or time.time() + DEFAULT_PARK_SECONDS
+            self.store.park("agy", until, f"Google's {name} window is used up")
+            self._log("Google's usage window is used up; Gemini runs are parked")
+            return False, before
+        return True, before
+
+    def park_agy(self, before: dict | None, result) -> None:
+        window = (before or {}).get("five_hour") or {}
+        until = window.get("resets_at") or time.time() + DEFAULT_PARK_SECONDS
+        self.store.park("agy", until, result.summary or "usage limit")
+        self._log("Google's usage limit is reached; Gemini runs are parked")
+
+    def run_agy(self, target: str, slug: str, component: str, stage: str, *, prompt: str,
+                schema: dict, worktree: Path, image: str, env: dict | None = None,
+                cpus: float = 2, memory_gb: float = 4, attempt: int = 1):
+        """One Gemini run that answers in a schema and may write in `worktree`. None
+        when Google's queue is parked."""
+        ready, before = self.agy_ready()
+        if not ready:
+            return None
+        route = self.config.routes[stage]
+        model = route.model(attempt)
+        run_id = self.store.start_run(target, slug, component, stage, attempt, route.harness,
+                                      model)
+        log = self.state_root / "runs" / f"{run_id:05d}-{stage}-{slug}.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        self._log(f"{time.strftime('%H:%M:%S')} {target}/{slug}: {stage} with {model}")
+        result = self.agents.agy_task(
+            job=stage, model=model, prompt=prompt, schema=schema, worktree=worktree,
+            image=image, env=env or {}, cpus=cpus, memory_gb=memory_gb, log=log)
+        result.quota_before = before
+        result.quota_after = self.agents.agy_quota() if self.config.measure_quota else None
+        self._finish(run_id, result)
+        if result.failure == "usage_limit":
+            self.park_agy(before, result)
+            return None
+        return result
 
     # -- the loop --------------------------------------------------------------------
-    def step(self) -> bool:
-        """Do one thing for the first component that can move. False when nothing can."""
+    def refresh(self) -> None:
+        """Fetch every repository that has work in progress, once."""
+        names = {request.target for request in self.store.requests(st.R_ACTIVE)}
+        names |= {target for target, _slug in self.store.features()}
         fetched: set[str] = set()
-        for target_name, slug in self.store.features():
-            target = self.config.target(target_name)
+        for name in sorted(names):
+            target = self.config.target(name)
             if target.repo not in fetched:
                 self.sides(target)[0].fetch()
                 fetched.add(target.repo)
+
+    def step(self) -> bool:
+        """Do one thing for the first piece of work that can move. False when nothing
+        can: everything is finished, parked, or waiting for the owner."""
+        if self.discover():
+            return True
+        self.refresh()
+        steps = {st.R_NEW: self.plan_step, st.R_QUESTIONS: self.plan_step,
+                 st.R_DRAFTING: self.draft_step, st.R_BRIEF: self.brief_step,
+                 st.R_SYNC: self.sync_step, st.R_ACCEPTANCE: self.acceptance_step}
+        for request in self.store.requests(st.R_ACTIVE):
+            if request.state in steps and steps[request.state](request):
+                return True
+        for target_name, slug in self.store.features():
+            target = self.config.target(target_name)
+            request = self.store.request_for(target_name, slug)
+            if request is not None and request.state != st.R_BUILDING:
+                continue  # landed, stopped, or past building
             feature = self.load_feature(target, slug)
             if feature is None:
                 continue
@@ -313,7 +475,12 @@ class Daemon:
                     merged.add(component.name)
             for component in feature.plan.components:
                 state = states[component.name]
-                if state.state in (st.MERGED, st.DECISION):
+                if state.state == st.MERGED:
+                    continue
+                if state.state == st.DECISION:
+                    decision = self.store.active_decision(target.name, slug, component.name)
+                    if decision is not None and self.decision_step(feature, state, decision):
+                        return True
                     continue
                 if not set(component.depends_on) <= merged:
                     continue
@@ -321,6 +488,9 @@ class Daemon:
                            st.REVIEW: self.review_step}[state.state]
                 if handler(feature, state):
                     return True
+            if request is not None and len(merged) == len(feature.plan.components) \
+                    and self.land(request, feature):
+                return True
         return False
 
     def run(self, until_idle: bool = False, interval: int = 60, max_steps: int | None = None
@@ -356,7 +526,7 @@ class Daemon:
         repo = self.sides(feature.target)[0].repo
         tip_tree = repo.tree(feature.tip)
         base, note = tip_tree, None
-        if state.head and state.attempts and self.sides(feature.target)[0].has(state.head):
+        if state.head and self.sides(feature.target)[0].has(state.head):
             if repo.is_ancestor(feature.tip, state.head):
                 base = repo.tree(state.head)
             else:
@@ -384,8 +554,9 @@ class Daemon:
             return False
         attempt = state.attempts + 1
         if attempt > self.config.max_attempts:
-            self.decide(feature, state, f"{self.config.max_attempts} attempts did not pass the "
-                        f"gate. The last refusal:\n\n{state.feedback or state.note or ''}")
+            self.decide(feature, state, "exhausted",
+                        f"{self.config.max_attempts} attempts did not pass the gate. The last "
+                        f"refusal:\n\n{state.feedback or state.note or ''}")
             return True
         workshop, hub = self.sides(feature.target)
         repo, contract, plan = workshop.repo, feature.contract, feature.plan
@@ -425,11 +596,7 @@ class Daemon:
             if self.config.measure_quota and result.failure != "usage_limit" and (
                     result.quota_after is None or result.quota_after == result.quota_before):
                 result.quota_after = self.agents.claude_quota() or result.quota_after
-            self.store.finish_run(
-                run_id, ok=result.ok, outcome=result.outcome, failure=result.failure,
-                summary=result.summary, seconds=result.seconds, cost_usd=result.cost_usd,
-                usage=result.usage, quota_before=result.quota_before,
-                quota_after=result.quota_after, log=result.log)
+            self._finish(run_id, result)
             return self.after_build(feature, state, attempt, result, worktree, start)
         finally:
             self.discard(scratch)
@@ -457,7 +624,8 @@ class Daemon:
             reason = str(result.detail.get("reason") or result.summary)
             what = ("says acceptance check " + str(result.detail.get("row", "?")) + " is wrong"
                     if result.outcome == "check_wrong" else "could not finish inside the limits")
-            self.decide(feature, state, f"The builder {what}.", agent_text=reason)
+            self.decide(feature, state, result.outcome, f"The builder {what}.",
+                        agent_text=reason)
             return True
 
         removed = remove_placeholders(
@@ -480,8 +648,8 @@ class Daemon:
         if leaks:
             state.head = None
             found = "; ".join(sorted({str(leak) for leak in leaks}))
-            self.decide(feature, state, "The builder's output held a credential, so nothing was "
-                        f"pushed and the run was stopped. Found: {found}.")
+            self.decide(feature, state, "credential", "The builder's output held a credential, "
+                        f"so nothing was pushed and the run was stopped. Found: {found}.")
             return True
 
         branch = feature.target.work_branch(state.slug, state.component)
@@ -524,8 +692,9 @@ class Daemon:
             return self.resync(feature, state)
         if outcome == "review":
             why = "\n".join(f"- {r}" for r in verdict.get("review_reasons") or [])
-            self.decide(feature, state, "Every check passed, but the change touches paths the "
-                        f"repository's checks do not cover well enough to merge alone:\n\n{why}")
+            self.decide(feature, state, "review_mode", "Every check passed, but the change "
+                        "touches paths the repository's checks do not cover well enough to "
+                        f"merge alone:\n\n{why}")
             return True
         if outcome != "failed":
             state.note = f"the gate could not run: {'; '.join(reasons)[:300]}"
@@ -539,10 +708,11 @@ class Daemon:
                                                            if tails else "")
         self.say(f"refused by the gate: {'; '.join(reasons)[:300]}", state)
         if state.blocks >= 2:
-            self.decide(feature, state, "The reviewer blocked this component twice.\n\n" + feedback)
+            self.decide(feature, state, "blocked_twice",
+                        "The reviewer blocked this component twice.\n\n" + feedback)
         elif state.attempts >= self.config.max_attempts:
-            self.decide(feature, state, f"{state.attempts} attempts did not pass the gate. The "
-                        f"last refusal:\n\n{feedback}")
+            self.decide(feature, state, "exhausted", f"{state.attempts} attempts did not pass "
+                        f"the gate. The last refusal:\n\n{feedback}")
         else:
             state.state, state.feedback, state.note = st.READY, feedback, "refused by the gate"
             self.store.save(state)
@@ -567,8 +737,8 @@ class Daemon:
         message = repo.text("log", "-1", "--format=%B", state.head)
         commit = workshop.commit(merged, feature.tip, message)
         if self.scanner.scan_commit(repo, feature.tip, commit):
-            self.decide(feature, state, "A credential was found while bringing the change up to "
-                        "date. Nothing was pushed.")
+            self.decide(feature, state, "credential", "A credential was found while bringing "
+                        "the change up to date. Nothing was pushed.")
             return True
         workshop.push(commit, feature.target.work_branch(state.slug, state.component))
         state.head, state.note = commit, "brought up to date with the feature branch"
@@ -582,15 +752,9 @@ class Daemon:
             return False
         workshop, hub = self.sides(feature.target)
         repo, plan = workshop.repo, feature.plan
-        before = self.agents.agy_quota()
-        low = [(name, window) for name, window in (before or {}).items()
-               if window.get("remaining") is not None and window["remaining"] < LOW_QUOTA]
-        if low:
-            name, window = low[0]
-            until = window.get("resets_at") or time.time() + DEFAULT_PARK_SECONDS
-            self.store.park("agy", until, f"Google's {name} window is used up")
-            self.say("Google's usage window is used up; reviews are parked", state)
-            return True
+        ready, before = self.agy_ready()
+        if not ready:
+            return True  # the queue was parked just now
 
         route = self.config.routes["review"]
         model = route.model(1)
@@ -621,27 +785,20 @@ class Daemon:
                                         prompt=prompt, changed=changed, log=log)
             result.quota_before = before
             result.quota_after = self.agents.agy_quota() if self.config.measure_quota else None
-            self.store.finish_run(
-                run_id, ok=result.ok, outcome=result.outcome, failure=result.failure,
-                summary=result.summary, seconds=result.seconds, cost_usd=result.cost_usd,
-                usage=result.usage, quota_before=result.quota_before,
-                quota_after=result.quota_after, log=result.log)
+            self._finish(run_id, result)
         finally:
             self.discard(scratch)
 
         if result.failure == "usage_limit":
-            window = (before or {}).get("five_hour") or {}
-            until = window.get("resets_at") or time.time() + DEFAULT_PARK_SECONDS
-            self.store.park("agy", until, result.summary or "usage limit")
-            self.say("Google's usage limit is reached; reviews are parked", state)
+            self.park_agy(before, result)
             return True
         if not result.ok:
             state.review_failures += 1
             state.note = f"review failed ({result.failure}): {result.summary[:200]}"
             self.say(state.note, state)
             if state.review_failures >= MAX_REVIEW_FAILURES:
-                self.decide(feature, state, f"The reviewer could not complete after "
-                            f"{state.review_failures} tries. Last: {result.summary[:500]}")
+                self.decide(feature, state, "reviewer_failed", "The reviewer could not complete "
+                            f"after {state.review_failures} tries. Last: {result.summary[:500]}")
             else:
                 self.store.save(state)
             return True
@@ -658,8 +815,8 @@ class Daemon:
                     + f"\n\nReviewed by {model}. A reviewer can block and cannot approve.\n\n"
                     + REVIEW_PASS)
         if self.scanner.scan(body, "the review") or self.scanner.scan(result.text, "the review"):
-            self.decide(feature, state, "The reviewer's output held a credential, so it was not "
-                        "posted and the run was stopped.")
+            self.decide(feature, state, "credential", "The reviewer's output held a "
+                        "credential, so it was not posted and the run was stopped.")
             return True
         hub.post_review(state.pr, state.head, body)
         if findings:
