@@ -4,7 +4,7 @@
 
 | Quantity | Value |
 | --- | --- |
-| Slope (V/day) | 3.038889e-03 |
+| Slope (V/day) | 3.038880e-03 |
 | Drift over 365 days (V) | 1.109194 |
 | 95% interval for the slope, lower (V/day) | 2.951018e-03 |
 | 95% interval for the slope, upper (V/day) | 3.124919e-03 |
