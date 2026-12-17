@@ -1,0 +1,66 @@
+version: 1
+slug: rules-1216-2010
+kind: feature
+components:
+  - name: simpson
+    paths: ["src/quadlab/simpson.py"]
+    rows: [A1, A2]
+  - name: midpoint
+    paths: ["src/quadlab/midpoint.py"]
+    rows: [A3]
+  - name: gauss
+    paths: ["src/quadlab/gauss.py"]
+    rows: [A4]
+  - name: adaptive
+    paths: ["src/quadlab/adaptive.py"]
+    rows: [A5]
+    depends_on: [simpson]
+  - name: api
+    paths: ["src/quadlab/__init__.py", "src/quadlab/api.py"]
+    rows: [A6]
+    depends_on: [simpson, midpoint, gauss, adaptive]
+acceptance:
+  - row: A1
+    kind: exact
+    staged: specs/rules-1216-2010/acceptance/test_a1_simpson_exact.py.staged
+    sha256: ad3cd28e8b44827278fc11db7c8380930492524f738a2fa03b9b0dfb666b70ac
+    final: tests/acceptance/test_a1_simpson_exact.py
+    component: simpson
+    check: tests
+  - row: A2
+    kind: convergence
+    staged: specs/rules-1216-2010/acceptance/test_a2_simpson_order.py.staged
+    sha256: c5aa7a436da618f0ea7dd634b8f9de8282a95959832fbe7cec2e886d1a11771c
+    final: tests/acceptance/test_a2_simpson_order.py
+    component: simpson
+    check: tests
+  - row: A3
+    kind: exact
+    staged: specs/rules-1216-2010/acceptance/test_a3_midpoint_exact.py.staged
+    sha256: 0e2e315654192711ade2b1e96a33a2d3b14fbaaf094a3be02228636b6b6017a0
+    final: tests/acceptance/test_a3_midpoint_exact.py
+    component: midpoint
+    check: tests
+  - row: A4
+    kind: exact
+    staged: specs/rules-1216-2010/acceptance/test_a4_gauss_exact.py.staged
+    sha256: 565891073da21656d777fbccfefa6f8d2b4800c9b058b480f4fdbf16cf96a90f
+    final: tests/acceptance/test_a4_gauss_exact.py
+    component: gauss
+    check: tests
+  - row: A5
+    kind: tolerance
+    staged: specs/rules-1216-2010/acceptance/test_a5_adaptive_tolerance.py.staged
+    sha256: 621059728281d19111b3841c67a9d522b99bc107b86488e931a0a735ea84e403
+    final: tests/acceptance/test_a5_adaptive_tolerance.py
+    component: adaptive
+    check: tests
+  - row: A6
+    kind: exact
+    staged: specs/rules-1216-2010/acceptance/test_a6_api.py.staged
+    sha256: 6076b3508f383c3307970615e0b1708e53a8eb98a1b36bb4a3998c46d416ebef
+    final: tests/acceptance/test_a6_api.py
+    component: api
+    check: tests
+blast_radius:
+  changed_tests: ["tests/unit/test_api.py"]
