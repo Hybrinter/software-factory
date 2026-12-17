@@ -1,0 +1,8 @@
+[package]
+name = "rootlab"
+version = "0.1.0"
+edition = "2021"
+description = "Small root-finding routines. The factory's Rust sandbox target."
+
+# No dependencies on purpose: the checks run with no network.
+[dependencies]

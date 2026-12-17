@@ -15,20 +15,27 @@ Build progress follows the phases in section 3 of the design.
 | --- | --- | --- |
 | 0. Enforcement spike | Passed | [`ops/phase0/`](ops/phase0/README.md) |
 | 1. Gate and contract | Passed | [`ops/phase1/`](ops/phase1/README.md) |
-| 2. One dark component | Not started | |
+| 2. One dark component | Passed | [`ops/phase2/`](ops/phase2/README.md) |
+| 3. The full loop | Not started | |
 
-The factory is validated on branches of this repository: `sandbox/main` stands in for a target
-repository's `main`. It holds a small numerical package and shares no history with this branch.
+The factory is validated on branches of this repository. Two branches stand in for the `main`
+of two target repositories, and neither shares history with this one:
+
+| Target | Trunk | What it holds |
+| --- | --- | --- |
+| `quadlab` | `sandbox/main` | A small numerical package in Python |
+| `rootlab` | `sandbox-rs/main` | A small numerical crate in Rust |
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
-| `src/factory/` | The gate: contract and plan schemas, tree builder, auto-merge rule, check runner, `doctor`, and the service that reports `factory/gate` |
-| `tests/` | The gate's own tests, on a fixture repository |
-| `factory.yaml` | The repositories the factory may act on |
-| `ops/` | Per-phase setup and exit tests, and the sandbox package |
+| `src/factory/` | The gate (contract and plan schemas, tree builder, auto-merge rule, check runner, `doctor`, the service that reports `factory/gate`) and the daemon (queue, builder and reviewer runs, agent sandbox, credential scan, quota records) |
+| `tests/` | The factory's own tests, on a fixture repository with scripted agents |
+| `factory.yaml` | The targets the factory may act on, and which model does which work |
+| `ops/` | Per-phase setup and exit tests, and the two sandbox packages |
 | `docs/council/` | The design and how it was reached |
 
-Nothing in `src/factory/` is an agent. It is deterministic code that runs inside WSL; see
-[`ops/phase1/README.md`](ops/phase1/README.md) for how to run it.
+Nothing in `src/factory/` is an agent. It is deterministic code that runs inside WSL and starts
+the vendors' own command-line tools in containers; see
+[`ops/phase2/README.md`](ops/phase2/README.md) for how to run it.
