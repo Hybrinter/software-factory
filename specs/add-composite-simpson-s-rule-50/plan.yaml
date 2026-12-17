@@ -63,10 +63,10 @@ acceptance:
     rule is exact for cubics.'
   threshold: abs(result - 0.25) <= 1e-12
   source: The request (row 1); exactness for cubics is a property of the method
-  asserts: Calls simpson with the function x**3, bounds 0.0 and 1.0, and the argument 2, and asserts
-    the result equals 0.2 within an absolute tolerance of 1e-12.
+  asserts: Calls simpson with the function x**3, bounds 0.0 and 1.0, and fourth argument 2, and asserts
+    the result equals 0.25 within an absolute tolerance of 1e-12.
   staged: specs/add-composite-simpson-s-rule-50/acceptance/test_simpson_cubic_exact.py.staged
-  sha256: 5876c0aecf3219fe3293fbbd538a4e8c31b72702cc85a05faf285af014e300c6
+  sha256: 41b133a69535f38dc88a10e281be939602af69daf4256bf64c8fcfd5ff2ece74
   final: tests/acceptance/test_simpson_cubic_exact.py
   component: simpson
   check: tests
