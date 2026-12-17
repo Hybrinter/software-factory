@@ -71,6 +71,19 @@ def test_ignoring_case_matches_every_spelling(path, pattern):
         matches(path, pattern, ignore_case=True)
 
 
+@given(PATH, st.data())
+def test_case_matters_unless_the_caller_asks_otherwise(path, data):
+    """Protected paths are matched without regard to case; a component's own paths are
+    not. Each way of asking must default to the strict one."""
+    other = "".join(data.draw(st.sampled_from([c.lower(), c.upper()])) for c in path)
+    same = other == path
+    assert matches(other, path) == same
+    assert matches_any(other, [path]) == same
+    assert (compile_glob(path).fullmatch(other) is not None) == same
+    assert matches(other, path, ignore_case=True)
+    assert matches_any(other, [path], ignore_case=True)
+
+
 @given(PATH, st.lists(PATTERN, max_size=4))
 def test_matching_any_is_matching_one(path, patterns):
     assert matches_any(path, patterns) == any(matches(path, p) for p in patterns)
