@@ -1,0 +1,24 @@
+version: 1
+slug: simpson-1216-191027
+kind: feature
+components:
+  - name: simpson
+    paths: ["src/quadlab/**"]
+    rows: [A1, A2]
+acceptance:
+  - row: A1
+    kind: exact
+    staged: specs/simpson-1216-191027/acceptance/test_a1_simpson_exact.py.staged
+    sha256: e812af8be1bbf886f2aaf60af24007f1eb68b921f1d41c63ad74a0186a50b701
+    final: tests/acceptance/test_a1_simpson_exact.py
+    component: simpson
+    check: tests
+  - row: A2
+    kind: convergence
+    staged: specs/simpson-1216-191027/acceptance/test_a2_simpson_order.py.staged
+    sha256: e235c11fb20b51586a9043c59c3caaed478848d1ace2bd0a7f702e21061aa272
+    final: tests/acceptance/test_a2_simpson_order.py
+    component: simpson
+    check: tests
+blast_radius:
+  changed_tests: ["tests/unit/test_api.py"]
