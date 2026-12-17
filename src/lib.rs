@@ -1,9 +1,11 @@
 //! Small root-finding routines.
 
 mod bisect;
+mod bracket;
 mod poly;
 
 pub use bisect::bisect;
+pub use bracket::bracket;
 pub use poly::{derivative, horner};
 
 /// Why a root could not be found.
