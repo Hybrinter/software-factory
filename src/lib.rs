@@ -1,0 +1,14 @@
+//! Small root-finding routines.
+
+mod bisect;
+
+pub use bisect::bisect;
+
+/// Why a root could not be found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootError {
+    /// The function has the same sign at both ends of the interval.
+    NoSignChange,
+    /// The iteration limit was reached before the tolerance was met.
+    NoConvergence,
+}
