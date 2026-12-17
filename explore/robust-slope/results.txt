@@ -1,0 +1,24 @@
+n = 240, pairwise slopes = 28680
+OLS slope         3.038889e-03 V/day  (365 d: 1.109194 V)
+  textbook SE     4.426431e-05;  pair-bootstrap 95% [2.951018e-03, 3.124919e-03]
+Theil-Sen slope   3.039542e-03 V/day  (365 d: 1.109433 V)
+  Sen 95% CI      [2.947805e-03, 3.132632e-03]
+  pair-bootstrap 95% (400 resamples, seed 1729) [2.949432e-03, 3.127057e-03]
+difference TS-OLS 6.534110e-07 V/day = +0.02% of OLS = +0.01 OLS SEs = +0.24 mV over 365 d
+decision threshold slope 1.369863e-03; OLS/threshold 2.218, TS/threshold 2.219
+OLS residuals: sd 0.047410, MAD-sd 0.051866, |robust z|>3: []
+TS residuals: sd 0.047410, MAD-sd 0.051846, |robust z|>3: []
+
+bad days at days 241-k..240, each reading lowered by d; smallest d that flips the decision (search to 20 V):
+  k= 1: OLS needs d >= 16.089 V, Theil-Sen needs d >= >20 V
+  k= 2: OLS needs d >= 8.079 V, Theil-Sen needs d >= >20 V
+  k= 5: OLS needs d >= 3.273 V, Theil-Sen needs d >= >20 V
+  k=10: OLS needs d >= 1.672 V, Theil-Sen needs d >= >20 V
+  k=20: OLS needs d >= 0.874 V, Theil-Sen needs d >= >20 V
+  k=40: OLS needs d >= 0.481 V, Theil-Sen needs d >= >20 V
+
+random bad days: k days at random get a reading error of +/-0.5 V (sign random); 200 trials, seed 81
+  k= 1: median |shift| OLS 2.67e-05, TS 3.63e-06; max OLS 5.19e-05, TS 1.74e-05 V/day
+  k= 3: median |shift| OLS 3.58e-05, TS 7.12e-06; max OLS 1.36e-04, TS 3.74e-05 V/day
+  k= 5: median |shift| OLS 5.10e-05, TS 8.56e-06; max OLS 1.89e-04, TS 4.56e-05 V/day
+  k=10: median |shift| OLS 6.79e-05, TS 1.37e-05; max OLS 2.79e-04, TS 6.05e-05 V/day
