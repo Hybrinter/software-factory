@@ -20,6 +20,8 @@ STAGED_SUFFIX = ".staged"
 PLAN_KINDS = ("feature", "refactor", "analysis")
 ROW_KINDS = ("exact", "tolerance", "convergence", "invariant", "reference", "regression",
              "statistical", "judgement")
+CORE_ROW_KINDS = ("tolerance", "convergence", "invariant", "statistical")
+COMPONENT_CLASSES = ("routine", "core")
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -44,6 +46,7 @@ class Component:
     paths: tuple[str, ...]
     rows: tuple[str, ...]
     depends_on: tuple[str, ...]
+    declared_class: str | None = None  # "routine" or "core", when the planner set it
 
 
 @dataclass(frozen=True)
@@ -67,6 +70,7 @@ class Plan:
     acceptance: tuple[AcceptanceFile, ...]
     changed_tests: tuple[str, ...]
     max_changed_lines: int | None
+    request: int | None = None  # the issue this feature came from
 
     def component(self, name: str) -> Component | None:
         return next((c for c in self.components if c.name == name), None)
@@ -77,6 +81,20 @@ class Plan:
     def may_change_test(self, path: str) -> bool:
         """Whether the approved blast radius lists this existing test."""
         return matches_any(path, self.changed_tests)
+
+    def component_class(self, name: str, contract: Contract) -> str:
+        """`core` or `routine`, which picks the builder model (design section 2.6.4).
+
+        A component is core when the planner says so, or when one of its rows is a
+        numerical claim or is judged by a proof check."""
+        component = self.component(name)
+        if component is not None and component.declared_class:
+            return component.declared_class
+        for acceptance in self.promoted_by(name):
+            judge = contract.check(acceptance.check)
+            if acceptance.kind in CORE_ROW_KINDS or (judge is not None and judge.kind == "proof"):
+                return "core"
+        return "routine"
 
 
 def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
@@ -98,7 +116,7 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
     kind = top.take("kind", str, "feature")
     if kind not in PLAN_KINDS:
         problems.append(f"plan.yaml.kind: must be one of {', '.join(PLAN_KINDS)}")
-    top.take("request", int)  # the issue number; informational
+    request = top.take("request", int)  # the issue number
 
     components: list[Component] = []
     for index, item in enumerate(top.take("components", list, [], required=True)):
@@ -109,9 +127,11 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
             paths=reader.globs("paths", required=True),
             rows=tuple(str(r) for r in reader.take("rows", list, [])),
             depends_on=tuple(str(d) for d in reader.take("depends_on", list, [])),
+            declared_class=reader.take("class", str),  # for model routing, not the gate
         )
-        reader.take("class", str)  # routine or core; used for model routing, not by the gate
         reader.done()
+        if component.declared_class not in (None, *COMPONENT_CLASSES):
+            problems.append(f"components[{index}].class: must be routine or core")
         if not _SLUG.match(name):
             problems.append(f"components[{index}].name: use lower-case letters, digits and '-'")
         if name in ("brief", "sync") or name.startswith("decision"):
@@ -189,6 +209,7 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
         acceptance=tuple(acceptance),
         changed_tests=changed_tests,
         max_changed_lines=top.take("max_changed_lines", int),
+        request=request,
     )
     top.done()
     if problems:

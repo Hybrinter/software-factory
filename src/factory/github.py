@@ -66,12 +66,17 @@ def call(method: str, path: str, *, token: str | None = None, body: Any = None,
         return status, raw.decode(errors="replace")
 
 
+def app_record(key: str) -> dict:
+    """The public facts about one of the factory's Apps: its id, slug and installation."""
+    return json.loads((config_dir() / "apps" / f"{key}.json").read_text())
+
+
 class App:
     """One of the factory's GitHub Apps ("agent" or "gate")."""
 
     def __init__(self, key: str) -> None:
         self.key = key
-        self.record = json.loads((config_dir() / "apps" / f"{key}.json").read_text())
+        self.record = app_record(key)
         self.pem_path = config_dir() / "apps" / f"{key}.pem"
         self._token: tuple[str, float] | None = None
 

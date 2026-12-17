@@ -1,9 +1,26 @@
-# Repositories the factory may act on. It never touches anything not listed here.
+# Targets the factory may act on. It never touches anything not listed here.
+#
+# The factory is validated on branches of its own repository. Each sandbox trunk
+# stands in for a separate target repository's `main` and shares no history with
+# the factory's code.
 repositories:
-  # The factory is validated on branches of its own repository: `sandbox/main` stands
-  # in for a target repository's `main`.
-  - repo: Hybrinter/software-factory
+  - name: quadlab            # Python
+    repo: Hybrinter/software-factory
     trunk: sandbox/main
     feature_prefix: sandbox/feature/
     work_prefix: sandbox/work/
     owners: [Hybrinter]
+  - name: rootlab            # Rust
+    repo: Hybrinter/software-factory
+    trunk: sandbox-rs/main
+    feature_prefix: sandbox-rs/feature/
+    work_prefix: sandbox-rs/work/
+    owners: [Hybrinter]
+
+# Which model does each job, by attempt (design section 2.6.4). Builders are always
+# Claude models, because Gemini writes the acceptance checks and reviews.
+routing:
+  build.routine: {harness: claude, models: [sonnet, opus, fable]}
+  build.core: {harness: claude, models: [opus, opus, fable]}
+  review: {harness: agy, models: [gemini-4-neon-high]}
+max_attempts: 3

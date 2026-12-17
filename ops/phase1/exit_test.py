@@ -36,9 +36,11 @@ CONCLUSION = {"green": "success", "failed": "failure", "review": "action_require
 
 
 class Live:
-    def __init__(self, repo: str) -> None:
-        self.config = repo_config(repo)
-        self.service = GateService(self.config)
+    def __init__(self, target: str) -> None:
+        self.config = repo_config(target)
+        repo = self.config.repo
+        # Phase 1 has no reviewer, so the fifth auto-merge condition is off here.
+        self.service = GateService(self.config, require_review=False)
         self.agent_app = App("agent")
         self.agent = Client(repo, self.agent_app.token)
         self.owner = Client(repo, os.environ["GH_OWNER_TOKEN"])
@@ -213,11 +215,11 @@ class Live:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--repo", required=True)
+    parser.add_argument("--target", default="quadlab")
     args = parser.parse_args()
     if not os.environ.get("GH_OWNER_TOKEN"):
         sys.exit("GH_OWNER_TOKEN is not set")
-    return Live(args.repo).run()
+    return Live(args.target).run()
 
 
 if __name__ == "__main__":

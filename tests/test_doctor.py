@@ -88,7 +88,7 @@ def test_scaffold_writes_a_valid_contract(tmp_path, python):
     assert scaffold.write(tmp_path, owner="someone") == []  # never overwrites
 
 
-CONFIG = RepoConfig("o/r", "sandbox/main", "sandbox/feature/", "sandbox/work/", ("o",))
+CONFIG = RepoConfig("t", "o/r", "sandbox/main", "sandbox/feature/", "sandbox/work/", ("o",))
 
 
 @pytest.mark.parametrize("base, head, same_repo, kind, slug, component", [
