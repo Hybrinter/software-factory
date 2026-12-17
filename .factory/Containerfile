@@ -1,0 +1,6 @@
+# The environment the gate runs this repository's checks in. It is built only from
+# protected files, with the network; the checks themselves run with no network.
+FROM docker.io/library/python:3.13-slim
+COPY requirements.lock /tmp/requirements.lock
+RUN pip install --no-cache-dir --disable-pip-version-check -r /tmp/requirements.lock
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/work/src RUFF_NO_CACHE=true
