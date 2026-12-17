@@ -126,6 +126,20 @@ def least_squares(pairs: list[tuple[float, float]]) -> float:
         / sum((x - mean_x) ** 2 for x, _y in pairs)
 
 
+class Patient(Client):
+    """The owner's client. A read that fails because GitHub could not be reached is
+    asked again; anything that changes something is sent once."""
+
+    def request(self, method: str, path: str, body=None):
+        for attempt in range(8):
+            try:
+                return super().request(method, path, body)
+            except OSError:
+                if method != "GET" or attempt == 7:
+                    raise
+                time.sleep(15)
+
+
 class Live:
     def __init__(self, stamp: str) -> None:
         self.stamp = stamp
@@ -133,7 +147,7 @@ class Live:
         self.target = self.config.target(TARGET)
         self.store = st.Store(state_dir() / "factory.db")
         self.token = os.environ["GH_OWNER_TOKEN"]
-        self.owner = Client(self.target.repo, self.token)
+        self.owner = Patient(self.target.repo, self.token)
         self.agent_bot, self.gate_bot = App("agent").bot_login, App("gate").bot_login
         self.failed = 0
         RESULTS.mkdir(exist_ok=True)
@@ -219,7 +233,11 @@ class Live:
     def wait(self, what: str, done, minutes: float, every: float = 10):
         deadline = time.time() + minutes * 60
         while time.time() < deadline:
-            found = done()
+            try:
+                found = done()
+            except OSError as err:  # GitHub could not be reached; ask again
+                self.say(f"waiting for {what}: {err}")
+                found = None
             if found:
                 return found
             time.sleep(every)
@@ -295,12 +313,18 @@ class Live:
 
     def init(self) -> None:
         if self.record.get("contract_pr"):
+            if not any(s["name"] == "the proposed contract is valid"
+                       for s in self.record["steps"]):
+                self.read_proposal()
             return
         text, _blob = self.content(".factory/repo.yaml", self.target.trunk)
         if text is not None:
             self.note(False, "the trunk already has a contract", "nothing to onboard")
             return
         started = time.time()
+        self.note(True, "the code under test", " ".join(
+            part for part in sh("systemctl", "--user", "show", UNIT, "--property=Environment"
+                                ).split() if "FACTORY_REVISION" in part))
         code, out = self.factory("init", "--target", TARGET)
         seconds = time.time() - started
         print(out, flush=True)
@@ -333,7 +357,7 @@ class Live:
             self.note(False, "the proposed contract is valid", "; ".join(err.problems))
             return
         self.note(True, "the proposed contract is valid",
-                  "checks: " + ", ".join(f"{c.id} ({c.kind}, {c.stage}): `{c.command}`"
+                  "checks: " + ", ".join(f"{c.id} ({c.kind}, {c.stage}): `{c.run}`"
                                          for c in contract.checks))
         mounts = contract.environment.data
         self.note(len(mounts) == 1 and mounts[0].path == "data/reference/"
@@ -377,16 +401,21 @@ class Live:
             if not self.owner_edits(".factory/repo.yaml", branch, wanted, blob,
                                     "Keep an audit archive"):
                 return
-        before = self.owner.pull(number)["head"]["sha"]
+        tip = self.owner.pull(number)["head"]["sha"]
         code, out = self.factory("propose", "--target", TARGET, "--branch", branch)
-        after = self.owner.pull(number)["head"]["sha"]
-        commit = self.owner.get(f"/commits/{after}")
-        self.note(code == 0 and after != before
-                  and commit["commit"]["committer"]["name"] == self.agent_bot
-                  and not commit["files"],
-                  "`factory propose` took up the owner's correction on the same pull request",
-                  f"#{number}: the owner's commit {before[:10]}, then an empty commit "
-                  f"{after[:10]} by {commit['commit']['committer']['name']}; {out[-120:]}")
+        found = re.search(r"/pull/(\d+)\s*$", out)
+        if not self.note(code == 0 and bool(found) and int(found.group(1)) != number,
+                         "`factory propose` opened the corrected proposal again", out[-300:]):
+            return
+        again = self.owner.pull(int(found.group(1)))
+        old = self.owner.pull(number)
+        self.note(again["head"]["sha"] == tip and again["user"]["login"] == self.agent_bot
+                  and old["state"] == "closed" and again["body"].startswith(old["body"][:200]),
+                  "the new pull request holds the same commits, the owner's included, and "
+                  "the first is closed",
+                  f"#{again['number']} from {again['head']['ref']} at {tip[:10]}, opened by "
+                  f"{again['user']['login']}; #{number} is {old['state']}")
+        self.record["first_pr"], self.record["contract_pr"] = number, again["number"]
         self.record["corrected"] = True
         self.save()
 
@@ -397,15 +426,21 @@ class Live:
             return
         pull = self.owner.pull(number)
         if not pull.get("merged"):
-            said = self.wait("the gate's first answer on the proposal",
-                             lambda: self.gate_said(self.owner.pull(number)["head"]["sha"]), 10)
-            if said:
-                self.note(said["conclusion"] == "action_required",
-                          "before the owner's approval the gate holds the proposal",
-                          f"{said['conclusion']}: {said['output']['title']}")
             started = time.time()
-            if not self.approve(number, "the contract"):
-                return
+            head = pull["head"]["sha"]
+            if not any(o["number"] == number and o.get("head") == head
+                       for o in self.record["owner"]):
+                # The gate's own record for this pull request: a check on the commit
+                # could have been left by another pull request that held the same commit.
+                said = self.wait("the gate's first answer on the proposal", lambda: next(
+                    (r for r in reversed(gate_records(state_dir())) if r.get("pr") == number
+                     and r.get("target") == TARGET and r.get("head") == head), None), 10)
+                if said:
+                    self.note(said["state"] == "review" and not said["approved"],
+                              "before the owner's approval the gate holds the proposal",
+                              f"{said['state']}: " + "; ".join(said["review_reasons"]))
+                if not self.approve(number, "the contract"):
+                    return
             merged = self.wait("the merge of the contract",
                                lambda: self.owner.pull(number).get("merged"), 30)
             self.record["seconds"]["contract: approval to merge"] = round(time.time() - started)

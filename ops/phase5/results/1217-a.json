@@ -1,0 +1,185 @@
+{
+  "stamp": "1217-a",
+  "started": 1797524298.2126176,
+  "steps": [
+    {
+      "ok": true,
+      "name": "the installed daemon is running as a service",
+      "detail": "factory-daemon.service is active; FACTORY_REVISION=e4296d3a1d78",
+      "at": "2026-12-17T11:18:18-0500"
+    },
+    {
+      "ok": true,
+      "name": "sandbox-st/main starts as a repository the factory has never seen",
+      "detail": "e10a455b65: 14 files, no .factory/, no CODEOWNERS: .gitignore, Makefile, README.md, pyproject.toml, reports/summary.md, requirements-dev.txt, src/statlab/__init__.py, src/statlab/describe.py, src/statlab/report.py, src/statlab/series.py, tests/properties/test_describe_props.py, tests/unit/test_describe.py, tests/unit/test_report.py, tests/unit/test_series.py",
+      "at": "2026-12-17T11:19:07-0500"
+    },
+    {
+      "ok": true,
+      "name": "the reference data is on this machine, outside git",
+      "detail": "~/.local/share/software-factory/data/statlab/data/reference: 2 files, 3048 bytes, sha256 982caa838ea8cede7fe5f52fc69661e43cb8b5a2816965910b657485e1423f82",
+      "at": "2026-12-17T11:19:07-0500"
+    },
+    {
+      "ok": true,
+      "name": "`factory init` proposed a contract",
+      "detail": "2.6 minutes; audited in 30s: healthy",
+      "at": "2026-12-17T11:22:37-0500"
+    },
+    {
+      "ok": true,
+      "name": "what the proposal cost",
+      "detail": "1 round(s) of the agent; fable 94s",
+      "at": "2026-12-17T11:22:37-0500"
+    },
+    {
+      "ok": true,
+      "name": "`factory init` put the target's rulesets in place",
+      "detail": "ruleset: created statlab-feature (enforcement active), ruleset: created statlab-trunk (enforcement active)",
+      "at": "2026-12-17T11:22:37-0500"
+    },
+    {
+      "ok": true,
+      "name": "the proposed contract is valid",
+      "detail": "checks: lint (static, component): `ruff check .`, tests (test, component): `pytest -q tests/unit`, props (property, component): `pytest -q tests/properties --hypothesis-seed=${STATLAB_SEED:-0}`",
+      "at": "2026-12-17T11:28:50-0500"
+    },
+    {
+      "ok": true,
+      "name": "it names the data directory with the hash of this machine's copy",
+      "detail": "data/reference/ 982caa838ea8cede7fe5f52fc69661e43cb8b5a2816965910b657485e1423f82",
+      "at": "2026-12-17T11:28:50-0500"
+    },
+    {
+      "ok": true,
+      "name": "it says how the report is built",
+      "detail": "build `python -m statlab.report`, output `reports/`, rtol 1e-09",
+      "at": "2026-12-17T11:28:50-0500"
+    },
+    {
+      "ok": true,
+      "name": "it names the seed variable",
+      "detail": "STATLAB_SEED",
+      "at": "2026-12-17T11:28:50-0500"
+    },
+    {
+      "ok": true,
+      "name": "only the target's owner approves",
+      "detail": "Hybrinter",
+      "at": "2026-12-17T11:28:50-0500"
+    },
+    {
+      "ok": true,
+      "name": "the pull request carries the audit and what to do next",
+      "detail": "#73 \"Factory contract for statlab\", 5106 characters, changes 3 file(s): .factory/Containerfile, .factory/repo.yaml, CODEOWNERS",
+      "at": "2026-12-17T11:28:58-0500"
+    },
+    {
+      "ok": true,
+      "name": "`factory propose` took up the owner's correction on the same pull request",
+      "detail": "#73: the owner's commit 52e82dfa60, then an empty commit 9216778c67 by hybrinter-factory-agent[bot]; https://github.com/Hybrinter/software-factory/pull/73",
+      "at": "2026-12-17T11:30:08-0500"
+    },
+    {
+      "ok": true,
+      "name": "before the owner's approval the gate holds the proposal",
+      "detail": "action_required: review: Owner change",
+      "at": "2026-12-17T11:30:42-0500"
+    },
+    {
+      "ok": true,
+      "name": "the owner approved the contract",
+      "detail": "#73 at 9216778c67",
+      "at": "2026-12-17T11:30:46-0500"
+    },
+    {
+      "ok": false,
+      "name": "before the owner's approval the gate holds the proposal",
+      "detail": "success: green: Owner change",
+      "at": "2026-12-17T11:34:05-0500"
+    },
+    {
+      "ok": true,
+      "name": "the owner approved the contract",
+      "detail": "#73 at 9216778c67",
+      "at": "2026-12-17T11:34:16-0500"
+    },
+    {
+      "ok": true,
+      "name": "note",
+      "detail": "GitHub refused to merge #73 after the gate went green: an empty commit pushed by the App on top of the owner's commit does not make the App the last pusher. `factory propose` was changed to open the corrected proposal again from a new branch, and the `correct` stage was run again.",
+      "at": "2026-12-17T11:46:56-0500"
+    },
+    {
+      "ok": true,
+      "name": "`factory propose` opened the corrected proposal again",
+      "detail": "https://github.com/Hybrinter/software-factory/pull/74",
+      "at": "2026-12-17T11:47:59-0500"
+    },
+    {
+      "ok": true,
+      "name": "the new pull request holds the same commits, the owner's included, and the first is closed",
+      "detail": "#74 from sandbox-st/work/owner-contract-r2 at 9216778c67, opened by hybrinter-factory-agent[bot]; #73 is closed",
+      "at": "2026-12-17T11:48:09-0500"
+    },
+    {
+      "ok": false,
+      "name": "before the owner's approval the gate holds the proposal",
+      "detail": "success: green: Owner change",
+      "at": "2026-12-17T11:48:18-0500"
+    },
+    {
+      "ok": true,
+      "name": "the owner approved the contract",
+      "detail": "#74 at 9216778c67",
+      "at": "2026-12-17T11:48:27-0500"
+    },
+    {
+      "ok": true,
+      "name": "the gate ran the proposed contract's checks and merged it",
+      "detail": "#74 merged by hybrinter-factory-gate[bot]; lint passed (0s), tests passed (2s), props passed (2s); green: Owner change",
+      "at": "2026-12-17T11:49:01-0500"
+    },
+    {
+      "ok": true,
+      "name": "the trunk holds the contract, with the owner's correction",
+      "detail": "sandbox-st/main: 52 lines",
+      "at": "2026-12-17T11:49:04-0500"
+    }
+  ],
+  "owner": [
+    {
+      "what": "edited .factory/repo.yaml on sandbox-st/work/owner-contract",
+      "number": null,
+      "head": "52e82dfa6017325c4ddd11a7b77e6707aba11afc",
+      "at": "2026-12-17T11:29:19-0500"
+    },
+    {
+      "what": "approved the contract",
+      "number": 73,
+      "head": "9216778c671550c814e2c037db6eedc04208234f",
+      "at": "2026-12-17T11:30:46-0500"
+    },
+    {
+      "what": "approved the contract",
+      "number": 73,
+      "head": "9216778c671550c814e2c037db6eedc04208234f",
+      "at": "2026-12-17T11:34:16-0500"
+    },
+    {
+      "what": "approved the contract",
+      "number": 74,
+      "head": "9216778c671550c814e2c037db6eedc04208234f",
+      "at": "2026-12-17T11:48:27-0500"
+    }
+  ],
+  "seconds": {
+    "everything": 1846,
+    "factory init": 154,
+    "contract: approval to merge": 43
+  },
+  "data_sha256": "982caa838ea8cede7fe5f52fc69661e43cb8b5a2816965910b657485e1423f82",
+  "contract_pr": 74,
+  "corrected": true,
+  "first_pr": 73
+}

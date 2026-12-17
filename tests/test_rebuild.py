@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from factory.rebuild import NUMBER, close, compare, split
+from factory.rebuild import NUMBER, as_text, close, compare, split
 
 REPORT = b"# Drift\n\nSlope 0.00312 per day (95% interval 0.00201 to 0.00420), n = 240.\n"
 
@@ -113,3 +113,23 @@ def test_close_gives_the_relative_difference():
     assert close("0", "0.0", 0.0, 0.0) == (True, 0.0)
     assert close("1e400", "1e400", 0.0, 0.0)[0] is True  # the same text, whatever it parses to
     assert close("1e400", "2e400", 0.5, 0.0)[0] is True  # both overflow to infinity
+
+
+def test_a_tolerance_includes_its_own_value():
+    assert close("1.0", "1.5", 0.0, 0.5)[0] is True  # exactly the absolute tolerance
+    assert close("1", "2", 0.5, 0.0)[0] is True  # exactly the relative tolerance
+    assert close("1", "2", 0.49, 0.49)[0] is False
+    assert close("1e400", "1.0", 0.9, 0.9)[0] is False  # an overflow matches no number
+
+
+def test_a_file_with_a_nul_byte_is_not_text():
+    assert as_text(b"every byte is valid utf-8 \0 but one is a nul") is None
+    assert as_text(b"plain\r\ntext\n") == "plain\ntext\n"
+    assert as_text(b"\xff\xfe") is None
+
+
+def test_text_the_build_adds_after_the_committed_end():
+    found = compare({"a.md": b"n = 10"}, {"a.md": b"n = 10\nmore"}, 0.5)
+    assert found.problems == [
+        "`a.md`, line 2: the text the build wrote is not the committed text. Committed: "
+        "nothing: the file has ended. The build wrote: \"more\"."]

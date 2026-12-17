@@ -90,8 +90,9 @@ def describe(target: RepoConfig, summary: str, notes: list[str], audit_text: str
               "correct it, commit to this branch (the pencil on the file will do) and then run "
               f"`factory propose --target {target.name} --branch {target.work_prefix}"
               f"{BRANCH_NAME}`: the trunk's ruleset does not count an approval from whoever "
-              "pushed last, so the factory adds an empty commit of its own on top. Or close "
-              "this and run `factory init --again`.",
+              "pushed last, so the factory opens the same commits again from a branch only "
+              "it has pushed, and closes this one. Or close this and run "
+              "`factory init --again`.",
               "2. Approve this pull request. The gate then runs the checks from this contract "
               "on this commit and merges it.",
               f"3. Run `factory doctor --target {target.name}` to see what can merge without "
@@ -180,9 +181,13 @@ class OnboardSteps:
         """What the factory makes of the files an onboarding agent wrote: the commit
         that holds them (None if they cannot be used at all), the files that were left
         out, the problems that remain, and the audit's text."""
+        from factory.daemon import remove_placeholders
+
         workshop, _hub = self.sides(target)
         repo = workshop.repo
         base_tree = repo.tree(tip)
+        # The empty files the agent's sandbox leaves are not changes the agent made.
+        remove_placeholders(worktree, set(repo.files(base_tree)), allowed)
         full = workshop.snapshot(worktree, base_tree)
         changes, dropped = [], []
         for entry in repo.diff(base_tree, full):

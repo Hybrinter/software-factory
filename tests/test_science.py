@@ -582,13 +582,17 @@ def explorer(files: dict[str, str], answer: dict = FOUND):
 
 def test_an_exploration_answers_on_the_issue_and_merges_nothing(world):
     world.hub.file(9, "Do the values sum past ten", FORM.format(what="Do they?", kind="explore"))
-    world.agents.tasks = {"explore": [explorer({"explore/sum.sh": "echo 12\n"})]}
+    world.agents.tasks = {"explore": [explorer({
+        "explore/sum.sh": "echo 12\n", "explore/empty.txt": "", ".mcp.json": ""})]}
     trunk = world.fx.repo.commit("refs/heads/trunk")
     world.run()
     slug = "do-the-values-sum-past-ten-9"
     request = world.store.request("fix", 9)
     assert (request.state, request.kind) == (st.R_DONE, "explore")
     assert world.read(f"work/{slug}/explore", "explore/sum.sh") == "echo 12\n"
+    # An empty file of the explorer's own is kept; the sandbox's at the top is not.
+    assert world.read(f"work/{slug}/explore", "explore/empty.txt") == ""
+    assert world.read(f"work/{slug}/explore", ".mcp.json") is None
     assert world.fx.repo.commit("refs/heads/trunk") == trunk and not world.hub.pulls
     said = world.hub.said(9)
     assert said.startswith("**Findings.** The values sum to 12, so yes.")
@@ -690,7 +694,9 @@ def test_a_repository_is_onboarded_by_one_pull_request(bare):
         proposal("version: 1\nchecks: []\n"),  # not a contract the factory can use
         proposal(science_contract(digest).replace('report: {build: "sh src/stats/report.sh", '
                                                   "output: reports/, rtol: 1e-6}\n", ""),
-                 {"src/calc/square.sh": "square() { echo 4; }\n"})]}
+                 # The second two are what the agent's sandbox leaves, not changes.
+                 {"src/calc/square.sh": "square() { echo 4; }\n", ".bashrc": "",
+                  "package.json": ""})]}
     address = world.daemon.onboard(TARGET, say=said.append)
     assert address == "https://github.com/o/r/pull/100"
     assert world.hub.pulls[100] == ("work/owner-contract", "trunk")

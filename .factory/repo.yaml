@@ -29,10 +29,11 @@ checks:
      run: "FACTORY_CRASH_SWEEP=full pytest -q -p no:cacheprovider tests/test_recovery.py",
      timeout: 2h}
   # Nightly: change the code the merge decision rests on, one operator at a time, and
-  # require that the tests notice. 0.86 was measured when this was written; what is
-  # asked for leaves a margin. See tools/mutate.py for what a survivor means.
+  # require that the tests notice. The comparison of a rebuilt report is part of it.
+  # 0.89 was measured when this was last changed; what is asked for leaves a margin.
+  # See tools/mutate.py for what a survivor means.
   - {id: mutation, kind: mutation, stage: nightly,
-     run: "python tools/mutate.py --min-score 0.80 --tests 'tests/properties tests/test_gate.py tests/test_agents.py tests/test_unattended.py::test_the_api_key_and_every_login_token_are_searched_for' src/factory/globs.py src/factory/treebuilder.py src/factory/credentials.py",
+     run: "python tools/mutate.py --min-score 0.80 --tests 'tests/properties tests/test_gate.py tests/test_agents.py tests/test_unattended.py::test_the_api_key_and_every_login_token_are_searched_for tests/test_rebuild.py' src/factory/globs.py src/factory/treebuilder.py src/factory/credentials.py src/factory/rebuild.py",
      timeout: 90m}
 
 # What a builder can never change. `.factory/`, `.github/`, CODEOWNERS, `specs/` and

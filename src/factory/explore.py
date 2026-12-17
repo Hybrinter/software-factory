@@ -112,7 +112,11 @@ class ExploreSteps:
                 self.stop_request(request, "The explorer says this cannot be explored here: "
                                   + result.summary[:2000])
                 return True
+            from factory.daemon import remove_placeholders
+
             commit = None
+            # The empty files the agent's sandbox leaves at the top are not its work.
+            remove_placeholders(worktree, set(repo.files(tip)), lambda path: "/" in path)
             tree = workshop.snapshot(worktree, repo.tree(tip))
             if tree != repo.tree(tip):
                 commit = workshop.commit(tree, tip, f"Exploration for request #{request.issue}"

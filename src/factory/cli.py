@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -309,7 +310,9 @@ def cmd_propose(args: argparse.Namespace) -> int:
 
     Given the branch of a pull request the factory already opened this way (the contract
     `factory init` proposed, say) to which the owner has since committed corrections,
-    it adds an empty commit of the App's on top, for the same reason."""
+    it proposes the same commits again from a new branch and closes the old pull
+    request. GitHub goes by the last push that changed the diff, so nothing the App
+    pushes on top of the owner's commit, short of changing the content, would do."""
     from factory.daemon import Hub, Workshop, bot_identity
     from factory.github import App, Client
 
@@ -327,18 +330,31 @@ def cmd_propose(args: argparse.Namespace) -> int:
         return 1
     hub = Hub(target, Client(target.repo, app.token))
     if args.branch.startswith(f"{target.work_prefix}owner-"):
-        if workshop.repo.text("log", "-1", "--format=%ce", tip).strip() == workshop.identity[1]:
-            print(f"The last commit on `{args.branch}` is the factory's already. Approve its "
-                  "pull request.")
+        committers = set(workshop.repo.text(
+            "log", "--format=%ce", f"{workshop.tip(target.trunk)}..{tip}").split())
+        if committers <= {workshop.identity[1]}:
+            print(f"Every commit on `{args.branch}` is the factory's. Approve its pull request.")
             return 0
-        taken = workshop.commit(
-            workshop.repo.tree(tip), tip,
-            "Take up the owner's corrections\n\nAn empty commit. A trunk's ruleset does not "
-            "count an approval from whoever\npushed last, so the factory pushes last and the "
-            "owner approves this commit.\n")
-        workshop.push(taken, args.branch, force=False)
-        number = hub.ensure_pr(args.branch, target.trunk,
-                               args.title or f"Owner change from {args.branch}", "")
+        again = re.fullmatch(r"(.*)-r(\d+)", args.branch)
+        head = f"{again.group(1)}-r{int(again.group(2)) + 1}" if again else f"{args.branch}-r2"
+        old = next((p["number"] for p in hub.open_pulls()
+                    if p["head"] == args.branch and p["base"] == target.trunk), None)
+        before = hub.client.get(f"/pulls/{old}") if old else {}
+        workshop.push(tip, head)
+        body = (before.get("body") or f"A change by the owner, from `{args.branch}`.").rstrip()
+        body += ("\n\n---\n\n" + (f"This replaces #{old}. " if old else "")
+                 + "It holds the same commits with the owner's corrections, on a branch only "
+                 "the factory has pushed, so that the owner's approval counts. Approve this "
+                 "pull request and the gate runs the repository's checks on this commit and "
+                 "merges it.\n")
+        number = hub.ensure_pr(head, target.trunk, args.title or before.get("title")
+                               or f"Owner change from {args.branch}", body)
+        if old:
+            hub.comment(old, f"Replaced by #{number}, which holds this branch with your "
+                        "corrections. Approve that one. GitHub does not count your approval "
+                        "here, because the last push that changed this pull request was yours.")
+            hub.client.request("PATCH", f"/pulls/{old}", {"state": "closed"})
+            workshop.delete(args.branch)
         print(f"https://github.com/{target.repo}/pull/{number}")
         return 0
     name = args.branch.replace("/", "-")
