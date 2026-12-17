@@ -67,6 +67,9 @@ RestartSec=20
 # cleared by the next start.
 KillMode=control-group
 TimeoutStopSec=30
+# A proxy's container does not end on the stop signal and would hold the stop up for the
+# whole timeout. The next start makes new ones.
+ExecStopPost=-/bin/sh -c 'podman ps -aq --filter label=factory.proxy | xargs -r podman rm -f -t 0'
 
 [Install]
 WantedBy=default.target

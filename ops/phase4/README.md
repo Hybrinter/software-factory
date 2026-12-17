@@ -296,6 +296,11 @@ when WSL goes down, however long that takes.
   builds here take 10 s. It was restarted after stop 1 with shorter thresholds and the freeze
   described above.
 - **The first install said it was an update.** Fixed in `install.sh`.
+- **Stopping the service took 30 seconds and ended as a failure**, seen after the run when the
+  final revision was installed. A proxy's container does not end on the stop signal, so
+  systemd waited out its timeout and killed it. The unit now removes the proxies when the
+  daemon stops. Tried on a throwaway unit with a container of the same kind: 30 s and
+  `timeout` without the line, 1 s and `success` with it.
 
 ### What the new tests found before the live run
 
