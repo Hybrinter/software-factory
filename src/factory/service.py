@@ -27,10 +27,15 @@ from factory.gate import (
     read_contract,
 )
 from factory.git import Repo
-from factory.github import App, Client, state_dir
+from factory.github import App, Client, app_record, state_dir
 from factory.runner import PodmanRunner
 
 CHECK_NAME = "factory/gate"
+# The daemon posts the reviewer's result as a pull request review from the agent App,
+# on the commit it reviewed, with one of these markers in the body. Builders hold no
+# GitHub credential, so nothing else can post as that App.
+REVIEW_PASS = "<!-- factory:review verdict=pass -->"
+REVIEW_BLOCK = "<!-- factory:review verdict=block -->"
 # A neutral or skipped conclusion satisfies a required check on GitHub, so the gate
 # never reports one: anything that is not green must block.
 CONCLUSIONS = {State.GREEN: "success", State.FAILED: "failure", State.REVIEW: "action_required",
@@ -81,8 +86,10 @@ def classify(config: RepoConfig, base_ref: str, head_ref: str, same_repo: bool) 
 
 
 class GateService:
-    def __init__(self, config: RepoConfig, gate_app: App | None = None) -> None:
+    def __init__(self, config: RepoConfig, gate_app: App | None = None,
+                 require_review: bool = True) -> None:
         self.config = config
+        self.require_review = require_review
         self.app = gate_app or App("gate")
         self.github = Client(config.repo, self.app.token)
         self.state = state_dir()
@@ -109,13 +116,27 @@ class GateService:
 
     def flagged_checks(self) -> frozenset[str]:
         """Checks `factory doctor` flagged; they count for nothing until fixed."""
-        path = self.state / "doctor" / f"{self.config.repo.replace('/', '--')}.json"
+        path = self.state / "doctor" / f"{self.config.name}.json"
         if not path.exists():
             return frozenset()
         return frozenset(json.loads(path.read_text()).get("flagged", []))
 
     def runner_factory(self):
         return lambda contract, trusted: PodmanRunner(self.mirror, contract, trusted)
+
+    def reviewer_result(self, number: int, head: str) -> tuple[bool, str] | None:
+        """The reviewer's latest result on exactly this commit, as the daemon posted it."""
+        reviewer = app_record("agent")["slug"] + "[bot]"
+        latest = None
+        for review in self.github.pages(f"/pulls/{number}/reviews"):
+            body = review.get("body") or ""
+            if (review.get("user") or {}).get("login") != reviewer or review["commit_id"] != head:
+                continue
+            if REVIEW_PASS in body:
+                latest = (True, body)
+            elif REVIEW_BLOCK in body:
+                latest = (False, body)
+        return latest
 
     # -- one pull request ------------------------------------------------------
     def decide(self, pull: dict) -> tuple[Target, Verdict | None, str, bool]:
@@ -151,9 +172,12 @@ class GateService:
             return self.github.status_state(head, name)
 
         if target.kind is Kind.COMPONENT:
+            review = (lambda: self.reviewer_result(pull["number"], head)) \
+                if self.require_review else None
             verdict = evaluate_component(self.mirror, base, head, target.slug, target.component,
                                          self.runner_factory(), approved=approved,
-                                         flagged=self.flagged_checks(), status_lookup=status)
+                                         flagged=self.flagged_checks(), status_lookup=status,
+                                         review_lookup=review)
         elif target.kind is Kind.BRIEF:
             verdict = evaluate_brief(self.mirror, base, head, target.slug, approved)
         else:
@@ -185,6 +209,7 @@ class GateService:
                 time.sleep(2 + attempt)
             if not merged:
                 verdict.reasons.append(f"GitHub did not merge it: {message}")
+        verdict.merged = merged
         self.record(number, pull, target, verdict, head, merged)
         return target, verdict
 
@@ -192,7 +217,8 @@ class GateService:
                merged: bool | None) -> None:
         """Append what the gate saw. The evidence report is built from these records."""
         entry = {
-            "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "repo": self.config.repo, "pr": number,
+            "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "repo": self.config.repo,
+            "target": self.config.name, "pr": number, "waiting": verdict.waiting,
             "kind": target.kind.value, "slug": target.slug, "component": target.component,
             "base_ref": pull["base"]["ref"], "head": head, "state": verdict.state.value,
             "merged": merged, "seed": verdict.seed, "changed_lines": verdict.changed_lines,

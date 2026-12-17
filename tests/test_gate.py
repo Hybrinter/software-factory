@@ -264,3 +264,53 @@ def test_acceptance_behind_trunk_is_pending(fx):
     verdict = evaluate_trunk(fx.repo, newer, done, fx.runner_factory(), approved=False,
                              slug="cube")
     assert verdict.state is State.PENDING
+
+
+# -- the reviewer (condition 5) -------------------------------------------------------
+
+
+def reviewed(fx: Fixture, head: str, review, **kw):
+    calls = []
+
+    def lookup():
+        calls.append(1)
+        return review
+
+    verdict = evaluate_component(fx.repo, fx.feature, head, "cube", "cube", fx.runner_factory(),
+                                 review_lookup=lookup, **kw)
+    return verdict, len(calls)
+
+
+def test_a_component_waits_for_the_reviewer_after_its_checks_pass(fx):
+    verdict, _ = reviewed(fx, fx.component_pr(), None)
+    assert verdict.state is State.PENDING and verdict.waiting == "reviewer"
+    assert all(o.passed for o in verdict.outcomes)
+
+
+def test_a_review_with_no_blocking_finding_lets_it_merge(fx):
+    verdict, _ = reviewed(fx, fx.component_pr(), (True, "nothing"))
+    assert verdict.state is State.GREEN and verdict.waiting is None
+
+
+def test_a_blocking_review_fails_it(fx):
+    verdict, _ = reviewed(fx, fx.component_pr(), (False, "- `src/calc/cube.sh` line 1: canned"))
+    assert verdict.state is State.FAILED
+    assert "canned" in " ".join(verdict.reasons)
+
+
+def test_the_reviewer_is_not_consulted_when_a_check_fails(fx):
+    head = fx.component_pr({"src/calc/cube.sh": "cube() { echo 0; }\n"})
+    verdict, calls = reviewed(fx, head, (True, "nothing"))
+    assert verdict.state is State.FAILED and calls == 0
+
+
+def test_an_approvers_review_outranks_the_model_reviewer(fx):
+    verdict, calls = reviewed(fx, fx.component_pr(), (False, "blocked"), approved=True)
+    assert verdict.state is State.GREEN and calls == 0
+
+
+def test_a_behind_branch_waits_for_a_sync_not_a_review(fx):
+    head = fx.component_pr()
+    newer = fx.commit("feature", fx.feature, {"specs/cube/brief.md": "# v2\n"}, "moved on")
+    verdict = judge(fx, head, base=newer)
+    assert verdict.state is State.PENDING and verdict.waiting == "sync"

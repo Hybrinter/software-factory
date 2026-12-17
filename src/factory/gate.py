@@ -54,6 +54,8 @@ class Verdict:
     build: BuildResult | None = None
     seed: str | None = None
     changed_lines: int | None = None
+    waiting: str | None = None  # when pending: "sync" or "reviewer"
+    merged: bool | None = None  # set by the service once it has tried to merge
 
     def markdown(self) -> str:
         lines = [f"**{self.title}**", ""]
@@ -141,16 +143,20 @@ def run_checks(runner: Runner, contract: Contract, tree: str, stages: tuple[str,
 
 def evaluate_component(repo: Repo, base: str, head: str, slug: str, component_name: str,
                        runner_factory, approved: bool = False,
-                       flagged: frozenset[str] = frozenset(), status_lookup=None) -> Verdict:
+                       flagged: frozenset[str] = frozenset(), status_lookup=None,
+                       review_lookup=None) -> Verdict:
     """The auto-merge rule for a component pull request into the feature branch.
 
     `runner_factory(contract, trusted)` returns a Runner; `trusted` is the commit
-    whose contract and container recipe define the checks."""
+    whose contract and container recipe define the checks. `review_lookup()` returns
+    the reviewer's result for this commit: (True, text) for no blocking finding,
+    (False, text) for a block, or None if the reviewer has not run. Without a lookup
+    the fifth condition is not applied, which is only right where no reviewer exists."""
     title = f"Component {component_name}"
     if not repo.is_ancestor(base, head):
         return Verdict(State.PENDING, title,
                        ["The branch is behind the feature branch; it must be brought up to "
-                        "date before the gate checks it."])
+                        "date before the gate checks it."], waiting="sync")
 
     # An approver's review on this exact commit makes it trusted, protected files included.
     trusted = head if approved else base
@@ -245,6 +251,23 @@ def evaluate_component(repo: Repo, base: str, head: str, slug: str, component_na
     if verdict.state is State.FAILED:
         return verdict
 
+    # 5. The reviewer has run and raised no blocking finding. It runs last, so no
+    # reviewer quota is spent on a change the checks already refuse. An approver's
+    # review on this commit outranks the model reviewer.
+    if review_lookup is not None and not approved:
+        review = review_lookup()
+        if review is None:
+            verdict.state, verdict.waiting = State.PENDING, "reviewer"
+            verdict.reasons = ["Every check passed. Waiting for the reviewer."]
+            return verdict
+        passed, text = review
+        if not passed:
+            verdict.state = State.FAILED
+            verdict.reasons = ["The reviewer raised a blocking finding."]
+            verdict.reasons += [line for line in text.splitlines()
+                                if line.strip() and not line.startswith("<!--")][:20]
+            return verdict
+
     if review_reasons:
         verdict.state = State.REVIEW
         verdict.reasons = ["Every check passed. This change touches paths the repository's "
@@ -259,7 +282,8 @@ def evaluate_brief(repo: Repo, base: str, head: str, slug: str, approved: bool) 
     """A brief pull request into a new feature branch (design section 2.4.3)."""
     title = f"Brief {slug}"
     if not repo.is_ancestor(base, head):
-        return Verdict(State.PENDING, title, ["The branch is behind the feature branch."])
+        return Verdict(State.PENDING, title, ["The branch is behind the feature branch."],
+                       waiting="sync")
     try:
         contract = read_contract(repo, base)
     except ContractError as err:
@@ -314,7 +338,8 @@ def evaluate_trunk(repo: Repo, base: str, head: str, runner_factory, approved: b
     the owner makes directly, such as the first contract."""
     title = f"Acceptance of {slug}" if slug else "Owner change"
     if not repo.is_ancestor(base, head):
-        return Verdict(State.PENDING, title, ["The branch is behind the trunk; it needs a sync."])
+        return Verdict(State.PENDING, title, ["The branch is behind the trunk; it needs a sync."],
+                       waiting="sync")
 
     if slug is None and not approved:
         # Nothing but the owner's review on this commit admits such a change.

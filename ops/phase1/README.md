@@ -19,7 +19,7 @@ Inside WSL, from the repository root:
 export UV_PROJECT_ENVIRONMENT=~/.cache/software-factory/venv   # keep the venv off the Windows mount
 uv run pytest                                   # the gate's own tests, about five seconds
 uv run python ops/phase1/local_test.py          # about a minute
-GH_OWNER_TOKEN=... uv run python ops/phase1/exit_test.py --repo Hybrinter/software-factory
+GH_OWNER_TOKEN=... uv run python ops/phase1/exit_test.py --target quadlab
 ```
 
 `exit_test.py` opens about 27 pull requests and closes all but the briefs and the one good

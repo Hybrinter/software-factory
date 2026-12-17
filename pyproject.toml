@@ -25,7 +25,7 @@ addopts = "-q"
 [tool.ruff]
 line-length = 100
 src = ["src", "tests"]
-extend-exclude = ["ops/sandbox"]  # a fixture repository with its own rules
+extend-exclude = ["ops/sandbox", "ops/phase2/features"]  # a fixture repository with its own rules
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
@@ -33,3 +33,4 @@ select = ["E", "F", "I", "B", "UP"]
 [tool.ruff.lint.per-file-ignores]
 "ops/phase0/*" = ["E501"]  # one-off spike scripts
 "ops/phase1/scenario.py" = ["E501"]  # holds a Markdown table
+"ops/phase2/exit_test.py" = ["E501"]  # holds stand-in CLI scripts

@@ -129,3 +129,18 @@ acceptance:
                      "unknown component", "not a valid destination", "static check may not judge",
                      "unknown row 'A9'", "owns no acceptance row"]:
         assert expected in text, expected
+
+
+# -- routing class ------------------------------------------------------------------
+
+
+def test_component_class_follows_the_rows_unless_the_planner_says():
+    contract = load_contract(CONTRACT)
+    text = plan_yaml({"A1": A1_CHECK})
+    assert load_plan(text, "cube", contract).component_class("cube", contract) == "routine"
+    numeric = text.replace("{row: A1,", "{row: A1, kind: tolerance,")
+    assert load_plan(numeric, "cube", contract).component_class("cube", contract) == "core"
+    marked = text.replace("{name: cube,", "{name: cube, class: core,")
+    assert load_plan(marked, "cube", contract).component_class("cube", contract) == "core"
+    with pytest.raises(PlanError, match="routine or core"):
+        load_plan(text.replace("{name: cube,", "{name: cube, class: vital,"), "cube", contract)
