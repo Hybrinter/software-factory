@@ -1,8 +1,10 @@
 //! Small root-finding routines.
 
 mod bisect;
+mod poly;
 
 pub use bisect::bisect;
+pub use poly::{derivative, horner};
 
 /// Why a root could not be found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
