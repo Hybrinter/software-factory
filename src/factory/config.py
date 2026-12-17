@@ -63,6 +63,11 @@ DEFAULT_ROUTES = {
     # The acceptance author is never a model from the builders' vendor.
     "acceptance": Route("agy", ("gemini-4-neon-high",)),
     "acceptance.core": Route("agy", ("gemini-4-carbon-high",)),
+    # On the monthly API credit, which the `claude-api` harness draws on: the review
+    # when Google's window is used up, and condensing a failed check's long output.
+    "review.fallback": Route("claude-api", ("sonnet",)),
+    "condense": Route("claude-api", ("haiku",)),
+    "condense.fallback": Route("agy", ("gemini-4-hydrogen-low",)),
 }
 
 
@@ -75,6 +80,15 @@ class Config:
     # extra request, so quota per merged component can be measured.
     measure_quota: bool = True
     path: Path | None = None
+    # The API credit (design section 2.6.4). The limit is the factory's own count of
+    # what its runs on the credit cost this calendar month; it stops well short of $100.
+    credit_monthly_usd: float = 50.0
+    review_fallback: bool = True
+    fallback_after_minutes: int = 30  # wait this long for Google before falling back
+    condense_logs: bool = True
+    # Unattended work (design sections 2.6.2 and 2.9).
+    nightly_hour: int = 2  # local hour from which the nightly stage may start
+    report_label: str = "factory-report"
 
     def target(self, key: str) -> RepoConfig:
         """A target by name, or by owner/name when that names exactly one."""
@@ -120,8 +134,17 @@ def load_config(path: Path | None = None) -> Config:
     routes = dict(DEFAULT_ROUTES)
     for job, item in (raw.get("routing") or {}).items():
         routes[job] = Route(item["harness"], tuple(item["models"]))
-    return Config(targets, routes, int(raw.get("max_attempts", 3)),
-                  bool(raw.get("measure_quota", True)), path.resolve())
+    credit = raw.get("api_credit") or {}
+    unattended = raw.get("unattended") or {}
+    return Config(
+        targets, routes, int(raw.get("max_attempts", 3)),
+        bool(raw.get("measure_quota", True)), path.resolve(),
+        credit_monthly_usd=float(credit.get("monthly_usd", 50.0)),
+        review_fallback=bool(credit.get("review_fallback", True)),
+        fallback_after_minutes=int(credit.get("fallback_after_minutes", 30)),
+        condense_logs=bool(credit.get("condense_logs", True)),
+        nightly_hour=int(unattended.get("nightly_hour", 2)),
+        report_label=str(unattended.get("report_label", "factory-report")))
 
 
 def repo_config(key: str, path: Path | None = None) -> RepoConfig:

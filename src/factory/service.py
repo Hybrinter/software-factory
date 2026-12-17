@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 from factory import evidence
 from factory.config import RepoConfig
-from factory.contract import ContractError
+from factory.contract import CONTRACT_PATH, ContractError
 from factory.gate import (
     State,
     Verdict,
@@ -32,7 +32,7 @@ from factory.gate import (
     read_plan,
 )
 from factory.git import Repo
-from factory.github import App, Client, app_record, state_dir
+from factory.github import App, Client, GitHubError, app_record, state_dir
 from factory.runner import PodmanRunner
 
 CHECK_NAME = "factory/gate"
@@ -41,6 +41,10 @@ CHECK_NAME = "factory/gate"
 # GitHub credential, so nothing else can post as that App.
 REVIEW_PASS = "<!-- factory:review verdict=pass -->"
 REVIEW_BLOCK = "<!-- factory:review verdict=block -->"
+# Also in the body when the reviewer was from the builder's own vendor: the fallback on
+# the API credit. A repository that sets `strict_cross_vendor` does not accept it.
+REVIEW_SAME_VENDOR = "<!-- factory:review vendor=same -->"
+NIGHTLY_CHECK = "factory/nightly"
 # A neutral or skipped conclusion satisfies a required check on GitHub, so the gate
 # never reports one: anything that is not green must block.
 CONCLUSIONS = {State.GREEN: "success", State.FAILED: "failure", State.REVIEW: "action_required",
@@ -132,13 +136,17 @@ class GateService:
     def runner_factory(self):
         return lambda contract, trusted: PodmanRunner(self.mirror, contract, trusted)
 
-    def reviewer_result(self, number: int, head: str) -> tuple[bool, str] | None:
-        """The reviewer's latest result on exactly this commit, as the daemon posted it."""
+    def reviewer_result(self, number: int, head: str, strict: bool = False
+                        ) -> tuple[bool, str] | None:
+        """The reviewer's latest result on exactly this commit, as the daemon posted it.
+        With `strict`, a review by a model from the builder's vendor does not count."""
         reviewer = app_record("agent")["slug"] + "[bot]"
         latest = None
         for review in self.github.pages(f"/pulls/{number}/reviews"):
             body = review.get("body") or ""
             if (review.get("user") or {}).get("login") != reviewer or review["commit_id"] != head:
+                continue
+            if strict and REVIEW_SAME_VENDOR in body:
                 continue
             if REVIEW_PASS in body:
                 latest = (True, body)
@@ -180,7 +188,8 @@ class GateService:
             return self.github.status_state(head, name)
 
         if target.kind is Kind.COMPONENT:
-            review = (lambda: self.reviewer_result(pull["number"], head)) \
+            strict = bool(contract and contract.strict_cross_vendor)
+            review = (lambda: self.reviewer_result(pull["number"], head, strict)) \
                 if self.require_review else None
             verdict = evaluate_component(self.mirror, base, head, target.slug, target.component,
                                          self.runner_factory(), approved=approved,
@@ -249,11 +258,35 @@ class GateService:
         if body != (pull.get("body") or ""):
             self.github.request("PATCH", f"/pulls/{pull['number']}", {"body": body})
 
+    def settle(self, number: int, pull: dict) -> tuple[Target, Verdict | None]:
+        """A pull request that is no longer open. If the gate was stopped between merging
+        it and writing that down, the record is completed here from what it wrote just
+        before the merge, so the evidence for the feature is not lost."""
+        closed = Target(Kind.NOT_OURS, why="closed"), None
+        head = pull["head"]["sha"]
+        if not pull.get("merged"):
+            return closed
+        mine = [r for r in self.records() if r.get("pr") == number and r.get("head") == head]
+        if any(r.get("merged") for r in mine):
+            return closed
+        intent = next((r for r in reversed(mine) if r.get("state") == State.GREEN.value
+                       and r.get("merging")), None)
+        if intent is None:
+            return closed
+        entry = {**intent, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "merged": True,
+                 "settled": True}
+        entry.pop("merging", None)
+        self.append(entry)
+        target = Target(Kind(intent["kind"]), slug=intent.get("slug"),
+                        component=intent.get("component"))
+        return target, Verdict(State.GREEN, "Merged", ["The gate merged this before it was "
+                                                       "stopped."], merged=True)
+
     def handle(self, number: int, merge: bool = True) -> tuple[Target, Verdict | None]:
         """Evaluate a pull request, report the check, and merge it if green."""
         pull = self.github.pull(number)
         if pull["state"] != "open":
-            return Target(Kind.NOT_OURS, why="closed"), None
+            return self.settle(number, pull)
         target, verdict, head, approved = self.decide(pull)
         if verdict is None:
             return target, None
@@ -266,6 +299,9 @@ class GateService:
         # gate reports green and leaves the pull request alone.
         waiting_for_owner = target.kind is Kind.ACCEPTANCE and not approved
         if verdict.state is State.GREEN and merge and not waiting_for_owner:
+            # Written down first: if the gate is stopped between the merge and the record
+            # of it, `settle` completes the record from this one.
+            self.record(number, pull, target, verdict, head, None, approved, merging=True)
             # GitHub computes mergeability a moment after the check is reported.
             for attempt in range(5):
                 merged, message = self.github.merge(number, head)
@@ -278,8 +314,15 @@ class GateService:
         self.record(number, pull, target, verdict, head, merged, approved)
         return target, verdict
 
+    def append(self, entry: dict) -> None:
+        self.state.mkdir(parents=True, exist_ok=True)
+        with (self.state / "gate-records.jsonl").open("a") as handle:
+            handle.write(json.dumps(entry) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+
     def record(self, number: int, pull: dict, target: Target, verdict: Verdict, head: str,
-               merged: bool | None, approved: bool = False) -> None:
+               merged: bool | None, approved: bool = False, merging: bool = False) -> None:
         """Append what the gate saw. The evidence report is built from these records."""
         entry = {
             "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "repo": self.config.repo,
@@ -297,9 +340,85 @@ class GateService:
             "rows": [{"row": r.row, "check": r.check, "before": r.before,
                       "tree_before": r.tree_before, "sha256": r.sha256} for r in verdict.rows],
         }
-        self.state.mkdir(parents=True, exist_ok=True)
-        with (self.state / "gate-records.jsonl").open("a") as handle:
-            handle.write(json.dumps(entry) + "\n")
+        if merging:
+            entry["merging"] = True
+        self.append(entry)
+
+    # -- the nightly stage -------------------------------------------------------
+    def nightly(self, slugs: list[str], ref: str | None = None, doctor: bool = True) -> dict:
+        """Run the checks marked `stage: nightly` on the trunk and on each open feature
+        branch, and audit the trunk's checks (design sections 2.4.1 and 2.6.4). Needs no
+        model. Each result is reported on its commit as `factory/nightly`, which nothing
+        requires, and written to the gate's records."""
+        from factory.doctor import audit
+
+        self.fetch()
+        branches = [ref] if ref else [self.config.trunk,
+                                      *(self.config.feature_branch(s) for s in slugs)]
+        found = {"target": self.config.name, "branches": [], "doctor": None}
+        for branch in branches:
+            try:
+                commit = self.mirror.commit(f"refs/heads/{branch}")
+            except Exception:
+                continue  # the branch is gone
+            entry = {"branch": branch, "commit": commit, "checks": [], "problem": None}
+            found["branches"].append(entry)
+            try:
+                contract = read_contract(self.mirror, commit)
+            except ContractError as err:
+                entry["problem"] = "invalid contract: " + "; ".join(err.problems)[:500]
+                continue
+            if contract is None:
+                continue
+            runner = PodmanRunner(self.mirror, contract, commit)
+            tree = self.mirror.tree(commit)
+            outcomes = [runner.run(check, tree) for check in contract.checks
+                        if check.stage == "nightly" and check.run is not None]
+            entry["seed"] = runner.seed
+            entry["checks"] = [{"id": o.check_id, "kind": o.kind, "passed": o.passed,
+                                "timed_out": o.timed_out, "seconds": round(o.seconds, 1),
+                                "tail": "" if o.passed else o.tail[-3000:], "log": o.log}
+                               for o in outcomes]
+            if outcomes:
+                bad = [o.check_id for o in outcomes if not o.passed]
+                summary = "\n".join(f"- `{o.check_id}` ({o.kind}): "
+                                    f"{'pass' if o.passed else 'FAIL'} in {o.seconds:.0f}s"
+                                    for o in outcomes)
+                try:
+                    self.github.report_check(
+                        NIGHTLY_CHECK, commit, "failure" if bad else "success",
+                        f"nightly: {len(outcomes) - len(bad)} of {len(outcomes)} passed",
+                        summary + f"\n\nSeed: `{runner.seed}`.")
+                except GitHubError:
+                    pass  # the report is a convenience; the record below is what counts
+            self.append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "repo": self.config.repo,
+                         "target": self.config.name, "kind": "nightly", "base_ref": branch,
+                         "head": commit, "seed": runner.seed,
+                         "checks": [{k: v for k, v in c.items() if k not in ("tail", "log")}
+                                    for c in entry["checks"]]})
+        trunk = f"refs/heads/{self.config.trunk}"
+        # A trunk with no contract yet has no checks to audit; that is not a failure.
+        audited = doctor and ref is None and any(
+            b["branch"] == self.config.trunk and b["problem"] is None
+            for b in found["branches"]) and self.mirror.read(trunk, CONTRACT_PATH) is not None
+        if audited:
+            try:
+                report = audit(self.mirror, trunk,
+                               lambda contract, trusted: PodmanRunner(self.mirror, contract,
+                                                                      trusted), ("component",))
+            except Exception as err:  # the audit must not cost the night's other results
+                found["doctor"] = {"problems": [f"{type(err).__name__}: {err}"[:500]],
+                                   "flagged": [], "healthy": False}
+            else:
+                found["doctor"] = {"problems": list(report.problems),
+                                   "flagged": list(report.flagged), "healthy": report.healthy}
+                if not report.problems:
+                    path = self.state / "doctor" / f"{self.config.name}.json"
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(json.dumps({
+                        "commit": self.mirror.commit(trunk), "flagged": report.flagged,
+                        "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n")
+        return found
 
     def poll_once(self, merge: bool = True) -> list[tuple[int, Target, Verdict | None]]:
         """Evaluate every open pull request aimed at the trunk or a feature branch."""

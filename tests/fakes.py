@@ -48,6 +48,8 @@ class FakeHub:
         self.approvals: dict[int, str] = {}  # the commit the owner approved on each pull
         self.words: list[tuple[int, str, str]] = []  # what the owner wrote: number, time, text
         self.clock = 0
+        self.pinned: int | None = None
+        self.tips = lambda branch: ""  # the commit of a branch on the stand-in remote
 
     def tick(self) -> str:
         self.clock += 1
@@ -83,12 +85,38 @@ class FakeHub:
     def post_review(self, number, sha, body):
         self.reviews.append((number, sha, body))
 
+    def review_on(self, number, sha):
+        found = None
+        for pr, commit, body in self.reviews:
+            if pr == number and commit == sha:
+                found = body
+        return found
+
+    def open_pulls(self):
+        gone = self.merged | self.closed
+        return [{"number": number, "base": base, "head": head, "same_repo": True,
+                 "sha": self.heads.get(number) or self.tips(head)}
+                for number, (head, base) in self.pulls.items() if number not in gone]
+
+    def find_comment(self, number, marker):
+        return next(("posted" for n, body in self.comments if n == number and marker in body),
+                    None)
+
+    def find_issue(self, marker, label):
+        return next((number for number, issue in self.issues.items()
+                     if marker in issue["body"] and label in issue["labels"]), None)
+
+    def pin(self, number):
+        self.pinned = number
+        return True
+
     def comment(self, number, body):
         self.comments.append((number, body))
         return self.tick()
 
     def label(self, number, label):
-        self.labels.append((number, label))
+        if (number, label) not in self.labels:  # as on GitHub, where labels are a set
+            self.labels.append((number, label))
 
     def unlabel(self, number, label):
         self.labels = [pair for pair in self.labels if pair != (number, label)]
@@ -144,6 +172,8 @@ class FakeAgents:
         self.review_calls: list[dict] = []
         self.task_calls: list[dict] = []
         self.claude_used = 0.20
+        self.has_credit = False  # whether there is an API key to fall back on
+        self.credit_reviews: list = []
 
     def build(self, **kw):
         self.build_calls.append(kw)
@@ -166,6 +196,16 @@ class FakeAgents:
         if isinstance(findings, AgentResult):
             return findings
         return AgentResult("agy", kw["model"], ok=True, outcome="block" if findings else "pass",
+                           detail={"findings": findings, "summary": "Read the change."},
+                           summary="Read the change.", text="Read the change.")
+
+    def review_credit(self, **kw):
+        self.review_calls.append({**kw, "credit": True})
+        findings = self.credit_reviews.pop(0) if self.credit_reviews else []
+        if isinstance(findings, AgentResult):
+            return findings
+        return AgentResult("claude-api", kw["model"], ok=True, cost_usd=0.4,
+                           outcome="block" if findings else "pass",
                            detail={"findings": findings, "summary": "Read the change."},
                            summary="Read the change.", text="Read the change.")
 
@@ -194,13 +234,15 @@ class FakeAgents:
         if isinstance(detail, AgentResult):
             return detail
         self.claude_used += 0.01
-        return AgentResult("claude", kw["model"], ok=True, outcome=detail.get("outcome"),
-                           detail=detail, summary=str(detail.get("summary", "")),
-                           text=json.dumps(detail))
+        credit = bool(kw.get("credit"))
+        return AgentResult("claude-api" if credit else "claude", kw["model"], ok=True,
+                           outcome=detail.get("outcome"), detail=detail,
+                           summary=str(detail.get("summary", "")), text=json.dumps(detail),
+                           cost_usd=0.01 if credit else None)
 
     def agy_task(self, **kw):
         self.task_calls.append(kw)
-        queue = self.tasks.get("acceptance") or []
+        queue = self.tasks.get(kw["job"], self.tasks.get("acceptance")) or []
         if not queue:
             return AgentResult("agy", kw["model"], failure="no_result",
                                summary="nothing was scripted for this run")
@@ -238,16 +280,30 @@ class World:
         fx._git("checkout", "-q", "--detach", "trunk")
         self.gate_calls = 0
         self.records: list[dict] = []
-        self.daemon = Daemon(
-            Config({"fix": TARGET}, dict(DEFAULT_ROUTES)), self.store, self.agents,
-            scanner=Scanner({"CLAUDE_CODE_OAUTH_TOKEN": TOKEN}), state_root=tmp / "state",
+        self.tmp = tmp
+        self.nightly_results: list[dict] = []
+        self.hub.tips = lambda branch: fx.repo.commit(f"refs/heads/{branch}")
+        self.daemon = self.start()
+
+    def start(self) -> Daemon:
+        """A daemon on this world's store, GitHub and remote: the first one, or the one
+        that starts after the last was stopped."""
+        daemon = Daemon(
+            Config({"fix": TARGET}, dict(DEFAULT_ROUTES), nightly_hour=24), self.store,
+            self.agents,
+            scanner=Scanner({"CLAUDE_CODE_OAUTH_TOKEN": TOKEN}), state_root=self.tmp / "state",
             hubs=lambda target: self.hub,
-            workshops=lambda target: Workshop(target, tmp / "mirror.git", remote=str(fx.path)),
+            workshops=lambda target: Workshop(target, self.tmp / "mirror.git",
+                                              remote=str(self.fx.path)),
             gate=self.gate, images=lambda repo, contract, trusted: "image",
             runners=lambda repo, contract, trusted: UnsafeLocalRunner(
                 repo, contract.environment.seed_env),
+            nightly=lambda target, slugs: self.nightly_results.pop(0),
             log=lambda _: None)
-        self.daemon.poll_seconds = 0
+        daemon.poll_seconds = 0
+        daemon.strict = True
+        daemon.now = self.hub.tick
+        return daemon
 
     def gate(self, target, number) -> dict:
         """The gate's real rules, on the stand-in remote. Green merges by moving the base

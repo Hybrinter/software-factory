@@ -9,8 +9,10 @@ parked until its usage window resets.
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -63,6 +65,27 @@ CREATE TABLE IF NOT EXISTS parking (
     vendor TEXT PRIMARY KEY, until REAL NOT NULL, reason TEXT NOT NULL, since REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS events (
     at REAL NOT NULL, target TEXT, slug TEXT, component TEXT, text TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS touches_once ON touches (target, slug, kind, ref);
+-- What the daemon has decided to say or do on GitHub and has not yet confirmed done. A
+-- row is written in the same transaction as the change of state it reports, so a crash
+-- can neither lose it nor write it twice (design section 2.6.2).
+CREATE TABLE IF NOT EXISTS outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, nonce TEXT NOT NULL UNIQUE, target TEXT NOT NULL,
+    action TEXT NOT NULL,                 -- comment, label, unlabel, close, issue
+    number INTEGER, body TEXT, extra TEXT,
+    attempted INTEGER NOT NULL DEFAULT 0, -- the call was started; it may have arrived
+    done_at REAL, result TEXT, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS parked_log (
+    vendor TEXT NOT NULL, since REAL NOT NULL, until REAL NOT NULL, reason TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS samples (
+    target TEXT NOT NULL, slug TEXT NOT NULL, pr INTEGER NOT NULL, answer TEXT NOT NULL,
+    at REAL NOT NULL, PRIMARY KEY (target, slug, pr));
+CREATE TABLE IF NOT EXISTS marks (
+    key TEXT PRIMARY KEY, value TEXT NOT NULL, at REAL NOT NULL);
+-- Things that happened to the factory itself: a start, runs cut off by a crash, an
+-- error in a step, an owner's command that put work back in the queue.
+CREATE TABLE IF NOT EXISTS incidents (
+    at REAL NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL);
 """
 
 READY, GATE, REVIEW, MERGED, DECISION = "ready", "gate", "review", "merged", "decision"
@@ -124,6 +147,24 @@ class RequestState:
 
 
 @dataclass
+class Outgoing:
+    """One thing to do on GitHub that reports a change already saved."""
+
+    id: int
+    nonce: str
+    target: str
+    action: str
+    number: int | None
+    body: str
+    extra: dict
+    attempted: int  # times the call was started; any of them may have arrived
+
+    @property
+    def marker(self) -> str:
+        return f"<!-- factory:note {self.nonce} -->"
+
+
+@dataclass
 class Decision:
     target: str
     slug: str
@@ -145,13 +186,40 @@ class Store:
     def __init__(self, path: Path | str) -> None:
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path))
+        self.db = sqlite3.connect(str(path), timeout=30)
         self.db.row_factory = sqlite3.Row
+        if path != ":memory:":
+            # A reader such as `factory daemon status` must not block the daemon.
+            self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        self.db.commit()
+        self._depth = 0
+
+    @contextmanager
+    def atomic(self):
+        """Everything written inside is saved together or not at all. Each method of
+        the store uses this, so a single call is atomic on its own and several calls
+        inside one `with store.atomic():` are one step."""
+        if self._depth:
+            self._depth += 1
+            try:
+                yield
+            finally:
+                self._depth -= 1
+            return
+        self._depth = 1
+        try:
+            yield
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        finally:
+            self._depth = 0
 
     # -- features ----------------------------------------------------------------
     def add_feature(self, target: str, slug: str) -> None:
-        with self.db:
+        with self.atomic():
             self.db.execute("INSERT OR IGNORE INTO features VALUES (?, ?, ?)",
                             (target, slug, time.strftime("%Y-%m-%dT%H:%M:%S%z")))
 
@@ -178,7 +246,7 @@ class Store:
         return [r for r in found if states is None or r.state in states]
 
     def save_request(self, request: RequestState) -> None:
-        with self.db:
+        with self.atomic():
             self.db.execute(
                 "INSERT OR REPLACE INTO requests (target, issue, slug, kind, state, failures, "
                 "revisions, brief_pr, sync_pr, acceptance_pr, head, seen, note, updated_at) "
@@ -210,7 +278,7 @@ class Store:
     def save_decision(self, decision: Decision) -> Decision:
         now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         proposal = json.dumps(decision.proposal) if decision.proposal is not None else None
-        with self.db:
+        with self.atomic():
             if decision.id is None:
                 cursor = self.db.execute(
                     "INSERT INTO decisions (target, slug, component, number, state, cause, "
@@ -233,8 +301,9 @@ class Store:
     # -- owner touches -----------------------------------------------------------
     def touch(self, target: str, slug: str, kind: str, ref: str = "") -> None:
         """Record one thing the owner did for a feature (design section 2.9)."""
-        with self.db:
-            self.db.execute("INSERT INTO touches VALUES (?, ?, ?, ?, ?)",
+        with self.atomic():
+            # The same action is recorded once, however often the step that saw it runs.
+            self.db.execute("INSERT OR IGNORE INTO touches VALUES (?, ?, ?, ?, ?)",
                             (target, slug, time.time(), kind, ref))
 
     def touches(self, target: str, slug: str) -> list[dict]:
@@ -253,7 +322,7 @@ class Store:
         return ComponentState(**fields)
 
     def save(self, state: ComponentState) -> None:
-        with self.db:
+        with self.atomic():
             self.db.execute(
                 "INSERT OR REPLACE INTO components (target, slug, component, state, attempts, "
                 "blocks, review_failures, pr, head, note, feedback, updated_at) "
@@ -273,7 +342,7 @@ class Store:
     # -- runs ----------------------------------------------------------------------
     def start_run(self, target: str, slug: str, component: str, stage: str, attempt: int,
                   harness: str, model: str) -> int:
-        with self.db:
+        with self.atomic():
             cursor = self.db.execute(
                 "INSERT INTO runs (target, slug, component, stage, attempt, harness, model, "
                 "started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -283,7 +352,7 @@ class Store:
     def finish_run(self, run_id: int, *, ok: bool, outcome: str | None, failure: str | None,
                    summary: str, seconds: float, cost_usd: float | None, usage: dict,
                    quota_before: dict | None, quota_after: dict | None, log: str | None) -> None:
-        with self.db:
+        with self.atomic():
             self.db.execute(
                 "UPDATE runs SET finished_at = ?, ok = ?, outcome = ?, failure = ?, summary = ?, "
                 "seconds = ?, cost_usd = ?, usage = ?, quota_before = ?, quota_after = ?, log = ? "
@@ -303,11 +372,31 @@ class Store:
     def unfinished_runs(self) -> list[dict]:
         return [r for r in self.runs() if r["finished_at"] is None]
 
+    def interrupt_runs(self) -> list[dict]:
+        """Close every run that has no end: the daemon stopped while it was going. Such
+        a run gave nothing and does not count as an attempt."""
+        cut = self.unfinished_runs()
+        with self.atomic():
+            self.db.execute(
+                "UPDATE runs SET finished_at = ?, ok = 0, failure = 'interrupted', "
+                "summary = 'The daemon stopped while this run was going.', "
+                "seconds = ? - started_at WHERE finished_at IS NULL", (time.time(), time.time()))
+        return cut
+
+    def credit_spent(self, since: float) -> float:
+        """What runs on the API credit have cost since `since`, by the CLI's own count."""
+        row = self.db.execute("SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM runs "
+                              "WHERE harness = 'claude-api' AND started_at >= ?",
+                              (since,)).fetchone()
+        return float(row["spent"])
+
     # -- parking -------------------------------------------------------------------
     def park(self, vendor: str, until: float, reason: str) -> None:
-        with self.db:
+        with self.atomic():
             self.db.execute("INSERT OR REPLACE INTO parking VALUES (?, ?, ?, ?)",
                             (vendor, until, reason, time.time()))
+            self.db.execute("INSERT INTO parked_log VALUES (?, ?, ?, ?)",
+                            (vendor, time.time(), until, reason))
         self.event(None, None, None, f"{vendor} queue parked until "
                    f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(until))}: {reason}")
 
@@ -322,10 +411,101 @@ class Store:
     # -- log ---------------------------------------------------------------------
     def event(self, target: str | None, slug: str | None, component: str | None,
               text: str) -> None:
-        with self.db:
+        with self.atomic():
             self.db.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?)",
                             (time.time(), target, slug, component, text))
 
     def events(self, limit: int = 200) -> list[dict]:
         rows = self.db.execute("SELECT * FROM events ORDER BY at DESC LIMIT ?", (limit,))
         return [dict(r) for r in rows][::-1]
+
+    def events_between(self, start: float, end: float) -> list[dict]:
+        rows = self.db.execute("SELECT * FROM events WHERE at >= ? AND at < ? ORDER BY at",
+                               (start, end))
+        return [dict(r) for r in rows]
+
+    # -- what is still to be said on GitHub -----------------------------------------
+    def queue(self, target: str, action: str, number: int | None, body: str = "",
+              **extra) -> str:
+        """Remember something to do on GitHub. Call it inside the `atomic()` block that
+        saves the change it reports. Returns the hidden marker a comment or issue made
+        from it will carry."""
+        nonce = secrets.token_hex(8)
+        with self.atomic():
+            self.db.execute(
+                "INSERT INTO outbox (nonce, target, action, number, body, extra, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (nonce, target, action, number, body, json.dumps(extra), time.time()))
+        return f"<!-- factory:note {nonce} -->"
+
+    def outgoing(self) -> list[Outgoing]:
+        rows = self.db.execute("SELECT * FROM outbox WHERE done_at IS NULL ORDER BY id")
+        return [Outgoing(r["id"], r["nonce"], r["target"], r["action"], r["number"],
+                         r["body"] or "", json.loads(r["extra"] or "{}"), int(r["attempted"]))
+                for r in rows]
+
+    def attempted(self, item: Outgoing) -> None:
+        with self.atomic():
+            self.db.execute("UPDATE outbox SET attempted = attempted + 1 WHERE id = ?",
+                            (item.id,))
+
+    def delivered(self, item: Outgoing, result: str = "") -> None:
+        with self.atomic():
+            self.db.execute("UPDATE outbox SET done_at = ?, result = ? WHERE id = ?",
+                            (time.time(), result, item.id))
+
+    def sent(self, since: float = 0.0) -> list[dict]:
+        rows = self.db.execute("SELECT * FROM outbox WHERE created_at >= ? ORDER BY id",
+                               (since,))
+        return [dict(r) for r in rows]
+
+    def table(self, name: str) -> list[dict]:
+        """Every row of one table as it is stored, times included, for the reports."""
+        if name not in ("requests", "components", "decisions"):
+            raise ValueError(name)
+        return [dict(r) for r in self.db.execute(f"SELECT * FROM {name}")]
+
+    # -- small facts ------------------------------------------------------------------
+    def mark(self, key: str) -> str | None:
+        row = self.db.execute("SELECT value FROM marks WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_mark(self, key: str, value: str | None) -> None:
+        with self.atomic():
+            if value is None:
+                self.db.execute("DELETE FROM marks WHERE key = ?", (key,))
+            else:
+                self.db.execute("INSERT OR REPLACE INTO marks VALUES (?, ?, ?)",
+                                (key, value, time.time()))
+
+    def marks(self, prefix: str) -> dict[str, str]:
+        rows = self.db.execute("SELECT key, value FROM marks WHERE key LIKE ? ORDER BY key",
+                               (prefix.replace("%", "") + "%",))
+        return {r["key"]: r["value"] for r in rows}
+
+    def sample(self, target: str, slug: str, pr: int, answer: str) -> None:
+        """What the owner ticked for a sampled pull request at Gate 2."""
+        with self.atomic():
+            self.db.execute("INSERT OR REPLACE INTO samples VALUES (?, ?, ?, ?, ?)",
+                            (target, slug, pr, answer, time.time()))
+
+    def samples(self) -> list[dict]:
+        return [dict(r) for r in self.db.execute("SELECT * FROM samples ORDER BY at")]
+
+    def incident(self, kind: str, detail: str) -> None:
+        with self.atomic():
+            self.db.execute("INSERT INTO incidents VALUES (?, ?, ?)",
+                            (time.time(), kind, detail[:4000]))
+
+    def incidents(self, since: float = 0.0, until: float | None = None) -> list[dict]:
+        rows = self.db.execute("SELECT * FROM incidents WHERE at >= ? AND at < ? ORDER BY at",
+                               (since, until if until is not None else time.time() + 1))
+        return [dict(r) for r in rows]
+
+    def parked_between(self, start: float, end: float) -> list[dict]:
+        rows = self.db.execute("SELECT * FROM parked_log WHERE until > ? AND since < ? "
+                               "ORDER BY since", (start, end))
+        return [dict(r) for r in rows]
+
+    def all_touches(self) -> list[dict]:
+        return [dict(r) for r in self.db.execute("SELECT * FROM touches ORDER BY at")]

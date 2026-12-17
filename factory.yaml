@@ -2,8 +2,15 @@
 #
 # The factory is validated on branches of its own repository. Each sandbox trunk
 # stands in for a separate target repository's `main` and shares no history with
-# the factory's code.
+# the factory's code. The `factory` target is this repository's own `main`: the
+# factory builds itself under the contract in `.factory/repo.yaml`.
 repositories:
+  - name: factory            # the factory's own code
+    repo: Hybrinter/software-factory
+    trunk: main
+    feature_prefix: feature/
+    work_prefix: work/
+    owners: [Hybrinter]
   - name: quadlab            # Python
     repo: Hybrinter/software-factory
     trunk: sandbox/main
@@ -31,4 +38,23 @@ routing:
   decide: {harness: claude, models: [fable]}
   acceptance: {harness: agy, models: [gemini-4-neon-high]}
   acceptance.core: {harness: agy, models: [gemini-4-carbon-high]}
+  # On the monthly API credit (`claude-api`), never on the subscription: the review when
+  # Google's window is used up, and condensing a failed check's long output. Without a
+  # key, or once the credit is spent, a small Gemini model condenses and reviews wait.
+  review.fallback: {harness: claude-api, models: [sonnet]}
+  condense: {harness: claude-api, models: [haiku]}
+  condense.fallback: {harness: agy, models: [gemini-4-hydrogen-low]}
 max_attempts: 3
+
+# The API credit (design section 2.6.4). `monthly_usd` is a limit the factory keeps by
+# its own count of what each run cost; set it at or below the credit that is linked.
+api_credit:
+  monthly_usd: 50
+  review_fallback: true        # false: reviews always wait for Google's window
+  fallback_after_minutes: 30   # how long Google must still be away before falling back
+  condense_logs: true
+
+# Running with nobody watching (design sections 2.4.1 and 2.9).
+unattended:
+  nightly_hour: 2              # local time; the nightly stage runs once a day after it
+  report_label: factory-report # the label of the pinned issue the weekly report goes to
