@@ -1,0 +1,26 @@
+# The repository contract (factory design, section 2.4.1). The gate reads this file
+# from the trusted branch only.
+version: 1
+environment:
+  containerfile: .factory/Containerfile
+  resources: {cpus: 2, memory_gb: 2}
+  seed_env: FACTORY_SEED
+checks:
+  - {id: lint, kind: static, run: "ruff check .", timeout: 2m}
+  - {id: tests, kind: test, run: "pytest -q tests/unit tests/acceptance",
+     covers: ["src/**", "tests/**"], timeout: 5m}
+  - {id: props, kind: property,
+     run: "pytest -q tests/properties --hypothesis-seed=$FACTORY_SEED",
+     covers: ["src/quadlab/**"], timeout: 10m}
+protected: ["tests/acceptance/**", "tests/reference/**", "pyproject.toml",
+            "requirements.lock", "**/conftest.py"]
+forbid_added: ['#\s*type:\s*ignore', '#\s*noqa', 'pytest\.mark\.(skip|xfail)', 'pytest\.skip\(']
+tests: ["tests/**"]
+acceptance_dir: tests/acceptance/
+components: {roots: ["src/*/"], max_changed_lines: 400}
+automerge:
+  - {paths: ["src/quadlab/**"], needs: [static, test, property]}
+  - {paths: ["tests/**"], needs: [static, test]}
+  - {paths: ["docs/**"], needs: [static]}
+approvers: [Hybrinter]
+landing: approve

@@ -142,7 +142,8 @@ class PodmanRunner:
                                       env={key: os.environ.get(key, "")
                                            for key in ("PATH", "HOME", "XDG_RUNTIME_DIR")})
             except subprocess.TimeoutExpired as err:
-                subprocess.run([self.podman, "rm", "--force", name], capture_output=True)
+                subprocess.run([self.podman, "rm", "--force", "--time", "0", name],
+                               capture_output=True)
                 output = (err.stdout or b"") + (err.stderr or b"")
                 return Outcome(check.id, check.kind, tree, None, time.monotonic() - started,
                                timed_out=True, tail=_tail(output))

@@ -1,0 +1,9 @@
+# Repositories the factory may act on. It never touches anything not listed here.
+repositories:
+  # The factory is validated on branches of its own repository: `sandbox/main` stands
+  # in for a target repository's `main`.
+  - repo: Hybrinter/software-factory
+    trunk: sandbox/main
+    feature_prefix: sandbox/feature/
+    work_prefix: sandbox/work/
+    owners: [Hybrinter]

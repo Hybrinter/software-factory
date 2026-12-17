@@ -25,6 +25,7 @@ addopts = "-q"
 [tool.ruff]
 line-length = 100
 src = ["src", "tests"]
+extend-exclude = ["ops/sandbox"]  # a fixture repository with its own rules
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
