@@ -1,0 +1,15 @@
+[project]
+name = "statlab"
+version = "0.3.0"
+description = "Summary statistics for the calibration bench."
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+addopts = "-p no:cacheprovider"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]

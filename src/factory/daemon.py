@@ -44,14 +44,16 @@ from factory.config import Config, RepoConfig
 from factory.contract import Contract, ContractError
 from factory.credentials import Scanner
 from factory.decisions import DecisionSteps
+from factory.explore import ExploreSteps
 from factory.gate import read_contract, read_plan
 from factory.git import GitError, Repo
 from factory.github import Client, GitHubError, call
 from factory.globs import matches_any
 from factory.intake import REQUEST_LABEL
 from factory.landing import LandingSteps
+from factory.onboard import OnboardSteps
 from factory.pipeline import CheckSteps, RequestSteps
-from factory.plan import Plan, PlanError
+from factory.plan import Plan, PlanError, holds_output
 from factory.prompts import (
     CONDENSE_SCHEMA,
     GROUNDS,
@@ -59,8 +61,8 @@ from factory.prompts import (
     condense_prompt,
     reviewer_prompt,
 )
-from factory.runner import PodmanRunner
-from factory.sandbox import PROXY_IMAGE
+from factory.runner import PodmanRunner, data_problem
+from factory.sandbox import PROXY_IMAGE, Mount
 from factory.service import REVIEW_BLOCK, REVIEW_PASS, REVIEW_SAME_VENDOR
 from factory.upkeep import UpkeepSteps
 
@@ -342,7 +344,10 @@ def remove_placeholders(worktree: Path, known: set[str], keep) -> list[str]:
     return removed
 
 
-class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps):
+class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
+             ExploreSteps, OnboardSteps):
+    clock = staticmethod(time.time)
+
     def __init__(self, config: Config, store: st.Store, agents, *, scanner: Scanner,
                  state_root: Path, hubs=None, workshops=None, gate=None, images=None,
                  runners=None, nightly=None, housekeeping=None, log=print) -> None:
@@ -380,6 +385,17 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps)
         shutil.rmtree(path, ignore_errors=True)
         if path.exists():  # files owned by another id inside the container's namespace
             subprocess.run(["podman", "unshare", "rm", "-rf", str(path)], capture_output=True)
+
+    def data_mounts(self, target: RepoConfig, contract) -> tuple[Mount, ...]:
+        """The repository's data directories as an agent's container sees them: the same
+        files, at the same paths and as read-only, as the gate's checks will see."""
+        wrong = data_problem(contract, target.data_dir(),
+                             self.state_root / "data-hashes.json")
+        if wrong:
+            raise RuntimeError(f"{target.name}: {wrong}. `factory data check --target "
+                               f"{target.name}` says what is expected where.")
+        return tuple(Mount(target.data_dir() / mount.path, f"/work/{mount.path.rstrip('/')}")
+                     for mount in contract.environment.data)
 
     def sides(self, target: RepoConfig) -> tuple[Workshop, Hub]:
         if target.name not in self._cache:
@@ -547,9 +563,10 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps)
 
     def run_claude(self, target: str, slug: str, component: str, stage: str, *, prompt: str,
                    schema: dict, outcomes=None, worktree: Path | None = None,
-                   image: str | None = None, attempt: int = 1):
+                   image: str | None = None, attempt: int = 1, **extra):
         """One Claude run that answers in a schema, recorded like any other run. None
-        when Claude's queue is parked, or this run met the usage limit and parked it."""
+        when Claude's queue is parked, or this run met the usage limit and parked it.
+        `extra` goes to the run as it is: tools, limits, data mounts."""
         route = self.config.routes[stage]
         credit = route.harness == "claude-api"
         if self.store.parked("claude-api" if credit else "claude"):
@@ -563,7 +580,7 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps)
         result = self.agents.claude_task(
             job=stage, model=model, prompt=prompt, schema=schema, outcomes=outcomes,
             worktree=worktree, log=log, **({"image": image} if image else {}),
-            **({"credit": True} if credit else {}))
+            **({"credit": True} if credit else {}), **extra)
         if not credit and self.config.measure_quota and result.failure != "usage_limit" and (
                 result.quota_after is None or result.quota_after == result.quota_before):
             result.quota_after = self.agents.claude_quota() or result.quota_after
@@ -603,7 +620,7 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps)
 
     def run_agy(self, target: str, slug: str, component: str, stage: str, *, prompt: str,
                 schema: dict, worktree: Path, image: str, env: dict | None = None,
-                cpus: float = 2, memory_gb: float = 4, attempt: int = 1):
+                cpus: float = 2, memory_gb: float = 4, attempt: int = 1, data=()):
         """One Gemini run that answers in a schema and may write in `worktree`. None
         when Google's queue is parked."""
         ready, before = self.agy_ready()
@@ -618,7 +635,8 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps)
         self._log(f"{time.strftime('%H:%M:%S')} {target}/{slug}: {stage} with {model}")
         result = self.agents.agy_task(
             job=stage, model=model, prompt=prompt, schema=schema, worktree=worktree,
-            image=image, env=env or {}, cpus=cpus, memory_gb=memory_gb, log=log)
+            image=image, env=env or {}, cpus=cpus, memory_gb=memory_gb, log=log,
+            **({"data": data} if data else {}))
         result.quota_before = before
         result.quota_after = self.agents.agy_quota() if self.config.measure_quota else None
         self._finish(run_id, result)
@@ -655,9 +673,11 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps)
                  st.R_DRAFTING: self.draft_step, st.R_BRIEF: self.brief_step,
                  st.R_SYNC: self.sync_step, st.R_ACCEPTANCE: self.acceptance_step}
         for request in self.store.requests(st.R_ACTIVE):
-            if request.state in steps and self.guarded(
+            # An exploration has one step and no gates.
+            step = self.explore_step if request.kind == "explore" else steps.get(request.state)
+            if step is not None and self.guarded(
                     f"{request.target}/{request.slug}",
-                    lambda request=request: steps[request.state](request),
+                    lambda request=request, step=step: step(request),
                     (request.target, request.issue)):
                 return True
         for target_name, slug in self.store.features():
@@ -803,6 +823,7 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps)
         request = hub.issue_text(plan.request) if plan.request else None
         prompt = builder_prompt(contract, plan, component.name, feature.brief, request, feedback)
         image = self._images(repo, contract, feature.tip)
+        mounts = self.data_mounts(feature.target, contract)
 
         scratch = Path(tempfile.mkdtemp(prefix="factory-build-"))
         worktree = scratch / "work"
@@ -825,7 +846,8 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps)
             result = self.agents.build(
                 image=image, worktree=worktree, model=model, prompt=prompt,
                 system_file=system_file, env=env, cpus=contract.environment.cpus,
-                memory_gb=contract.environment.memory_gb + 2, log=log)
+                memory_gb=contract.environment.memory_gb + 2, log=log,
+                **({"data": mounts} if mounts else {}))
             if self.config.measure_quota and result.failure != "usage_limit" and (
                     result.quota_after is None or result.quota_after == result.quota_before):
                 result.quota_after = self.agents.claude_quota() or result.quota_after
@@ -1107,8 +1129,12 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps)
                         "--no-renames", feature.tip, state.head).stdout.decode("utf-8", "replace")
         acceptance = {row.final: (repo.read(feature.tip, row.staged) or b"").decode(
             "utf-8", "replace") for row in plan.promoted_by(state.component)}
-        prompt = reviewer_prompt(plan, state.component, feature.brief, acceptance,
-                                 diff if len(diff.encode()) <= INLINE_DIFF_BYTES else None)
+        report = feature.contract.report
+        prompt = reviewer_prompt(
+            plan, state.component, feature.brief, acceptance,
+            diff if len(diff.encode()) <= INLINE_DIFF_BYTES else None,
+            report_output=report.output if plan.kind == "analysis" and report is not None
+            and holds_output(plan.component(state.component).paths, report.output) else None)
 
         scratch = Path(tempfile.mkdtemp(prefix="factory-review-"))
         try:
@@ -1186,8 +1212,12 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps)
         return True
 
 
-def make_daemon(config: Config, log=print) -> Daemon:
-    """The daemon with its real sides: GitHub through the agent App, agents in containers."""
+def make_daemon(config: Config, log=print, session: str = SESSION) -> Daemon:
+    """The daemon with its real sides: GitHub through the agent App, agents in containers.
+
+    A command that works beside the running daemon for minutes (`factory init`) passes
+    its own `session`: its containers, scratch directory and clone are then not the
+    ones a daemon start clears or the daemon fetches into."""
     from factory.agents import Agents
     from factory.credentials import load_secrets
     from factory.github import App, state_dir
@@ -1195,10 +1225,10 @@ def make_daemon(config: Config, log=print) -> Daemon:
 
     # Scratch directories go where a later start can find and clear them, and the
     # containers the daemon and its gate start carry its label for the same reason.
-    scratch = cache_dir() / "tmp" / SESSION
+    scratch = cache_dir() / "tmp" / session
     scratch.mkdir(parents=True, exist_ok=True)
     os.environ["TMPDIR"] = str(scratch)
-    os.environ["FACTORY_SESSION"] = SESSION
+    os.environ["FACTORY_SESSION"] = session
     tempfile.tempdir = None
 
     app = App("agent")
@@ -1211,10 +1241,10 @@ def make_daemon(config: Config, log=print) -> Daemon:
         Agents(sandbox, secrets.get("CLAUDE_CODE_OAUTH_TOKEN"),
                api_key=secrets.get("ANTHROPIC_API_KEY")),
         scanner=Scanner(secrets), state_root=state, log=log,
-        housekeeping=lambda: sandbox.clear_session(SESSION, scratch) + sandbox.reset_proxies(),
+        housekeeping=lambda: sandbox.clear_session(session, scratch) + sandbox.reset_proxies(),
         hubs=lambda target: Hub(target, Client(target.repo, app.token)),
         workshops=lambda target: Workshop(
-            target, state / "daemon" / f"{target.repo.replace('/', '--')}.git", app.token,
+            target, state / session / f"{target.repo.replace('/', '--')}.git", app.token,
             identity=identity))
 
 

@@ -18,28 +18,30 @@ Build progress follows the phases in section 3 of the design.
 | 2. One dark component | Passed | [`ops/phase2/`](ops/phase2/README.md) |
 | 3. The full loop | Passed | [`ops/phase3/`](ops/phase3/README.md) |
 | 4. Unattended operation | Kill and restart passed; the unattended week is running | [`ops/phase4/`](ops/phase4/README.md) |
+| 5. Science and reuse | Passed on the sandbox; the hour of onboarding was not timed with a person | [`ops/phase5/`](ops/phase5/README.md) |
 
-The factory is validated on branches of this repository. Two branches stand in for the `main`
-of two target repositories, and neither shares history with this one. The third target is the
+The factory is validated on branches of this repository. Three branches stand in for the `main`
+of three target repositories, and none shares history with this one. The fourth target is the
 factory itself:
 
 | Target | Trunk | What it holds |
 | --- | --- | --- |
 | `quadlab` | `sandbox/main` | A small numerical package in Python |
 | `rootlab` | `sandbox-rs/main` | A small numerical crate in Rust |
+| `statlab` | `sandbox-st/main` | A small statistics package with a report and data kept outside git, brought in by `factory init` |
 | `factory` | `main` | This repository, under the contract in [`.factory/repo.yaml`](.factory/repo.yaml) |
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
-| `src/factory/` | The gate (contract and plan schemas, tree builder, auto-merge rule, check runner, `doctor`, the service that reports `factory/gate`) and the daemon (intake, planner and acceptance author, back-translation, builder and reviewer runs, decisions, sync and acceptance, agent sandbox, credential scan, quota records, recovery after a stop, the API-credit fallback, the nightly stage and the weekly report) |
+| `src/factory/` | The gate (contract and plan schemas, tree builder, auto-merge rule, check runner, `doctor`, the service that reports `factory/gate`) and the daemon (intake, planner and acceptance author, back-translation, builder and reviewer runs, decisions, sync and acceptance, agent sandbox, credential scan, quota records, recovery after a stop, the API-credit fallback, the nightly stage and the weekly report, explore requests and onboarding). Phase 5 added data mounts, the report rebuild and the audit archive to the gate |
 | `tests/` | The factory's own tests, on a fixture repository with scripted agents, including a stop at every step of a request (`test_recovery.py`) and property tests (`properties/`) |
 | `.factory/`, `CODEOWNERS` | The factory's own contract, the image its checks run in, and who must approve changes to `main` |
 | `tools/` | The mutation check the nightly stage runs |
 | `.github/ISSUE_TEMPLATE/` | The form a request is filed with |
 | `factory.yaml` | The targets the factory may act on, and which model does which work |
-| `ops/` | Per-phase setup and exit tests, and the two sandbox packages |
+| `ops/` | Per-phase setup and exit tests, and the sandbox packages |
 | `docs/council/` | The design and how it was reached |
 
 Nothing in `src/factory/` is an agent. It is deterministic code that runs inside WSL and starts
@@ -53,6 +55,16 @@ starts with the machine and picks up where it was after any stop. Then file an i
 to. Once it is approved the work is built and merged without you, and comes back as an evidence
 report to approve. If a decision is needed in between, it arrives as a small pull request with
 a recommendation. Once a week the daemon posts a report on a pinned issue.
+
+A request has a kind. A `feature` or `refactor` is built as above. An `analysis` also delivers
+a report, which the gate rebuilds from nothing and compares with the committed copy, number by
+number, before it shows it to you. An `explore` builds nothing: one agent investigates and
+replies on the issue with findings and a request you could file next.
+
+To bring another repository in: install the two GitHub Apps on it, list it in `factory.yaml`,
+and run `factory init --target NAME`. An agent proposes the contract and the image the checks
+run in, the factory builds the image and audits the checks, and you get one pull request to
+read and approve. See [`ops/phase5/README.md`](ops/phase5/README.md).
 
 See [`ops/phase4/README.md`](ops/phase4/README.md) for installing, updating and what runs
 unattended, [`ops/phase3/README.md`](ops/phase3/README.md) for the loop and its commands, and

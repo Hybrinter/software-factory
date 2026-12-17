@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 REQUEST_LABEL = "factory-request"
 KINDS = ("feature", "refactor", "analysis", "explore")
-BUILT_KINDS = ("feature", "refactor")  # analysis and explore requests come in a later phase
+BUILT_KINDS = KINDS  # every kind is taken on; an `explore` request has no plan or gate
 NO_RESPONSE = "_No response_"
 _HEADING = re.compile(r"^###\s+(.+?)\s*$", re.MULTILINE)
 _SLUG_JUNK = re.compile(r"[^a-z0-9]+")

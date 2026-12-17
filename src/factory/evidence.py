@@ -27,7 +27,13 @@ KIND_MEANING = {
     "proof": "the code meets the written specification, given the specification, solver "
              "and compiler",
     "mutation": "the tests detect most seeded faults",
+    "rebuild": "the report's build writes the committed files again, each number within the "
+               "stated tolerance; nothing about whether the conclusions follow",
 }
+# How much of a report is quoted in the pull request. GitHub allows 65,536 characters
+# for the whole body.
+REPORT_QUOTE_CHARS = 24_000
+REPORT_TEXT_SUFFIXES = (".md", ".markdown", ".txt", ".rst")
 REPORT_MARKER = "<!-- factory:evidence-report -->"
 SAMPLE_ANSWERS = ("fine", "problem", "not looked")
 _SAMPLE = re.compile(r"- \[([ xX])\] (fine|problem|not looked) <!-- factory:sample pr=(\d+) -->")
@@ -131,14 +137,89 @@ def sample_answers(body: str) -> dict[int, str]:
     return answers
 
 
+def quote(text: str, budget: int) -> tuple[list[str], bool]:
+    """A file's text as a Markdown quotation of at most `budget` characters, and whether
+    it was cut. Comments are defused: the report is written by code under review, and a
+    comment in it could otherwise pass for one of the gate's own markers."""
+    text = text.replace("<!--", "&lt;!--").replace("\r\n", "\n").strip("\n")
+    cut = len(text) > budget
+    if cut:
+        text = text[:budget].rsplit("\n", 1)[0]
+    return [f"> {line}".rstrip() for line in text.split("\n")], cut
+
+
+def report_section(repo: Repo, head: str, plan: Plan, contract: Contract,
+                   rebuilt: dict | None, seed: str | None) -> list[str]:
+    """What the owner is asked to judge in an analysis: the conclusions, whether the
+    report came out again from its build, and the report itself."""
+    spec = contract.report
+    lines = ["## The report, and what only you can judge", "",
+             "No check can say whether a conclusion follows from the numbers. These rows are "
+             "yours to judge by reading the report below.", "",
+             "| Row | What the report concludes on | Judged by |", "| --- | --- | --- |"]
+    lines += [f"| {j.row} | {_cell(j.statement)} | you |" for j in plan.judgements]
+    lines.append("")
+    if spec is None:
+        return lines + ["**The repository's contract no longer says how a report is built, so "
+                        "the gate could not rebuild it.**", ""]
+    if rebuilt is None:
+        lines += ["**The report was not rebuilt on this commit**, because an earlier step "
+                  "failed.", ""]
+    elif rebuilt.get("same"):
+        lines += [f"The gate deleted `{spec.output}`, ran `{spec.build}` in the clean container "
+                  "with no network"
+                  + (f" and the seed `{seed}`" if seed and contract.environment.seed_env else "")
+                  + f", and compared what it wrote with the committed copy: "
+                  f"{rebuilt.get('files', 0)} text file(s) and {rebuilt.get('numbers', 0)} "
+                  f"number(s), every number within {spec.rtol:g} relative"
+                  + (f" or {spec.atol:g} absolute" if spec.atol else "")
+                  + f" (largest relative difference {rebuilt.get('largest', 0.0):.3g}).", ""]
+        if rebuilt.get("opaque"):
+            lines += ["These files are not text. They were written again, and their content "
+                      "was not compared: "
+                      + ", ".join(f"`{p}`" for p in rebuilt["opaque"]) + ".", ""]
+        lines += ["This shows that the numbers below are the ones the code computes. It does "
+                  "not show that the code computes the right thing: the acceptance rows above "
+                  "speak to that, as far as they go.", ""]
+    else:
+        problems = rebuilt.get("problems") or ["The report's build failed; see the checks below."]
+        lines += ["**The committed report is not what its build writes.**", ""]
+        lines += [f"- {problem}" for problem in problems[:20]] + [""]
+
+    files = {path: sha for path, (_mode, sha) in sorted(repo.files(head).items())
+             if spec.holds(path)}
+    texts = [p for p in files if p.lower().endswith(REPORT_TEXT_SUFFIXES)]
+    others = [p for p in files if p not in texts]
+    budget = REPORT_QUOTE_CHARS
+    for path in texts:
+        lines += [f"### `{path}`", ""]
+        if budget <= 0:
+            lines += ["Not quoted here for length. Read it in the pull request's files.", ""]
+            continue
+        quoted, cut = quote(repo.blob(files[path]).decode("utf-8", "replace"), budget)
+        budget -= sum(len(line) for line in quoted)
+        lines += quoted + [""]
+        if cut:
+            lines += ["The rest is not quoted here for length. Read it in the pull request's "
+                      "files.", ""]
+    if others:
+        lines += ["Also part of the report, in the pull request's files: "
+                  + ", ".join(f"`{p}`" for p in others) + ".", ""]
+    if not files:
+        lines += [f"**Nothing is committed under `{spec.output}`.**", ""]
+    return lines
+
+
 def report(repo: Repo, base: str, head: str, plan: Plan, contract: Contract, *, state: str,
            reasons: list[str], outcomes: list, rows: list, seed: str | None,
-           merged: dict[str, dict], samples: list[Sample]) -> str:
+           merged: dict[str, dict], samples: list[Sample], rebuilt: dict | None = None,
+           archive: str | None = None) -> str:
     """The body of an acceptance pull request.
 
     `outcomes` and `rows` come from the gate's evaluation of `head`; `merged` is the
     gate's record of each component it merged; `samples` are the sampled pull requests
-    with the text their builders wrote."""
+    with the text their builders wrote. `rebuilt` is what the report's rebuild found,
+    for an analysis. `archive` is where the audit archive for this decision is kept."""
     evidence = [item for outcome in outcomes for item in outcome.evidence]
     before = {row.row: row.before for row in rows}
     lines = [REPORT_MARKER, f"# Evidence report: {plan.title or plan.slug}", ""]
@@ -147,8 +228,9 @@ def report(repo: Repo, base: str, head: str, plan: Plan, contract: Contract, *, 
                "failed": "**Not ready to accept.**", "pending": "Not ready yet."}.get(state, state)
     lines += [f"{origin}Feature `{plan.slug}` at commit `{head[:10]}`. {verdict}", "",
               "This report is assembled by the gate from its own records and from the checks "
-              "it just ran on this commit. Approving this pull request accepts the feature; "
-              "the gate then merges it.", ""]
+              "it just ran on this commit. Approving this pull request accepts the "
+              + ("analysis and its report" if plan.kind == "analysis" else "feature")
+              + "; the gate then merges it.", ""]
     if state != "green":
         lines += [f"- {reason}" for reason in reasons] + [""]
 
@@ -179,9 +261,15 @@ def report(repo: Repo, base: str, head: str, plan: Plan, contract: Contract, *, 
                   "stays green, which the table below shows, and that no existing test changed "
                   "outside the approved blast radius, which the gate enforced on every "
                   "component."]
+    elif plan.kind == "analysis":
+        lines += ["No row of this analysis is checked by a test. What the gate checked is the "
+                  "report's rebuild, below."]
     else:
         lines += ["No acceptance rows."]
     lines.append("")
+
+    if plan.kind == "analysis":
+        lines += report_section(repo, head, plan, contract, rebuilt, seed)
 
     lines += ["## Checks on this commit", "", "| Check | Kind | Result | Time |",
               "| --- | --- | --- | --- |"]
@@ -243,4 +331,11 @@ def report(repo: Repo, base: str, head: str, plan: Plan, contract: Contract, *, 
             lines += [f"- [ ] {answer} <!-- factory:sample pr={sample.pr} -->"
                       for answer in SAMPLE_ANSWERS]
             lines.append("")
+    if archive:
+        lines += ["## Traceability", "",
+                  "This repository keeps an audit archive. This report, the whole output of "
+                  "every check above, the identity of the container image, the tool versions, "
+                  "the seed and the data hashes for this decision are kept on the factory's "
+                  f"machine under `{archive}`. `factory audit` lists the archive and checks it "
+                  "against its own hashes.", ""]
     return "\n".join(lines).rstrip() + "\n"

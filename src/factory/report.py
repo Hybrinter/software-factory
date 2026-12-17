@@ -93,7 +93,11 @@ def measure(store: st.Store, records: list[dict], targets: list[str], start: flo
         return moment is not None and start <= moment < end
 
     requests = [r for r in store.table("requests") if mine(r)]
-    landed = [r for r in requests if r["state"] == st.R_DONE and within(_stamp(r["updated_at"]))]
+    finished = [r for r in requests if r["state"] == st.R_DONE
+                and within(_stamp(r["updated_at"]))]
+    # An exploration ends with a reply and lands nothing, so it is counted apart.
+    landed = [r for r in finished if r["kind"] != "explore"]
+    explored = [r for r in finished if r["kind"] == "explore"]
     stopped = [r for r in requests if r["state"] == st.R_STOPPED
                and within(_stamp(r["updated_at"]))]
     waiting = [r for r in requests if r["state"] in st.R_ACTIVE]
@@ -187,6 +191,7 @@ def measure(store: st.Store, records: list[dict], targets: list[str], start: flo
                if (e["text"] or "").startswith("nightly ") and e["target"] in targets]
     return {
         "features": features, "stopped": len(stopped), "waiting": len(waiting),
+        "explored": len(explored),
         "merged": len(merges), "auto": len(merges) - len(by_owner),
         "review_reasons": review_reasons, "builders": builders,
         "reviews": len(reviews), "same_vendor": len(same_vendor),
@@ -227,6 +232,9 @@ def weekly(store: st.Store, records: list[dict], targets: list[str], start: floa
                 f"{f['decisions']} | {', '.join(f['kinds']) or '-'} |" for f in features]
     else:
         out += ["No feature landed."]
+    if m["explored"]:
+        out += ["", f"{m['explored']} exploration(s) were answered on their requests. They land "
+                "nothing and ask nothing of you."]
     out += ["", f"{m['waiting']} request(s) are in progress and {m['stopped']} stopped this "
             "week."]
     if m["decisions"]:

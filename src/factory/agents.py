@@ -322,7 +322,7 @@ class Agents:
                 timeout_s: int, cpus: float, memory_gb: float, log: Path | None,
                 binary: Path | None = None, tools: str = BUILDER_TOOLS,
                 credit: bool = False, writable: bool = True,
-                extra_mounts: tuple[Mount, ...] = ()):
+                extra_mounts: tuple[Mount, ...] = (), data: tuple[Mount, ...] = ()):
         """One `claude -p` run. With `credit`, it runs with `--bare` and the Console API
         key, so it draws on the monthly API credit and never on the subscription: bare
         mode reads no OAuth login, no `CLAUDE.md`, no settings and no hooks."""
@@ -332,7 +332,7 @@ class Agents:
             scratch = worktree = Path(tempfile.mkdtemp(prefix="factory-empty-"))
         mounts = [Mount(worktree, "/work", writable=writable), Mount(home, "/home/agent", True),
                   Mount(binary or claude_binary(), "/usr/local/bin/claude"),
-                  *extra_mounts, *self.sandbox.tool_mounts()]
+                  *extra_mounts, *data, *self.sandbox.tool_mounts()]
         argv = ["claude", "-p", "--model", model,
                 *(["--bare"] if credit else ["--setting-sources", "user"]),
                 "--output-format", "stream-json", "--verbose",
@@ -366,12 +366,14 @@ class Agents:
     def build(self, *, image: str, worktree: Path, model: str, prompt: str,
               system_file: Path | None = None, env: dict[str, str] | None = None,
               timeout_s: int = 2700, cpus: float = 2, memory_gb: float = 4,
-              log: Path | None = None, binary: Path | None = None) -> AgentResult:
-        """One builder run in `worktree`, which it may change."""
+              log: Path | None = None, binary: Path | None = None,
+              data: tuple[Mount, ...] = ()) -> AgentResult:
+        """One builder run in `worktree`, which it may change. `data` are the
+        repository's data directories, mounted read-only inside it."""
         stream, completed = self._claude(
             image, model, prompt, worktree=worktree, system_file=system_file,
             schema=BUILD_SCHEMA, env=env or {}, timeout_s=timeout_s, cpus=cpus,
-            memory_gb=memory_gb, log=log, binary=binary)
+            memory_gb=memory_gb, log=log, binary=binary, data=data)
         result = interpret_claude(stream, completed, model)
         result.log = str(log) if log else None
         return result
@@ -381,14 +383,15 @@ class Agents:
                     worktree: Path | None = None, tools: str = READ_TOOLS,
                     timeout_s: int = 1800, cpus: float = 2, memory_gb: float = 4,
                     log: Path | None = None, binary: Path | None = None,
-                    credit: bool = False) -> AgentResult:
+                    credit: bool = False, env: dict[str, str] | None = None,
+                    data: tuple[Mount, ...] = ()) -> AgentResult:
         """One Claude run that answers in `schema`: the planner, the back-translation,
         the comparison, a decision. `worktree`, when given, is a copy it may read. With
         `credit` it is charged to the API credit and not to the subscription."""
         stream, completed = self._claude(
-            image, model, prompt, worktree=worktree, system_file=None, schema=schema, env={},
-            timeout_s=timeout_s, cpus=cpus, memory_gb=memory_gb, log=log, binary=binary,
-            tools=tools, credit=credit)
+            image, model, prompt, worktree=worktree, system_file=None, schema=schema,
+            env=env or {}, timeout_s=timeout_s, cpus=cpus, memory_gb=memory_gb, log=log,
+            binary=binary, tools=tools, credit=credit, data=data)
         result = interpret_claude(stream, completed, model, outcomes)
         if credit:
             result.harness = "claude-api"
@@ -473,7 +476,7 @@ class Agents:
                  worktree: Path, image: str = PROXY_IMAGE, writable: bool = True,
                  env: dict[str, str] | None = None, timeout_s: int = 1800, cpus: float = 2,
                  memory_gb: float = 4, log: Path | None = None,
-                 binary: Path | None = None) -> AgentResult:
+                 binary: Path | None = None, data: tuple[Mount, ...] = ()) -> AgentResult:
         """One Gemini run that answers in `schema`: the acceptance author. It works in
         `worktree`, a copy of the trusted branch, inside the repository's own image so
         that it can run the repository's formatter and test runner on what it writes."""
@@ -481,7 +484,7 @@ class Agents:
             ["-p", prompt, "--model", model, "--output-format", "json",
              "--json-schema", json.dumps(schema),
              "--print-timeout", f"{max(60, timeout_s - 30)}s"],
-            mounts=[Mount(worktree, "/work", writable=writable)], timeout_s=timeout_s,
+            mounts=[Mount(worktree, "/work", writable=writable), *data], timeout_s=timeout_s,
             binary=binary, image=image, cpus=cpus, memory_gb=memory_gb, env=env)
         if log:
             log.write_text(completed.stdout + "\n--- stderr ---\n" + completed.stderr,

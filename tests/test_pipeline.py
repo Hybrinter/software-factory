@@ -137,12 +137,12 @@ def test_only_an_owners_issue_is_a_request(world):
     assert not world.agents.task_calls
 
 
-def test_a_kind_that_is_not_built_yet_is_answered(world):
+def test_a_kind_the_factory_does_not_know_is_answered(world):
     world.hub.issues.clear()
-    world.hub.file(8, "Study the cube", FORM.format(kind="analysis"))
+    world.hub.file(8, "Study the cube", FORM.format(kind="survey"))
     world.run()
     assert world.store.request("fix", 8).state == st.R_STOPPED
-    assert "not built yet" in world.hub.said(8) and not world.agents.task_calls
+    assert "is not a kind of request" in world.hub.said(8) and not world.agents.task_calls
 
 
 def test_a_refactor_has_no_new_check_and_lands_on_the_existing_ones(world):

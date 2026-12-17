@@ -44,6 +44,17 @@ ALWAYS_PROTECTED = (
 
 _DURATION = re.compile(r"^(\d+)\s*([smh]?)$")
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _directory(value: str) -> str | None:
+    """Why `value` cannot name a directory inside the repository, or None."""
+    parts = value.split("/")
+    if not value.endswith("/") or value.startswith("/") or len(parts) < 2:
+        return "must be a directory inside the repository, ending in '/'"
+    if any(part in ("", ".", "..") or "*" in part or "?" in part for part in parts[:-1]):
+        return "must be a plain path with no '.', '..' or wildcard"
+    return None
 
 
 class ContractError(ValueError):
@@ -82,8 +93,28 @@ class AutomergeRule:
 
 @dataclass(frozen=True)
 class DataMount:
+    """A directory of large inputs kept outside git. The gate mounts the host's copy
+    read-only at `path` and refuses to run a check if its content hash differs."""
+
     path: str
     sha256: str
+
+
+@dataclass(frozen=True)
+class Report:
+    """How an analysis report is built (design section 2.5.2). `build` writes the
+    report's files under `output`. The committed copy of those files must come out
+    again when the gate runs the command in a clean container: the same text, and every
+    number within `rtol` (relative) or `atol` (absolute) of the committed one."""
+
+    build: str
+    output: str
+    rtol: float
+    atol: float
+    timeout_s: int
+
+    def holds(self, path: str) -> bool:
+        return path.startswith(self.output)
 
 
 @dataclass(frozen=True)
@@ -106,7 +137,7 @@ class Contract:
     component_roots: tuple[str, ...]
     max_changed_lines: int
     automerge: tuple[AutomergeRule, ...]
-    report_build: str | None
+    report: Report | None
     skip_brief_max_components: int
     skip_brief_max_deleted_lines: int
     approvers: tuple[str, ...]
@@ -119,7 +150,12 @@ class Contract:
     def is_protected(self, path: str) -> bool:
         return matches_any(path, ALWAYS_PROTECTED, ignore_case=True) or matches_any(
             path, self.protected
-        )
+        ) or self.is_data(path)
+
+    def is_data(self, path: str) -> bool:
+        """Whether `path` lies where a data directory is mounted. Nothing in git may sit
+        there: the mount would hide it from every check."""
+        return any(path.startswith(mount.path) for mount in self.environment.data)
 
     def is_test(self, path: str) -> bool:
         return matches_any(path, self.tests)
@@ -223,9 +259,18 @@ def load_contract(text: str | bytes) -> Contract:
     data = []
     for index, item in enumerate(env.take("data", list, [])):
         reader = _Reader(item, f"environment.data[{index}]", problems)
-        data.append(DataMount(str(reader.take("path", str, "", required=True)),
-                              str(reader.take("sha256", str, "", required=True))))
+        mount = DataMount(str(reader.take("path", str, "", required=True)),
+                          str(reader.take("sha256", str, "", required=True)).lower())
         reader.done()
+        wrong = _directory(mount.path)
+        if wrong:
+            problems.append(f"environment.data[{index}].path: {wrong}")
+        elif any(mount.path.startswith(d.path) or d.path.startswith(mount.path) for d in data):
+            problems.append(f"environment.data[{index}].path: overlaps another data directory")
+        if not _SHA256.match(mount.sha256):
+            problems.append(f"environment.data[{index}].sha256: not a SHA-256 hex digest; "
+                            "`factory data hash <directory>` prints it")
+        data.append(mount)
     environment = Environment(
         containerfile=env.take("containerfile", str, "", required=True),
         cpus=resources.take("cpus", int, 2),
@@ -296,9 +341,38 @@ def load_contract(text: str | bytes) -> Contract:
             problems.append(f"automerge[{index}].needs: must not be empty")
         rules.append(AutomergeRule(paths, needs))
 
-    report = _Reader(top.take("report", dict, {}), "report", problems)
-    report_build = report.take("build", str)
-    report.done()
+    reader = _Reader(top.take("report", dict, {}), "report", problems)
+    report = None
+    if reader.data:
+        timeout = reader.take("timeout", (str, int), "30m")
+        try:
+            timeout_s = parse_duration(timeout)
+        except ValueError as err:
+            problems.append(f"report.timeout: {err}")
+            timeout_s = 0
+        tolerances = {}
+        for key, default in (("rtol", 1e-9), ("atol", 0.0)):
+            # YAML reads `1e-6`, written without a dot, as text.
+            raw = reader.take(key, (int, float, str), default)
+            try:
+                tolerances[key] = float(raw)
+            except (TypeError, ValueError):
+                problems.append(f"report.{key}: not a number")
+                tolerances[key] = default
+        report = Report(
+            build=str(reader.take("build", str, "", required=True)),
+            output=str(reader.take("output", str, "", required=True)),
+            rtol=tolerances["rtol"], atol=tolerances["atol"], timeout_s=timeout_s)
+        wrong = _directory(report.output) if report.output else None
+        if wrong:
+            problems.append(f"report.output: {wrong}")
+        elif report.output.startswith(("specs/", ".factory/", ".github/")):
+            problems.append("report.output: may not be under a directory the factory protects")
+        if not report.build.strip():
+            problems.append("report.build: is empty")
+        if not (0 <= report.rtol < 1 and 0 <= report.atol < float("inf")):
+            problems.append("report: rtol must be at least 0 and below 1, and atol at least 0")
+    reader.done()
     skip = _Reader(top.take("skip_brief", dict, {}), "skip_brief", problems)
     skip_components = skip.take("max_components", int, 2)
     skip_deleted = skip.take("max_deleted_lines", int, 50)
@@ -324,7 +398,7 @@ def load_contract(text: str | bytes) -> Contract:
         component_roots=roots,
         max_changed_lines=max_changed,
         automerge=tuple(rules),
-        report_build=report_build,
+        report=report,
         skip_brief_max_components=skip_components,
         skip_brief_max_deleted_lines=skip_deleted,
         approvers=approvers,

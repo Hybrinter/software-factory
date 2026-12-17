@@ -15,11 +15,12 @@ from pathlib import Path
 
 from factory.contract import Contract
 from factory.globs import GlobError, compile_glob, matches_any
-from factory.plan import COMPONENT_CLASSES, MAX_QUESTIONS, SPECS_DIR, Plan
+from factory.plan import COMPONENT_CLASSES, MAX_QUESTIONS, SPECS_DIR, Plan, holds_output
 from factory.prompts import PLANNABLE_ROW_KINDS
 
 MAX_ROWS = 12
 MAX_COMPONENTS = 12
+MAX_JUDGEMENTS = 6
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _ROW = re.compile(r"^[A-Z][A-Z0-9]{0,5}$")
 # What makes a row the same row across a revision: if none of these change, the check
@@ -48,6 +49,10 @@ def normalise(raw: dict) -> dict:
              for key in ("id", "statement", "kind", "threshold", "source", "component", "check",
                          "final")}
             for row in raw.get("rows") or [] if isinstance(row, dict)],
+        "judgements": [
+            {"id": str(j.get("id", "")).strip(),
+             "statement": " ".join(str(j.get("statement", "")).split())}
+            for j in raw.get("judgements") or [] if isinstance(j, dict)],
         "components": [
             {"name": str(c.get("name", "")).strip(), "purpose": str(c.get("purpose", "")).strip(),
              "paths": _strings(c.get("paths")), "depends_on": _strings(c.get("depends_on")),
@@ -152,13 +157,41 @@ def check_draft(draft: dict, kind: str, contract: Contract, existing: set[str]) 
     if kind == "refactor":
         if rows:
             problems.append("A refactor has no acceptance rows. Leave `rows` empty.")
+        if draft.get("judgements"):
+            problems.append("Only an analysis has `judgements`. Leave it empty.")
         cap = draft["max_changed_lines"]
         if not cap or cap < 1 or cap > 5000:
             problems.append("A refactor needs `max_changed_lines`: the largest change one "
                             "component makes, between 1 and 5000.")
         return problems
 
-    if not rows:
+    judgements = draft.get("judgements") or []
+    report = contract.report
+    if kind == "analysis":
+        if report is None:
+            problems.append("This repository's contract has no `report` section, so it cannot "
+                            "take an analysis. Say so in `summary` and plan nothing else.")
+        elif not any(holds_output(c["paths"], report.output) for c in components):
+            problems.append(f"No component may write under `{report.output}`, where the report "
+                            "is built. Give that directory to the component that writes the "
+                            "report.")
+        if not judgements:
+            problems.append("An analysis needs at least one entry in `judgements`: a conclusion "
+                            "the report will state, for the owner to judge.")
+        if len(judgements) > MAX_JUDGEMENTS:
+            problems.append(f"There are {len(judgements)} judgements; at most {MAX_JUDGEMENTS}.")
+        for judgement in judgements:
+            where = f"Judgement `{judgement['id']}`"
+            if not _ROW.match(judgement["id"]):
+                problems.append(f"{where}: an id is a capital letter and digits, such as `J1`.")
+            if not judgement["statement"]:
+                problems.append(f"{where}: `statement` is empty.")
+            if [j["id"] for j in judgements].count(judgement["id"]) > 1 \
+                    or any(row["id"] == judgement["id"] for row in rows):
+                problems.append(f"{where}: the id is used twice.")
+    elif judgements:
+        problems.append("Only an analysis has `judgements`. Leave it empty.")
+    elif not rows:
         problems.append("A feature needs at least one acceptance row.")
     if len(rows) > MAX_ROWS:
         problems.append(f"There are {len(rows)} rows; at most {MAX_ROWS}.")
@@ -203,8 +236,15 @@ def check_draft(draft: dict, kind: str, contract: Contract, existing: set[str]) 
             problems.append(f"{where}: another row's file has the same name. Give each check "
                             "file its own name.")
     owned = {row["component"] for row in rows}
-    for name in names:
-        if name not in owned:
+    for component in components:
+        name = component["name"]
+        if name in owned:
+            continue
+        if kind == "analysis":
+            if report is not None and not holds_output(component["paths"], report.output):
+                problems.append(f"Component `{name}` owns no acceptance row and does not write "
+                                "the report. Fold it into a neighbour, or give it a row.")
+        else:
             problems.append(f"Component `{name}` owns no acceptance row. Fold it into a "
                             "neighbour, or give it a row of its own.")
     return problems
@@ -222,6 +262,7 @@ def draft_from_plan(plan: Plan) -> dict:
         "rows": [{"id": a.row, "statement": a.statement, "kind": a.kind,
                   "threshold": a.threshold, "source": a.source, "component": a.component,
                   "check": a.check, "final": a.final} for a in plan.acceptance],
+        "judgements": [{"id": j.row, "statement": j.statement} for j in plan.judgements],
         "components": [
             {"name": c.name, "purpose": c.purpose, "paths": list(c.paths),
              "depends_on": list(c.depends_on),

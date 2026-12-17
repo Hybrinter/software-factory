@@ -296,8 +296,8 @@ class World:
             workshops=lambda target: Workshop(target, self.tmp / "mirror.git",
                                               remote=str(self.fx.path)),
             gate=self.gate, images=lambda repo, contract, trusted: "image",
-            runners=lambda repo, contract, trusted: UnsafeLocalRunner(
-                repo, contract.environment.seed_env),
+            runners=lambda repo, contract, trusted, data_root=None: UnsafeLocalRunner(
+                repo, contract.environment.seed_env, contract, data_root),
             nightly=lambda target, slugs: self.nightly_results.pop(0),
             log=lambda _: None)
         daemon.poll_seconds = 0
@@ -343,7 +343,7 @@ class World:
         self.records.append({
             "pr": number, "kind": what.kind.value, "slug": what.slug,
             "component": what.component, "state": verdict.state.value, "merged": merged,
-            "approved": approved,
+            "approved": approved, "report": verdict.report,
             "rows": [{"row": r.row, "check": r.check, "before": r.before,
                       "tree_before": r.tree_before, "sha256": r.sha256} for r in verdict.rows]})
         return {"kind": what.kind.value, "state": verdict.state.value, "slug": what.slug,
@@ -363,7 +363,7 @@ class World:
         body = evidence.report(
             repo, base, head, plan, contract, state=verdict.state.value, reasons=verdict.reasons,
             outcomes=verdict.outcomes, rows=verdict.rows, seed=verdict.seed, merged=merged,
-            samples=samples)
+            samples=samples, rebuilt=verdict.report)
         self.hub.bodies[number] = evidence.carry_ticks(self.hub.bodies.get(number, ""), body)
 
     # -- what a test does or reads ---------------------------------------------------

@@ -77,7 +77,8 @@ class Steady(FakeAgents):
         return super().build(**kw)
 
     def claude_task(self, **kw):
-        answer = {"plan": PLAN, "decide": AMEND}.get(kw["job"].split(".")[0])
+        answer = {"plan": PLAN, "decide": AMEND, "explore": explored}.get(
+            kw["job"].split(".")[0])
         if answer is not None:
             self.tasks[kw["job"]] = [answer]
         return super().claude_task(**kw)
@@ -86,6 +87,13 @@ class Steady(FakeAgents):
         wrong = self.wrong_check and "Compare with 27." not in kw["prompt"]
         self.tasks["acceptance"] = [write({C1_PATH: C1_WRONG if wrong else C1})]
         return super().agy_task(**kw)
+
+
+def explored(kw) -> dict:
+    """What the explorer does every time it is run: one file, and the same findings."""
+    write({"explore/notes.md": "cube 3 is 27\n"})(kw["worktree"])
+    return {"outcome": "findings", "summary": "It holds.", "findings": "- `explore/notes.md`",
+            "followup": {"kind": "feature", "title": "Add cube", "what": "A cube function."}}
 
 
 @pytest.fixture
@@ -120,10 +128,10 @@ def around(fuse: Fuse, call, name: str):
     return wrapped
 
 
-def new_world(tmp: Path, fuse: Fuse, wrong_check: bool = False) -> World:
+def new_world(tmp: Path, fuse: Fuse, wrong_check: bool = False, kind: str = "feature") -> World:
     """A world with one request filed, and the fuse on its GitHub, gate and agents."""
     world = World(Fixture(tmp / "repo"), tmp, feature=False)
-    world.hub.file(7, "Add cube", FORM.format(kind="feature"))
+    world.hub.file(7, "Add cube", FORM.format(kind=kind))
     world.agents = Steady(wrong_check)
     for name in HUB_CALLS:
         setattr(world.hub, name, around(fuse, getattr(world.hub, name), name))
@@ -246,6 +254,41 @@ def test_a_decision_survives_a_stop_at_any_boundary(tmp_path, fuse):
 
 def test_a_sync_with_the_trunk_survives_a_stop_at_any_boundary(tmp_path, fuse):
     sweep(tmp_path, fuse, ["gate1", "gate2"], trunk_moves=True)
+
+
+def test_an_exploration_survives_a_stop_at_any_boundary(tmp_path, fuse):
+    """An exploration has no pull request to find its way back by, so what its agent
+    found is kept on disk until the reply is saved."""
+    def seen(world: World) -> dict:
+        hub, repo = world.hub, world.fx.repo
+        branches = repo.run("for-each-ref", "--format=%(refname:short)", "refs/heads").stdout
+        return {"request": world.store.request("fix", 7).state,
+                "branches": sorted(branches.split()),
+                "scratch": world.read(f"work/{SLUG}/explore", "explore/notes.md"),
+                "comments": sorted((n, NOTE.sub("", body)) for n, body in hub.comments),
+                "issues": sorted((i["title"], i["state"]) for i in hub.issues.values()),
+                "pulls": len(hub.pulls), "unsent": len(world.store.outgoing())}
+
+    fuse.set()
+    whole = new_world(tmp_path / "whole", fuse, kind="explore")
+    assert drive(whole) == 0
+    wanted, labels = seen(whole), list(fuse.labels)
+    assert wanted["request"] == st.R_DONE and wanted["scratch"] == "cube 3 is 27\n", wanted
+    assert wanted["pulls"] == 0 and len(wanted["comments"]) == 1 and wanted["unsent"] == 0
+    failed = []
+    for n in range(1, len(labels) + 1):  # few enough to stop at every one
+        fuse.set(n)
+        world = new_world(tmp_path / f"stop-{n}", fuse, kind="explore")
+        stops = drive(world)
+        wrong = differences(seen(world), wanted)
+        # Once the answer is kept, which it is before the scratch branch is pushed, a new
+        # daemon replies from it and does not run the agent again.
+        if n > labels.index("before push") and len(world.agents.calls("explore")) != 1:
+            wrong.append("the explorer was run again")
+        if stops != 1 or wrong:
+            failed.append(f"stopped {labels[n - 1]} (boundary {n} of {len(labels)}, "
+                          f"{stops} stop(s)): {wrong}")
+    assert not failed, "\n".join(failed)
 
 
 def test_two_stops_in_a_row_lose_nothing(tmp_path, fuse):

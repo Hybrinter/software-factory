@@ -10,7 +10,7 @@ from __future__ import annotations
 import enum
 import hashlib
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from factory.brief import brief_path, render_brief
 from factory.contract import CONTRACT_PATH, Contract, ContractError, load_contract
@@ -24,6 +24,7 @@ from factory.plan import (
     load_plan,
     plan_path,
 )
+from factory.rebuild import compare
 from factory.runner import EVIDENCE_ENV, Outcome, Runner
 from factory.treebuilder import BuildResult, build
 
@@ -63,6 +64,7 @@ class Verdict:
     changed_lines: int | None = None
     waiting: str | None = None  # when pending: "sync" or "reviewer"
     merged: bool | None = None  # set by the service once it has tried to merge
+    report: dict | None = None  # what the report's rebuild compared, when it was rebuilt
 
     def markdown(self) -> str:
         lines = [f"**{self.title}**", ""]
@@ -148,6 +150,35 @@ def run_checks(runner: Runner, contract: Contract, tree: str, stages: tuple[str,
     return outcomes
 
 
+def rebuild_report(repo: Repo, runner: Runner, contract: Contract,
+                   tree: str) -> tuple[Outcome, dict]:
+    """Build the report from `tree` in the clean environment and compare what comes out
+    with the copy committed in that tree (design section 2.5.2). The outcome fails if
+    the build fails or the two differ; its text says where."""
+    report = contract.report
+    outcome, written = runner.rebuild(report, tree)
+    shown = {"build": report.build, "output": report.output, "rtol": report.rtol,
+             "atol": report.atol, "same": False}
+    if not outcome.passed:
+        return outcome, shown
+    committed = {path: repo.blob(sha) for path, (_mode, sha) in repo.files(tree).items()
+                 if report.holds(path)}
+    found = compare(committed, written, report.rtol, report.atol)
+    shown.update(same=found.same, files=found.files, numbers=found.numbers,
+                 largest=found.largest, opaque=list(found.opaque),
+                 paths=sorted(committed), problems=list(found.problems))
+    if found.same:
+        return replace(outcome, tail=found.summary(report.rtol, report.atol)), shown
+    text = ("The report's build ran, and what it wrote is not what is committed under "
+            f"`{report.output}`. Every number in the committed report must be the one the "
+            "build computes.\n\n" + "\n".join(f"- {p}" for p in found.problems))
+    return replace(outcome, exit_code=1, tail=text), shown
+
+
+def touches_report(contract: Contract, paths) -> bool:
+    return contract.report is not None and any(contract.report.holds(p) for p in paths)
+
+
 def evaluate_component(repo: Repo, base: str, head: str, slug: str, component_name: str,
                        runner_factory, approved: bool = False,
                        flagged: frozenset[str] = frozenset(), status_lookup=None,
@@ -193,8 +224,10 @@ def evaluate_component(repo: Repo, base: str, head: str, slug: str, component_na
 
     # 2. Size cap and forbidden patterns.
     counts = repo.changed_lines(base, head)
+    # A report's output is written by its build command, so it is not counted as work.
     counted = sum(counts.get(e.path, 0) for e in result.applied
-                  if not contract.is_test(e.path) and e.path not in finals)
+                  if not contract.is_test(e.path) and e.path not in finals
+                  and not touches_report(contract, [e.path]))
     cap = plan.max_changed_lines if plan.kind == "refactor" and plan.max_changed_lines \
         else contract.max_changed_lines
     if counted > cap:
@@ -227,6 +260,14 @@ def evaluate_component(repo: Repo, base: str, head: str, slug: str, component_na
     if bad:
         verdict.state, verdict.reasons = State.FAILED, bad
         return verdict
+
+    # A change to a report's committed output must be what the report's build writes.
+    if touches_report(contract, [e.path for e in result.applied]):
+        outcome, verdict.report = rebuild_report(repo, runner, contract, result.built_tree)
+        verdict.outcomes.append(outcome)
+        if not outcome.passed:
+            verdict.state, verdict.reasons = State.FAILED, failing([outcome])
+            return verdict
 
     # Each promoted acceptance check must fail without the component, tried alone.
     for promotion in result.promoted:
@@ -498,6 +539,7 @@ def evaluate_trunk(repo: Repo, base: str, head: str, runner_factory, approved: b
     reasons = []
     rows: list[RowRecord] = []
     late: list = []  # rows a feature-stage check judges, proven below
+    plan = None
     if slug is not None:
         try:
             plan = read_plan(repo, head, slug, contract)
@@ -561,6 +603,14 @@ def evaluate_trunk(repo: Repo, base: str, head: str, runner_factory, approved: b
     outcomes = run_checks(runner, contract, repo.tree(head), stages, status_lookup)
     verdict = Verdict(State.GREEN, title, outcomes=outcomes, seed=runner.seed, rows=rows)
     bad = failing(outcomes)
+    # An analysis is accepted only with its report rebuilt on the commit that would land.
+    # Any other change is held to the same rule when it touches a report's output.
+    if not bad and contract.report is not None and (
+            (plan is not None and plan.kind == "analysis")
+            or touches_report(contract, [e.path for e in repo.diff(base, head)])):
+        outcome, verdict.report = rebuild_report(repo, runner, contract, repo.tree(head))
+        verdict.outcomes.append(outcome)
+        bad = failing([outcome])
     if bad:
         verdict.state, verdict.reasons = State.FAILED, bad
     elif slug and records is not None:

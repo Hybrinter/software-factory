@@ -133,7 +133,8 @@ class CheckSteps:
                 prompt=author_prompt(contract, draft.plan, rows, feedback),
                 schema=AUTHOR_SCHEMA, worktree=worktree, env=env,
                 image=self._images(workshop.repo, contract, job.base),
-                cpus=contract.environment.cpus, memory_gb=contract.environment.memory_gb + 2)
+                cpus=contract.environment.cpus, memory_gb=contract.environment.memory_gb + 2,
+                data=self.data_mounts(job.target, contract))
             if result is None:
                 return False  # Google's queue is parked
             written, absent = {}, []
@@ -181,7 +182,7 @@ class CheckSteps:
         require. A check that passes already tests nothing, or is not collected."""
         repo = self.sides(job.target)[0].repo
         draft, contract = job.draft, job.contract
-        runner = self._runners(repo, contract, job.base)
+        runner = self._runners(repo, contract, job.base, data_root=job.target.data_dir())
         for row in rows:
             judge = contract.check(row["check"])
             if judge.stage != "component" or judge.run is None:
@@ -306,8 +307,8 @@ class RequestSteps:
                     self.stop_request(state, "The request does not say which target it is for. "
                                       "Name one of: " + ", ".join(t.name for t in targets) + ".")
                 elif request.kind not in intake.BUILT_KINDS:
-                    self.stop_request(state, f"`{request.kind}` requests are not built yet. The "
-                                      "factory takes `feature` and `refactor` requests.")
+                    self.stop_request(state, f"`{request.kind}` is not a kind of request. The "
+                                      "factory takes: " + ", ".join(intake.BUILT_KINDS) + ".")
                 else:
                     self.store.save_request(state)
                     self.note(state, f"took on request #{request.number} as `{state.slug}` "
@@ -414,7 +415,8 @@ class RequestSteps:
                 request.target, request.slug, "-", "plan", prompt=prompt, schema=PLAN_SCHEMA,
                 outcomes=PLAN_OUTCOMES, worktree=scratch / "work",
                 image=self._images(workshop.repo, contract, tip),
-                attempt=request.failures + 1)
+                attempt=request.failures + 1,
+                **({"data": mounts} if (mounts := self.data_mounts(target, contract)) else {}))
         finally:
             self.discard(scratch)
         if result is None:

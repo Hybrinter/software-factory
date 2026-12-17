@@ -35,3 +35,4 @@ select = ["E", "F", "I", "B", "UP"]
 "ops/phase1/scenario.py" = ["E501"]  # holds a Markdown table
 "ops/phase2/exit_test.py" = ["E501"]  # holds stand-in CLI scripts
 "ops/phase4/exit_test.py" = ["E501"]  # holds the text of a request
+"ops/phase5/exit_test.py" = ["E501"]  # holds the text of two requests
