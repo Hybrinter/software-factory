@@ -1,0 +1,20 @@
+# Image the factory gate runs statlab's checks in.
+# Built from protected files only; the repository is mounted at /work at run time.
+FROM docker.io/library/python:3.13.1-slim-bookworm
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONHASHSEED=0 \
+    # The Makefile exports PYTHONPATH=src; `python -m statlab.report` needs it.
+    PYTHONPATH=/work/src \
+    # Keep tool caches out of the mounted repository.
+    RUFF_CACHE_DIR=/tmp/ruff-cache \
+    HYPOTHESIS_STORAGE_DIRECTORY=/tmp/hypothesis \
+    HOME=/tmp
+
+# Every tool is pinned to an exact version in requirements-dev.txt (a protected file).
+COPY requirements-dev.txt /tmp/requirements-dev.txt
+RUN pip install --no-deps -r /tmp/requirements-dev.txt && pip check
+
+WORKDIR /work

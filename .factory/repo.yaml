@@ -1,0 +1,52 @@
+version: 1
+environment:
+  containerfile: .factory/Containerfile
+  resources: {cpus: 2, memory_gb: 2}
+  # `make props` passes this to Hypothesis as --hypothesis-seed.
+  seed_env: STATLAB_SEED
+  data:
+    # tests/unit/test_series.py, tests/unit/test_report.py and the report read calibration.csv.
+    - {path: data/reference/, sha256: 982caa838ea8cede7fe5f52fc69661e43cb8b5a2816965910b657485e1423f82}
+checks:
+  # The commands are the Makefile's lint, test and props targets.
+  - {id: lint, kind: static, run: "ruff check .", timeout: 5m}
+  - {id: tests, kind: test, run: "pytest -q tests/unit",
+     covers: ["src/statlab/**", "tests/unit/**"], timeout: 10m}
+  - {id: props, kind: property,
+     run: "pytest -q tests/properties --hypothesis-seed=${STATLAB_SEED:-0}",
+     covers: ["src/statlab/describe.py", "tests/properties/**"], timeout: 10m}
+protected:
+  - "tests/acceptance/**"
+  - "pyproject.toml"
+  - "requirements-dev.txt"
+  - "Makefile"
+  - "CODEOWNERS"
+forbid_added:
+  - '#\s*noqa'
+  - '#\s*ruff:\s*noqa'
+  - '#\s*type:\s*ignore'
+  - 'pytest\.mark\.(skip|skipif|xfail)'
+  - 'pytest\.(skip|xfail|importorskip)\s*\('
+  - 'unittest\.skip'
+  - 'collect_ignore'
+  - '__test__\s*=\s*False'
+  - 'suppress_health_check'
+  - 'max_examples'
+  - '\breject\s*\(\s*\)'
+tests: ["tests/**"]
+acceptance_dir: tests/acceptance/
+components: {roots: ["src/*/"], max_changed_lines: 400}
+automerge:
+  # The statistics have both example tests and Hypothesis properties.
+  - {paths: ["src/statlab/describe.py"], needs: [static, test, property]}
+  # series.py, report.py and __init__.py have only a few example tests.
+  - {paths: ["src/**"], needs: [owner]}
+  # The property tests are what lets describe.py merge unreviewed.
+  - {paths: ["tests/properties/**"], needs: [owner]}
+  - {paths: ["tests/unit/**"], needs: [static, test]}
+approvers: [Hybrinter]
+landing: approve
+report: {build: "python -m statlab.report", output: reports/}
+
+# Kept for the bench's outside reviewers.
+audit_profile: traceability
