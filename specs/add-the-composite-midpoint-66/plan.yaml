@@ -1,0 +1,98 @@
+version: 1
+slug: add-the-composite-midpoint-66
+kind: feature
+request: 66
+title: Composite midpoint rule
+summary: 'One new module, `src/quadlab/midpoint.py`, adds `midpoint(f, a, b, n)`: the composite midpoint
+  rule over `n` equal panels, with the same arguments as `trapezoid`. It evaluates `f` only at the
+  `n` panel midpoints, never at `a` or `b`, and raises `ValueError` when `n` is below 1. The three
+  acceptance rows are exactly those requested, in the requested order, each judged by the `tests`
+  check from a new file in `tests/acceptance/`.
+
+
+  Nothing else changes. `src/quadlab/__init__.py` and every existing test stay as they are, so `quadlab.__all__`
+  remains `["trapezoid"]` and callers use `from quadlab.midpoint import midpoint`. No dependency is
+  added and no protected file is touched.
+
+  '
+interfaces: "### Module `src/quadlab/midpoint.py` (new)\n\nImport as `from quadlab.midpoint import\
+  \ midpoint`. The name is **not** re-exported from `quadlab`; `src/quadlab/__init__.py` is unchanged.\n\
+  \n```python\nfrom collections.abc import Callable\n\ndef midpoint(f: Callable[[float], float], a:\
+  \ float, b: float, n: int) -> float:\n    \"\"\"Integrate `f` over [a, b] with `n` equal panels.\
+  \ Second-order accurate.\"\"\"\n```\n\n- **Arguments** (same order and meaning as `quadlab.trapezoid.trapezoid`):\
+  \ `f` is called with one float and returns a float; `a` and `b` are the limits; `n` is the number\
+  \ of equal panels.\n- **Returns** a Python `float`: `h * sum(f(a + (i + 0.5) * h) for i in range(n))`\
+  \ with `h = (b - a) / n`.\n- **Evaluation points**: `f` is called exactly `n` times, at the panel\
+  \ midpoints only. It is never called at `a` or `b`.\n- **Errors**: raises the built-in `ValueError`\
+  \ if `n < 1` (e.g. `n` = 0, -1). The check happens before `f` is called. The existing helper `quadlab._validate._check_panels(n)`\
+  \ already does this and may be reused. The message wording is not specified; checks match on the\
+  \ exception type only.\n- No requirement that `a < b`; like `trapezoid`, there is no validation\
+  \ of `a`, `b` or `f`.\n- Pure Python, standard library only; passes `ruff check .` (line length\
+  \ 100, rules E, F, I, B) with no `# noqa` or `# type: ignore`.\n"
+assumptions:
+- The rows are exactly the three the owner specified, so there is no separate row for the 'never evaluates
+  f at a or b' behaviour; it is stated in the interface only.
+- Row A3 samples n = 0 and n = -1 on `math.sin` over [0.0, 1.0].
+- The `ValueError` message text is free; checks assert the exception type only.
+- Non-integer `n`, `a > b` and non-finite limits are not validated, matching `trapezoid`.
+- The acceptance files go in `tests/acceptance/`, one per row, named `test_midpoint_*.py`, following
+  the Simpson files.
+- '`docs/notes.md` and `README.md` are not updated; the request did not ask for documentation.'
+components:
+- name: midpoint
+  paths:
+  - src/quadlab/midpoint.py
+  rows:
+  - A1
+  - A2
+  - A3
+  purpose: Add the composite midpoint rule function `midpoint(f, a, b, n)` with validation of `n`.
+  class: routine
+acceptance:
+- row: A1
+  kind: exact
+  statement: '`midpoint(lambda x: 2 * x + 1, 0.0, 1.0, 1)` equals 2.0 to within 1e-12, because the
+    midpoint rule is exact for straight lines.'
+  threshold: abs(result - 2.0) <= 1e-12
+  source: The request (row 1); exactness for straight lines is a property of the method
+  asserts: Calls midpoint on 2x+1 over [0.0, 1.0] with n=1 and asserts the absolute difference between
+    the result and 2.0 is at most 1e-12, optionally appending an evidence record to the FACTORY_EVIDENCE
+    file if set.
+  staged: specs/add-the-composite-midpoint-66/acceptance/test_midpoint_linear_exact.py.staged
+  sha256: c91f8aceb4c612f438bff6827865984e9bacb8e9cfb4d253e701fb11ac630d55
+  final: tests/acceptance/test_midpoint_linear_exact.py
+  component: midpoint
+  check: tests
+- row: A2
+  kind: tolerance
+  statement: '`midpoint(math.sin, 0.0, math.pi, 200)` is within 1e-4 of 2.'
+  threshold: abs(result - 2.0) <= 1e-4
+  source: The request (row 2); the method's actual error at n=200 is about 2.1e-5 (pi^2 / (12 n^2))
+  asserts: Calls midpoint on math.sin over [0.0, pi] with n=200 and asserts the absolute difference
+    between the result and 2.0 is at most 1e-4, optionally appending an evidence record to the FACTORY_EVIDENCE
+    file if set.
+  staged: specs/add-the-composite-midpoint-66/acceptance/test_midpoint_sine_tolerance.py.staged
+  sha256: 375917a252fa96e88ea7a65a520e732b23a30a252d4a7238d1ac3e1caab3eeac
+  final: tests/acceptance/test_midpoint_sine_tolerance.py
+  component: midpoint
+  check: tests
+- row: A3
+  kind: exact
+  statement: 'An `n` below 1 raises `ValueError`: `midpoint(math.sin, 0.0, 1.0, n)` raises `ValueError`
+    for n = 0 and n = -1.'
+  threshold: 'exact: ValueError raised for each of n = 0, -1'
+  source: The request (row 3); the sample values of n are a default chosen by the planner
+  asserts: For n=0 and n=-1, asserts that calling midpoint on math.sin over [0.0, 1.0] raises ValueError;
+    no numeric result is compared.
+  staged: specs/add-the-composite-midpoint-66/acceptance/test_midpoint_rejects_bad_n.py.staged
+  sha256: 545f59a8e4d731bb4d4ef3fd33bac4f351d80d1cd4ce3abfe88fd179527f2bc1
+  final: tests/acceptance/test_midpoint_rejects_bad_n.py
+  component: midpoint
+  check: tests
+blast_radius:
+  notes: 'One new source file, `src/quadlab/midpoint.py`. `src/quadlab/__init__.py` is not changed,
+    so `tests/unit/test_api.py` (which pins `quadlab.__all__ == ["trapezoid"]`) keeps passing. No
+    protected file needs changing: the three acceptance checks are new files in `tests/acceptance/`,
+    which the `tests` command already collects. The `props` check must still pass for the merge but
+    needs no new file; the builder may add optional tests under `tests/unit/` or `tests/properties/`.'
+max_changed_lines: 40
