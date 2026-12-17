@@ -1,3 +1,3 @@
-# Scripts run inside WSL from the Windows checkout, so they must keep LF endings.
-*.sh text eol=lf
-*.py text eol=lf
+# Everything in this repository uses LF: its scripts and fixtures run inside WSL and
+# containers, straight from the Windows checkout.
+* text=auto eol=lf

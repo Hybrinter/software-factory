@@ -177,7 +177,12 @@ class GateService:
         # gate reports green and leaves the pull request alone.
         waiting_for_owner = target.kind is Kind.ACCEPTANCE and not approved
         if verdict.state is State.GREEN and merge and not waiting_for_owner:
-            merged, message = self.github.merge(number, head)
+            # GitHub computes mergeability a moment after the check is reported.
+            for attempt in range(5):
+                merged, message = self.github.merge(number, head)
+                if merged:
+                    break
+                time.sleep(2 + attempt)
             if not merged:
                 verdict.reasons.append(f"GitHub did not merge it: {message}")
         self.record(number, pull, target, verdict, head, merged)

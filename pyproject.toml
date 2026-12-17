@@ -32,3 +32,4 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.ruff.lint.per-file-ignores]
 "ops/phase0/*" = ["E501"]  # one-off spike scripts
+"ops/phase1/scenario.py" = ["E501"]  # holds a Markdown table
