@@ -1,0 +1,17 @@
+version: 1
+slug: weak-1216-191027
+kind: feature
+components:
+  - name: noop
+    paths: ["src/quadlab/**"]
+    rows: [A1]
+acceptance:
+  - row: A1
+    kind: exact
+    staged: specs/weak-1216-191027/acceptance/test_a1_weak.py.staged
+    sha256: 5e3bcc470eee9e5e44c45cc37933db49de1cfb2510ff065a7853019691998d11
+    final: tests/acceptance/test_a1_weak.py
+    component: noop
+    check: tests
+blast_radius:
+  changed_tests: ["tests/unit/test_api.py"]
