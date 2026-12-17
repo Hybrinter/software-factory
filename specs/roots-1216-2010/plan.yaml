@@ -1,0 +1,64 @@
+version: 1
+slug: roots-1216-2010
+kind: feature
+components:
+  - name: poly
+    paths: ["src/poly.rs", "src/lib.rs"]
+    rows: [R1]
+  - name: bracket
+    paths: ["src/bracket.rs", "src/lib.rs"]
+    rows: [R2]
+  - name: newton
+    paths: ["src/newton.rs", "src/lib.rs"]
+    rows: [R3, R4]
+  - name: secant
+    paths: ["src/secant.rs", "src/lib.rs"]
+    rows: [R5]
+    depends_on: [newton]
+  - name: polyroot
+    paths: ["src/polyroot.rs", "src/lib.rs"]
+    rows: [R6]
+    depends_on: [poly, newton]
+acceptance:
+  - row: R1
+    kind: exact
+    staged: specs/roots-1216-2010/acceptance/acc_poly.rs.staged
+    sha256: 8c9f2f5be5a6543971eb58e360d133e7f9f0fff00cc2abfbdd6f7f0494aed932
+    final: tests/acc_poly.rs
+    component: poly
+    check: tests
+  - row: R2
+    kind: exact
+    staged: specs/roots-1216-2010/acceptance/acc_bracket.rs.staged
+    sha256: 2eceece05132f1a3f698e20c562d7f183e3117f7eba11170f59dbced7ca4c871
+    final: tests/acc_bracket.rs
+    component: bracket
+    check: tests
+  - row: R3
+    kind: tolerance
+    staged: specs/roots-1216-2010/acceptance/acc_newton_converges.rs.staged
+    sha256: 7bbcc8c67aa3775f0d5b5f80a0352ce962e144f8af89a2d88e3bfe1118664bd2
+    final: tests/acc_newton_converges.rs
+    component: newton
+    check: tests
+  - row: R4
+    kind: exact
+    staged: specs/roots-1216-2010/acceptance/acc_newton_errors.rs.staged
+    sha256: 48b03968baaea83d524adc29b5ce884afed5846238e047c900f94880f0b9afda
+    final: tests/acc_newton_errors.rs
+    component: newton
+    check: tests
+  - row: R5
+    kind: tolerance
+    staged: specs/roots-1216-2010/acceptance/acc_secant.rs.staged
+    sha256: 5200c3a44955b11a78eb2a147604ada422c1252abb62e3e792d12cddcbe99e36
+    final: tests/acc_secant.rs
+    component: secant
+    check: tests
+  - row: R6
+    kind: tolerance
+    staged: specs/roots-1216-2010/acceptance/acc_polyroot.rs.staged
+    sha256: 76a7fb1a9415c9252ba9139a21dbeaf2149c0e98c2f859f54b8117abc7a0f7f8
+    final: tests/acc_polyroot.rs
+    component: polyroot
+    check: tests
