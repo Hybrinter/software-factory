@@ -1,0 +1,339 @@
+"""The repository contract, `.factory/repo.yaml` (design section 2.4.1).
+
+A repository declares its own checks here. The gate always loads this file from the
+trusted branch, never from a pull request.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+import yaml
+
+from factory.globs import GlobError, compile_glob, matches_any
+
+CONTRACT_PATH = ".factory/repo.yaml"
+
+KINDS = ("static", "test", "property", "numeric", "proof", "mutation")
+STAGES = ("component", "feature", "nightly")
+OWNER = "owner"
+
+# Files that define the checks or configure the agents. Protected whatever the
+# contract says, and matched without regard to case: a miss here would let a
+# builder commit configuration that later agent sessions load.
+ALWAYS_PROTECTED = (
+    ".factory/**",
+    ".github/**",
+    "CODEOWNERS",
+    "docs/CODEOWNERS",
+    "specs/**",
+    "**/.claude/**",
+    "**/.mcp.json",
+    "**/CLAUDE.md",
+    "**/CLAUDE.local.md",
+    "**/AGENTS.md",
+    "**/GEMINI.md",
+    "**/.agents/**",
+    "**/.agent/**",
+    "**/_agents/**",
+    "**/_agent/**",
+    ".gemini/**",
+)
+
+_DURATION = re.compile(r"^(\d+)\s*([smh]?)$")
+_ID = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+
+class ContractError(ValueError):
+    """Every problem found, one per line."""
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("\n".join(problems))
+        self.problems = problems
+
+
+@dataclass(frozen=True)
+class Check:
+    id: str
+    kind: str
+    run: str | None
+    status: str | None
+    covers: tuple[str, ...]
+    timeout_s: int
+    stage: str
+    required: bool
+
+    @property
+    def behavioural(self) -> bool:
+        return self.kind != "static"
+
+
+@dataclass(frozen=True)
+class AutomergeRule:
+    paths: tuple[str, ...]
+    needs: tuple[str, ...]
+
+    @property
+    def owner_only(self) -> bool:
+        return OWNER in self.needs
+
+
+@dataclass(frozen=True)
+class DataMount:
+    path: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class Environment:
+    containerfile: str
+    cpus: int
+    memory_gb: int
+    data: tuple[DataMount, ...]
+    seed_env: str | None
+
+
+@dataclass(frozen=True)
+class Contract:
+    environment: Environment
+    checks: tuple[Check, ...]
+    protected: tuple[str, ...]
+    forbid_added: tuple[str, ...]
+    tests: tuple[str, ...]
+    acceptance_dir: str
+    component_roots: tuple[str, ...]
+    max_changed_lines: int
+    automerge: tuple[AutomergeRule, ...]
+    report_build: str | None
+    skip_brief_max_components: int
+    skip_brief_max_deleted_lines: int
+    approvers: tuple[str, ...]
+    landing: str
+    strict_cross_vendor: bool
+    audit_profile: str
+    forbid_patterns: tuple[re.Pattern[str], ...] = field(compare=False, repr=False, default=())
+
+    # -- path questions ------------------------------------------------------
+    def is_protected(self, path: str) -> bool:
+        return matches_any(path, ALWAYS_PROTECTED, ignore_case=True) or matches_any(
+            path, self.protected
+        )
+
+    def is_test(self, path: str) -> bool:
+        return matches_any(path, self.tests)
+
+    def check(self, check_id: str) -> Check | None:
+        return next((c for c in self.checks if c.id == check_id), None)
+
+    def component_checks(self) -> list[Check]:
+        """Required checks that run on every component."""
+        return [c for c in self.checks if c.stage == "component" and c.required]
+
+    def kinds_covering(self, path: str, flagged: frozenset[str] = frozenset()) -> set[str]:
+        """Kinds of required per-component check that vouch for `path`.
+
+        A check that `factory doctor` flagged counts for nothing until it is fixed."""
+        return {
+            c.kind
+            for c in self.component_checks()
+            if c.id not in flagged and matches_any(path, c.covers)
+        }
+
+    def automerge_rule(self, path: str) -> AutomergeRule | None:
+        """The first matching rule wins."""
+        return next((r for r in self.automerge if matches_any(path, r.paths)), None)
+
+    def review_reason(self, path: str, flagged: frozenset[str] = frozenset()) -> str | None:
+        """Why a change to `path` must wait for the owner, or None if it may auto-merge."""
+        rule = self.automerge_rule(path)
+        if rule is None:
+            return "no automerge rule matches this path"
+        if rule.owner_only:
+            return "this path always needs the owner"
+        missing = sorted(set(rule.needs) - self.kinds_covering(path, flagged))
+        if missing:
+            return f"no required check of kind {', '.join(missing)} covers this path"
+        return None
+
+
+# -- loading -------------------------------------------------------------------
+
+
+def parse_duration(value: Any) -> int:
+    match = _DURATION.match(str(value).strip())
+    if not match:
+        raise ValueError(f"not a duration: {value!r} (use for example 90s, 15m or 3h)")
+    return int(match.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[match.group(2)]
+
+
+class _Reader:
+    """Reads keys from a mapping, records problems, and reports unknown keys."""
+
+    def __init__(self, data: Any, where: str, problems: list[str]) -> None:
+        self.where, self.problems = where, problems
+        if not isinstance(data, dict):
+            problems.append(f"{where}: expected a mapping")
+            data = {}
+        self.data = dict(data)
+
+    def take(self, key: str, kind: type | tuple[type, ...], default: Any = None,
+             required: bool = False) -> Any:
+        if key not in self.data:
+            if required:
+                self.problems.append(f"{self.where}: missing '{key}'")
+            return default
+        value = self.data.pop(key)
+        if isinstance(value, bool) and kind is int or not isinstance(value, kind):
+            self.problems.append(f"{self.where}.{key}: wrong type")
+            return default
+        return value
+
+    def globs(self, key: str, default: tuple[str, ...] = (), required: bool = False) -> tuple:
+        values = self.take(key, list, list(default), required)
+        good = []
+        for value in values:
+            try:
+                compile_glob(str(value))
+                good.append(str(value))
+            except GlobError as err:
+                self.problems.append(f"{self.where}.{key}: {err}")
+        return tuple(good)
+
+    def done(self) -> None:
+        for key in self.data:
+            self.problems.append(f"{self.where}: unknown key '{key}'")
+
+
+def load_contract(text: str | bytes) -> Contract:
+    """Parse and validate a contract. Raises ContractError listing every problem."""
+    problems: list[str] = []
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError as err:
+        raise ContractError([f"not valid YAML: {err}"]) from err
+    top = _Reader(raw, "repo.yaml", problems)
+
+    if top.take("version", int, required=True) not in (1, None):
+        problems.append("repo.yaml.version: only version 1 is supported")
+
+    env = _Reader(top.take("environment", dict, {}, required=True), "environment", problems)
+    resources = _Reader(env.take("resources", dict, {}), "environment.resources", problems)
+    data = []
+    for index, item in enumerate(env.take("data", list, [])):
+        reader = _Reader(item, f"environment.data[{index}]", problems)
+        data.append(DataMount(str(reader.take("path", str, "", required=True)),
+                              str(reader.take("sha256", str, "", required=True))))
+        reader.done()
+    environment = Environment(
+        containerfile=env.take("containerfile", str, "", required=True),
+        cpus=resources.take("cpus", int, 2),
+        memory_gb=resources.take("memory_gb", int, 4),
+        data=tuple(data),
+        seed_env=env.take("seed_env", str),
+    )
+    resources.done()
+    env.done()
+
+    checks: list[Check] = []
+    for index, item in enumerate(top.take("checks", list, [], required=True)):
+        reader = _Reader(item, f"checks[{index}]", problems)
+        check_id = str(reader.take("id", str, "", required=True))
+        where = f"checks[{check_id or index}]"
+        kind = reader.take("kind", str, "", required=True)
+        run, status = reader.take("run", str), reader.take("status", str)
+        stage = reader.take("stage", str, "component")
+        covers = reader.globs("covers")
+        timeout = reader.take("timeout", (str, int), "15m")
+        required = reader.take("required", bool, True)
+        reader.done()
+        if check_id and not _ID.match(check_id):
+            problems.append(f"{where}: id must be lower-case letters, digits, '-' or '_'")
+        if any(c.id == check_id for c in checks):
+            problems.append(f"{where}: duplicate id")
+        if kind not in KINDS:
+            problems.append(f"{where}: kind must be one of {', '.join(KINDS)}")
+        if (run is None) == (status is None):
+            problems.append(f"{where}: give exactly one of 'run' or 'status'")
+        if stage not in STAGES:
+            problems.append(f"{where}: stage must be one of {', '.join(STAGES)}")
+        if not covers:
+            if kind == "static":
+                covers = ("**",)
+            elif stage == "component":
+                problems.append(f"{where}: a per-component {kind} check must state 'covers'")
+        try:
+            timeout_s = parse_duration(timeout)
+        except ValueError as err:
+            problems.append(f"{where}.timeout: {err}")
+            timeout_s = 0
+        checks.append(Check(check_id, kind, run, status, covers, timeout_s, stage, required))
+
+    forbid = [str(p) for p in top.take("forbid_added", list, [])]
+    compiled = []
+    for pattern in forbid:
+        try:
+            compiled.append(re.compile(pattern))
+        except re.error as err:
+            problems.append(f"forbid_added: {pattern!r} is not a regular expression ({err})")
+
+    components = _Reader(top.take("components", dict, {}), "components", problems)
+    roots = components.globs("roots")
+    max_changed = components.take("max_changed_lines", int, 400)
+    components.done()
+
+    rules: list[AutomergeRule] = []
+    for index, item in enumerate(top.take("automerge", list, [])):
+        reader = _Reader(item, f"automerge[{index}]", problems)
+        paths = reader.globs("paths", required=True)
+        needs = tuple(str(n) for n in reader.take("needs", list, [], required=True))
+        reader.done()
+        bad = [n for n in needs if n != OWNER and n not in KINDS]
+        if bad:
+            problems.append(f"automerge[{index}].needs: unknown {', '.join(bad)}")
+        if not needs:
+            problems.append(f"automerge[{index}].needs: must not be empty")
+        rules.append(AutomergeRule(paths, needs))
+
+    report = _Reader(top.take("report", dict, {}), "report", problems)
+    report_build = report.take("build", str)
+    report.done()
+    skip = _Reader(top.take("skip_brief", dict, {}), "skip_brief", problems)
+    skip_components = skip.take("max_components", int, 2)
+    skip_deleted = skip.take("max_deleted_lines", int, 50)
+    skip.done()
+
+    approvers = tuple(str(a) for a in top.take("approvers", list, [], required=True))
+    if not approvers:
+        problems.append("approvers: at least one GitHub login is needed")
+    landing = top.take("landing", str, "approve")
+    if landing not in ("approve", "auto"):
+        problems.append("landing: must be 'approve' or 'auto'")
+    audit = top.take("audit_profile", str, "standard")
+    if audit not in ("standard", "traceability"):
+        problems.append("audit_profile: must be 'standard' or 'traceability'")
+
+    contract = Contract(
+        environment=environment,
+        checks=tuple(checks),
+        protected=top.globs("protected"),
+        forbid_added=tuple(forbid),
+        tests=top.globs("tests"),
+        acceptance_dir=top.take("acceptance_dir", str, "tests/acceptance/"),
+        component_roots=roots,
+        max_changed_lines=max_changed,
+        automerge=tuple(rules),
+        report_build=report_build,
+        skip_brief_max_components=skip_components,
+        skip_brief_max_deleted_lines=skip_deleted,
+        approvers=approvers,
+        landing=landing,
+        strict_cross_vendor=top.take("strict_cross_vendor", bool, False),
+        audit_profile=audit,
+        forbid_patterns=tuple(compiled),
+    )
+    top.done()
+    if problems:
+        raise ContractError(problems)
+    return contract
