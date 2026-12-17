@@ -30,6 +30,12 @@ def cmd_contract_check(args: argparse.Namespace) -> int:
 
 
 def cmd_init(args: argparse.Namespace) -> int:
+    if args.target:
+        return onboard_target(args)
+    if not args.owner:
+        print("Give --target to have an agent propose a contract for a target in "
+              "factory.yaml, or --owner to write a template into a local clone.")
+        return 1
     written = scaffold.write(Path(args.path), owner=args.owner)
     for path in written:
         print(f"wrote {path}")
@@ -40,6 +46,147 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def onboard_target(args: argparse.Namespace) -> int:
+    """Have an agent propose a contract for a target, checked and opened as a pull
+    request (design section 2.8)."""
+    from factory import rulesets
+    from factory.daemon import make_daemon
+    from factory.github import App
+    from factory.onboard import environment_notes
+
+    started = time.monotonic()
+    target = repo_config(args.target)
+    token = os.environ.get("GH_OWNER_TOKEN")
+    notes = environment_notes(target, App("gate"), App("agent"), token)
+    if any("is not installed" in note for note in notes):
+        print("\n".join(notes))
+        return 1
+    if token:
+        for line in rulesets.apply(target, token):
+            print(f"ruleset: {line}")
+    daemon = make_daemon(load_config(), log=lambda text: print(text, flush=True),
+                         session="init")
+    address = daemon.onboard(target, say=lambda text: print(text, flush=True),
+                             again=args.again)
+    for note in notes:
+        print(note)
+    if address is None:
+        return 1
+    print(f"\nProposed in {(time.monotonic() - started) / 60:.0f} minute(s): {address}\n"
+          "Read it, correct it if you need to, and approve it. The gate then runs the "
+          f"contract's checks and merges it. After that: `factory doctor --target "
+          f"{target.name}`.")
+    return 0
+
+
+def cmd_data(args: argparse.Namespace) -> int:
+    """Work with the data directories a contract names (design section 2.4.1)."""
+    from factory import data
+    from factory.service import GateService
+
+    if args.action == "hash":
+        try:
+            print(data.tree_digest(Path(args.directory)))
+        except (data.DataError, OSError) as err:
+            print(err)
+            return 1
+        return 0
+    service = GateService(repo_config(args.target))
+    service.fetch()
+    ref = f"refs/heads/{args.ref or service.config.trunk}"
+    try:
+        contract = load_contract(service.mirror.read(ref, ".factory/repo.yaml") or b"")
+    except ContractError as err:
+        print("\n".join(err.problems))
+        return 1
+    root = service.config.data_dir()
+    print(f"data directory for {service.config.name}: {root}")
+    if not contract.environment.data:
+        print("the contract names no data")
+        return 0
+    bad = 0
+    for mount in contract.environment.data:
+        wrong = data.problem(root / mount.path, mount.sha256)
+        print(f"  {mount.path}: " + (f"WRONG: {wrong}" if wrong else "ok"))
+        bad += bool(wrong)
+    return 1 if bad else 0
+
+
+def cmd_audit(args: argparse.Namespace) -> int:
+    """List a target's audit archive and check it against its own hashes."""
+    from factory import audit as archive
+
+    target = repo_config(args.target)
+    found = archive.entries(state_dir(), target.name, args.slug)
+    if not found:
+        print(f"no audit archive for {target.name}. A repository keeps one when its contract "
+              "says `audit_profile: traceability`.")
+        return 0
+    bad = 0
+    for where, manifest in found:
+        problems = [manifest["problem"]] if "problem" in manifest \
+            else archive.verify(where, manifest)
+        bad += bool(problems)
+        image = (manifest.get("image") or {}).get("id") or "-"
+        print(f"{manifest.get('archived_at', '?')}  {manifest.get('kind', '?'):13} "
+              f"#{manifest.get('pr', '?')} {str(manifest.get('head', ''))[:10]}  "
+              f"{manifest.get('state', '?'):7} merged={manifest.get('merged')}  "
+              f"seed={manifest.get('seed')}  image={image[:19]}  "
+              f"{len(manifest.get('checks', []))} check(s)  "
+              + ("INTACT" if not problems else "CHANGED: " + "; ".join(problems)))
+        print(f"    {where}")
+    return 1 if bad else 0
+
+
+def cmd_gate_check(args: argparse.Namespace) -> int:
+    """Run one check, or the report's rebuild, on a branch or commit, with a seed you
+    choose. This is how a failure the gate recorded is reproduced: the same commit, the
+    same image and the same seed (design section 2.4.1, `seed_env`)."""
+    from factory.gate import read_contract, rebuild_report
+    from factory.runner import REPORT_ID
+    from factory.service import GateService
+
+    service = GateService(repo_config(args.target))
+    service.fetch()
+    found = None
+    for name in (f"refs/heads/{args.ref}", args.ref):
+        found = service.mirror.run("rev-parse", "--verify", "-q", f"{name}^{{commit}}",
+                                   check=False)
+        if found.returncode == 0:
+            break
+    if found.returncode != 0:
+        print(f"`{args.ref}` is not a branch or commit of {service.config.repo}")
+        return 1
+    commit = found.stdout.decode().strip()
+    try:
+        contract = read_contract(service.mirror, commit)
+    except ContractError as err:
+        print("\n".join(err.problems))
+        return 1
+    if contract is None:
+        print("that commit has no contract")
+        return 1
+    runner = PodmanRunner(service.mirror, contract, commit,
+                          data_root=service.config.data_dir(), seed=args.seed)
+    tree = service.mirror.tree(commit)
+    if args.check == REPORT_ID and contract.report is not None:
+        outcome = rebuild_report(service.mirror, runner, contract, tree)[0]
+    else:
+        check = contract.check(args.check)
+        if check is None or check.run is None:
+            print(f"the contract has no check `{args.check}` that the gate runs. It has: "
+                  + ", ".join(c.id for c in contract.checks if c.run))
+            return 1
+        outcome = runner.run(check, tree)
+    result = "pass" if outcome.passed else "timed out" if outcome.timed_out else \
+        f"not run: {outcome.error}" if outcome.error else f"fail (exit {outcome.exit_code})"
+    print(f"{outcome.check_id} on {commit[:10]} with seed {runner.seed}: {result} in "
+          f"{outcome.seconds:.0f}s")
+    if outcome.tail and (args.output or not outcome.passed):
+        print(outcome.tail)
+    return 0 if outcome.passed else 1
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     stages = ("component", "feature", "nightly") if args.all_stages else ("component",)
     if args.target:
@@ -48,10 +195,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         service = GateService(repo_config(args.target))
         service.fetch()
         repo, ref = service.mirror, f"refs/heads/{args.ref or service.config.trunk}"
+        data_root = service.config.data_dir()
     else:
         repo, ref = Repo(args.path), args.ref or "HEAD"
-    report = audit(repo, ref, lambda contract, trusted: PodmanRunner(repo, contract, trusted),
-                   stages)
+        data_root = Path(args.data_dir) if args.data_dir else None
+    report = audit(repo, ref,
+                   lambda contract, trusted: PodmanRunner(repo, contract, trusted,
+                                                          data_root=data_root),
+                   stages, data_root=data_root)
     print(report.text())
     if args.target and not report.problems:
         path = state_dir() / "doctor" / f"{service.config.name}.json"
@@ -154,7 +305,11 @@ def cmd_propose(args: argparse.Namespace) -> int:
     that the App pushed. That is what lets the owner approve it: GitHub does not let
     the author of a pull request approve their own, and a trunk's ruleset does not
     count an approval from whoever pushed last. Once the owner approves the commit, the
-    gate runs the repository's checks on it and merges it."""
+    gate runs the repository's checks on it and merges it.
+
+    Given the branch of a pull request the factory already opened this way (the contract
+    `factory init` proposed, say) to which the owner has since committed corrections,
+    it adds an empty commit of the App's on top, for the same reason."""
     from factory.daemon import Hub, Workshop, bot_identity
     from factory.github import App, Client
 
@@ -170,6 +325,22 @@ def cmd_propose(args: argparse.Namespace) -> int:
     if workshop.repo.is_ancestor(tip, workshop.tip(target.trunk)):
         print(f"`{args.branch}` holds nothing that `{target.trunk}` does not.")
         return 1
+    hub = Hub(target, Client(target.repo, app.token))
+    if args.branch.startswith(f"{target.work_prefix}owner-"):
+        if workshop.repo.text("log", "-1", "--format=%ce", tip).strip() == workshop.identity[1]:
+            print(f"The last commit on `{args.branch}` is the factory's already. Approve its "
+                  "pull request.")
+            return 0
+        taken = workshop.commit(
+            workshop.repo.tree(tip), tip,
+            "Take up the owner's corrections\n\nAn empty commit. A trunk's ruleset does not "
+            "count an approval from whoever\npushed last, so the factory pushes last and the "
+            "owner approves this commit.\n")
+        workshop.push(taken, args.branch, force=False)
+        number = hub.ensure_pr(args.branch, target.trunk,
+                               args.title or f"Owner change from {args.branch}", "")
+        print(f"https://github.com/{target.repo}/pull/{number}")
+        return 0
     name = args.branch.replace("/", "-")
     head = f"{target.work_prefix}owner-{name}"
     workshop.push(tip, head)
@@ -179,7 +350,6 @@ def cmd_propose(args: argparse.Namespace) -> int:
     body += ("\n\n---\n\nOpened by the factory so that the owner can approve it. Approve "
              "this pull request and the gate runs the repository's checks on this commit "
              "and merges it.\n")
-    hub = Hub(target, Client(target.repo, app.token))
     number = hub.ensure_pr(head, target.trunk, title, body)
     hub.update_pr(number, body, title)
     print(f"https://github.com/{target.repo}/pull/{number}")
@@ -328,15 +498,40 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="factory", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
 
-    init = commands.add_parser("init", help="write a starting contract into a repository")
-    init.add_argument("--path", default=".")
-    init.add_argument("--owner", required=True, help="GitHub login of the approver")
+    init = commands.add_parser(
+        "init", help="bring a repository into the factory: propose its contract")
+    init.add_argument("--target", help="a target from factory.yaml: an agent reads the "
+                      "repository and opens a pull request proposing the contract")
+    init.add_argument("--again", action="store_true",
+                      help="with --target: propose again although the trunk has a contract")
+    init.add_argument("--path", default=".", help="without --target: a local clone to write "
+                      "a template contract into")
+    init.add_argument("--owner", help="without --target: GitHub login of the approver")
     init.set_defaults(run=cmd_init)
+
+    data = commands.add_parser("data", help="the data directories a contract names")
+    data_commands = data.add_subparsers(dest="action", required=True)
+    hashed = data_commands.add_parser("hash", help="print the hash a contract states for a "
+                                      "directory")
+    hashed.add_argument("directory")
+    hashed.set_defaults(run=cmd_data)
+    checked = data_commands.add_parser("check", help="compare this machine's data with a "
+                                       "target's contract")
+    checked.add_argument("--target", required=True)
+    checked.add_argument("--ref", help="a branch; default: the trunk")
+    checked.set_defaults(run=cmd_data)
+
+    archive = commands.add_parser("audit", help="list a target's audit archive and verify it")
+    archive.add_argument("--target", required=True)
+    archive.add_argument("--slug", help="one feature only")
+    archive.set_defaults(run=cmd_audit)
 
     doctor = commands.add_parser("doctor", help="audit what a repository's checks cover")
     doctor.add_argument("--target", help="a target from factory.yaml; audits its trunk")
     doctor.add_argument("--path", default=".", help="a local clone, when --target is not given")
     doctor.add_argument("--ref", help="branch or commit to audit")
+    doctor.add_argument("--data-dir", help="with --path: where the repository's data "
+                        "directories are kept on this machine")
     doctor.add_argument("--all-stages", action="store_true",
                         help="also run feature-stage and nightly checks, which can be slow")
     doctor.set_defaults(run=cmd_doctor)
@@ -359,6 +554,14 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--no-merge", action="store_true", help="report the check but never merge")
     run.add_argument("--json", action="store_true", help="print the decision as JSON")
     run.set_defaults(run=cmd_gate_run)
+    one = gate_commands.add_parser(
+        "check", help="run one check on a commit with a given seed, to reproduce a result")
+    one.add_argument("--target", required=True)
+    one.add_argument("--ref", required=True, help="a branch or a commit")
+    one.add_argument("--check", required=True, help="a check's id, or `report`")
+    one.add_argument("--seed", help="the seed to run with; default: a new one")
+    one.add_argument("--output", action="store_true", help="print the output of a pass too")
+    one.set_defaults(run=cmd_gate_check)
     poll = gate_commands.add_parser("poll", help="evaluate every open pull request")
     poll.add_argument("--target", required=True)
     poll.add_argument("--once", action="store_true")

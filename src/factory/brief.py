@@ -69,9 +69,26 @@ def render_brief(plan: Plan) -> str:
         lines += ["A refactor changes no behaviour, so it has no new check to pass. Its rule is "
                   "that every existing check stays green and no existing test changes, apart "
                   f"from those listed under the blast radius.{cap}"]
+    elif plan.kind == "analysis":
+        lines += ["No row is checked by a test. The report itself is checked: see below."]
     else:
         lines += ["No acceptance rows."]
     lines.append("")
+
+    if plan.kind == "analysis":
+        lines += ["## The report, and what only you can judge", "",
+                  "This is an analysis, so it delivers a report as well as code. Each time a "
+                  "change touches the report, and again before the work is offered to you, the "
+                  "gate builds the report from nothing in the clean container with a seed it "
+                  "picks, and compares the result with the copy in the pull request. A number "
+                  "that was typed and not computed, or that does not come out the same within "
+                  "the repository's tolerance, stops the change.", "",
+                  "What the gate cannot check is whether the conclusions follow. Approving this "
+                  "brief approves the questions below, not their answers. The report is shown to "
+                  "you with the evidence at the end, and an analysis never lands without you.",
+                  "", "| ID | What the report will conclude on |", "| --- | --- |"]
+        lines += [f"| {j.row} | {_cell(j.statement)} |" for j in plan.judgements]
+        lines.append("")
 
     if plan.questions:
         lines += ["## Questions, and the defaults taken", "",
@@ -166,6 +183,9 @@ def plan_document(draft: dict, slug: str, request: int | None, kind: str,
         acceptance.append(entry)
     if acceptance:
         document["acceptance"] = acceptance
+    if draft.get("judgements"):
+        document["judgements"] = [{"row": str(j["id"]), "statement": str(j["statement"])}
+                                  for j in draft["judgements"]]
     blast = draft.get("blast_radius") or {}
     shown = {key: [str(v) for v in blast.get(key) or []]
              for key in ("changed_tests", "deleted", "dependencies") if blast.get(key)}

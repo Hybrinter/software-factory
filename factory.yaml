@@ -23,6 +23,15 @@ repositories:
     feature_prefix: sandbox-rs/feature/
     work_prefix: sandbox-rs/work/
     owners: [Hybrinter]
+  - name: statlab            # Python, with reference data kept outside git, and reports
+    repo: Hybrinter/software-factory
+    trunk: sandbox-st/main
+    feature_prefix: sandbox-st/feature/
+    work_prefix: sandbox-st/work/
+    owners: [Hybrinter]
+    # Where this machine keeps the directories the contract lists under
+    # `environment.data`. The default is ~/.local/share/software-factory/data/<name>/.
+    # data: /srv/factory-data/statlab
 
 # Which model does each job, by attempt (design section 2.6.4). Builders are always
 # Claude models, because Gemini writes the acceptance checks and reviews.
@@ -44,6 +53,10 @@ routing:
   review.fallback: {harness: claude-api, models: [sonnet]}
   condense: {harness: claude-api, models: [haiku]}
   condense.fallback: {harness: agy, models: [gemini-4-hydrogen-low]}
+  # An exploration is one agent with no gate behind it. Onboarding is one agent whose
+  # proposal the factory audits and the owner approves.
+  explore: {harness: claude, models: [opus]}
+  onboard: {harness: claude, models: [fable]}
 max_attempts: 3
 
 # The API credit (design section 2.6.4). `monthly_usd` is a limit the factory keeps by

@@ -1,9 +1,9 @@
-"""`factory init`: a starting contract for a repository that has none.
+"""`factory init --owner`: a template contract for a repository that has none.
 
-This writes a template for the owner to correct. Reading a repository's CI and
-proposing its real checks is an agent's job and comes in a later phase; the
-template is deliberately conservative, so nothing auto-merges until the owner
-says which checks cover which paths.
+This writes a template for the owner to correct, with no agent and no GitHub. It is
+deliberately conservative, so nothing auto-merges until the owner says which checks
+cover which paths. `factory init --target` (see `factory.onboard`) is the usual way
+in: there an agent reads the repository and proposes its real checks.
 """
 
 from __future__ import annotations

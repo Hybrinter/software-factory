@@ -22,7 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from factory.contract import Check, Contract
+from factory import data
+from factory.contract import Check, Contract, Report
 from factory.git import Repo
 from factory.github import state_dir
 
@@ -38,6 +39,10 @@ EVIDENCE_MAX_LINES = 400
 RELATIONS = ("<=", ">=", "<", ">", "==")
 # Podman's own exit codes: it could not run the container or the command.
 INFRASTRUCTURE_EXIT_CODES = (125, 126, 127)
+# The report's build is recorded beside the checks under this name and kind.
+REPORT_ID, REPORT_KIND = "report", "rebuild"
+COLLECT_MAX_FILES = 2000
+COLLECT_MAX_BYTES = 50_000_000
 
 
 @dataclass(frozen=True)
@@ -68,6 +73,8 @@ class Runner(Protocol):
     seed: str
 
     def run(self, check: Check, tree: str) -> Outcome: ...
+
+    def rebuild(self, report: Report, tree: str) -> tuple[Outcome, dict[str, bytes]]: ...
 
 
 def _tail(data: bytes) -> str:
@@ -114,6 +121,42 @@ def read_evidence(folder: Path) -> tuple[dict, ...]:
         return ()
 
 
+def collect(root: Path, prefix: str) -> dict[str, bytes]:
+    """The regular files under `root`, keyed by `prefix` and their path below it."""
+    found: dict[str, bytes] = {}
+    total = 0
+    if root.is_symlink() or not root.is_dir():
+        return found
+    for folder, names, files in os.walk(root, followlinks=False):
+        names.sort()
+        for name in sorted(files):
+            path = Path(folder) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                content = path.read_bytes()
+            except OSError:
+                continue
+            total += len(content)
+            if len(found) >= COLLECT_MAX_FILES or total > COLLECT_MAX_BYTES:
+                return found
+            found[prefix + path.relative_to(root).as_posix()] = content
+    return found
+
+
+def data_problem(contract: Contract, data_root: Path | None,
+                 cache: Path | None = None) -> str | None:
+    """Why the contract's data directories cannot be mounted, or None. With `cache`, a
+    directory whose listing has not changed is not hashed again."""
+    for mount in contract.environment.data:
+        if data_root is None:
+            return f"the contract needs data at `{mount.path}` and no data directory is set"
+        wrong = data.problem(data_root / mount.path, mount.sha256, cache)
+        if wrong:
+            return f"data for `{mount.path}`: {wrong}"
+    return None
+
+
 def keep_log(check_id: str, tree: str, output: bytes) -> str | None:
     """Keep the whole output of a failed check, so a long one can be condensed for the
     builder's next attempt. The newest two hundred are kept."""
@@ -133,10 +176,15 @@ class PodmanRunner:
     """Runs checks for one gate evaluation. `trusted` is the tree whose contract and
     Containerfile define the environment."""
 
-    def __init__(self, repo: Repo, contract: Contract, trusted: str,
-                 podman: str = "podman") -> None:
+    def __init__(self, repo: Repo, contract: Contract, trusted: str, podman: str = "podman",
+                 data_root: Path | None = None, keep_logs: bool = False,
+                 seed: str | None = None) -> None:
+        """`data_root` is where this machine keeps the target's data directories.
+        `keep_logs` keeps the output of passing checks too, for the audit archive. `seed`
+        repeats an earlier run; otherwise each runner draws a new one."""
         self.repo, self.contract, self.trusted, self.podman = repo, contract, trusted, podman
-        self.seed = str(secrets.randbelow(2**31))
+        self.data_root, self.keep_logs = data_root, keep_logs
+        self.seed = seed if seed is not None else str(secrets.randbelow(2**31))
         self._image: str | None = None
 
     # -- image ---------------------------------------------------------------
@@ -180,13 +228,25 @@ class PodmanRunner:
         if check.run is None:
             return Outcome(check.id, check.kind, tree, None, 0.0,
                            error="an external status check cannot be run by the gate")
-        if self.contract.environment.data:
-            return Outcome(check.id, check.kind, tree, None, 0.0,
-                           error="data mounts are not supported yet")
+        return self._container(check.id, check.kind, check.run, tree, check.timeout_s)[0]
+
+    def rebuild(self, report: Report, tree: str) -> tuple[Outcome, dict[str, bytes]]:
+        """Run the report's build on `tree` with its committed output taken away, and
+        return what the build wrote there."""
+        return self._container(REPORT_ID, REPORT_KIND, report.build, tree, report.timeout_s,
+                               output=report.output)
+
+    def _container(self, check_id: str, kind: str, run: str, tree: str, timeout_s: int,
+                   output: str | None = None) -> tuple[Outcome, dict[str, bytes]]:
+        """Run one command on a tree in a fresh container. With `output`, that directory
+        is emptied first and its files are returned afterwards."""
+        wrong = data_problem(self.contract, self.data_root, state_dir() / "data-hashes.json")
+        if wrong:
+            return Outcome(check_id, kind, tree, None, 0.0, error=wrong), {}
         try:
             image = self.image()
         except RuntimeError as err:
-            return Outcome(check.id, check.kind, tree, None, 0.0, error=str(err))
+            return Outcome(check_id, kind, tree, None, 0.0, error=str(err)), {}
 
         env = self.contract.environment
         name = f"factory-check-{uuid.uuid4().hex[:12]}"
@@ -195,6 +255,8 @@ class PodmanRunner:
         evidence.chmod(0o777)  # the image may run its checks as another user
         try:
             self.repo.export(tree, work)
+            if output:
+                shutil.rmtree(work / output, ignore_errors=True)
             command = [
                 self.podman, "run", "--rm", "--name", name,
                 "--label", f"factory.session={os.environ.get('FACTORY_SESSION', 'manual')}",
@@ -206,31 +268,35 @@ class PodmanRunner:
                 "--env", "HOME=/tmp", "--env", "CI=1",
                 "--env", f"{EVIDENCE_ENV}=/factory-evidence/{EVIDENCE_FILE}",
             ]
+            for mount in env.data:
+                command += ["--volume",
+                            f"{self.data_root / mount.path}:/work/{mount.path.rstrip('/')}:ro"]
             if env.seed_env:
                 command += ["--env", f"{env.seed_env}={self.seed}"]
-            command += [image, "sh", "-c", check.run]
+            command += [image, "sh", "-c", run]
             started = time.monotonic()
             try:
                 # A clean environment: nothing of the gate's own reaches the container.
-                done = subprocess.run(command, capture_output=True, timeout=check.timeout_s,
+                done = subprocess.run(command, capture_output=True, timeout=timeout_s,
                                       env={key: os.environ.get(key, "")
                                            for key in ("PATH", "HOME", "XDG_RUNTIME_DIR")})
             except subprocess.TimeoutExpired as err:
                 subprocess.run([self.podman, "rm", "--force", "--time", "0", name],
                                capture_output=True)
-                output = (err.stdout or b"") + (err.stderr or b"")
-                return Outcome(check.id, check.kind, tree, None, time.monotonic() - started,
-                               timed_out=True, tail=_tail(output))
+                printed = (err.stdout or b"") + (err.stderr or b"")
+                return Outcome(check_id, kind, tree, None, time.monotonic() - started,
+                               timed_out=True, tail=_tail(printed)), {}
             seconds = time.monotonic() - started
             tail = _tail(done.stdout + done.stderr)
             if done.returncode in INFRASTRUCTURE_EXIT_CODES:
-                return Outcome(check.id, check.kind, tree, done.returncode, seconds,
+                return Outcome(check_id, kind, tree, done.returncode, seconds,
                                error=f"the container could not run the check: {tail[-400:]}",
-                               tail=tail)
-            return Outcome(check.id, check.kind, tree, done.returncode, seconds, tail=tail,
-                           evidence=read_evidence(evidence),
-                           log=keep_log(check.id, tree, done.stdout + done.stderr)
-                           if done.returncode != 0 else None)
+                               tail=tail), {}
+            written = collect(work / output, output) if output and done.returncode == 0 else {}
+            return Outcome(check_id, kind, tree, done.returncode, seconds, tail=tail,
+                           evidence=read_evidence(evidence) if output is None else (),
+                           log=keep_log(check_id, tree, done.stdout + done.stderr)
+                           if done.returncode != 0 or self.keep_logs else None), written
         finally:
             # Files a check wrote belong to the container's user namespace.
             for folder in (work, evidence):
@@ -244,8 +310,10 @@ class UnsafeLocalRunner:
 
     Only for the gate's own tests, where the "repository" is a fixture the test wrote."""
 
-    def __init__(self, repo: Repo, seed_env: str | None = None) -> None:
+    def __init__(self, repo: Repo, seed_env: str | None = None,
+                 contract: Contract | None = None, data_root: Path | None = None) -> None:
         self.repo, self.seed_env = repo, seed_env
+        self.contract, self.data_root = contract, data_root
         self.seed = "12345"
         self.calls: list[tuple[str, str]] = []
 
@@ -253,20 +321,41 @@ class UnsafeLocalRunner:
         self.calls.append((check.id, tree))
         if check.run is None:
             return Outcome(check.id, check.kind, tree, None, 0.0, error="external status check")
+        return self._local(check.id, check.kind, check.run, tree, check.timeout_s)[0]
+
+    def rebuild(self, report: Report, tree: str) -> tuple[Outcome, dict[str, bytes]]:
+        self.calls.append((REPORT_ID, tree))
+        return self._local(REPORT_ID, REPORT_KIND, report.build, tree, report.timeout_s,
+                           output=report.output)
+
+    def _local(self, check_id: str, kind: str, run: str, tree: str, timeout_s: int,
+               output: str | None = None) -> tuple[Outcome, dict[str, bytes]]:
+        if self.contract is not None:
+            wrong = data_problem(self.contract, self.data_root)
+            if wrong:
+                return Outcome(check_id, kind, tree, None, 0.0, error=wrong), {}
         with tempfile.TemporaryDirectory(prefix="factory-tree-") as tmp, \
                 tempfile.TemporaryDirectory(prefix="factory-evidence-") as evidence:
             self.repo.export(tree, Path(tmp))
+            if output:
+                shutil.rmtree(Path(tmp) / output, ignore_errors=True)
+            for mount in (self.contract.environment.data if self.contract else ()):
+                shutil.copytree(self.data_root / mount.path, Path(tmp) / mount.path,
+                                dirs_exist_ok=True)
             env = dict(os.environ)
             env[EVIDENCE_ENV] = str(Path(evidence) / EVIDENCE_FILE)
             if self.seed_env:
                 env[self.seed_env] = self.seed
             started = time.monotonic()
             try:
-                done = subprocess.run(["sh", "-c", check.run], cwd=tmp, capture_output=True,
-                                      timeout=check.timeout_s, env=env)
+                done = subprocess.run(["sh", "-c", run], cwd=tmp, capture_output=True,
+                                      timeout=timeout_s, env=env)
             except subprocess.TimeoutExpired:
-                return Outcome(check.id, check.kind, tree, None, time.monotonic() - started,
-                               timed_out=True)
-            return Outcome(check.id, check.kind, tree, done.returncode,
+                return Outcome(check_id, kind, tree, None, time.monotonic() - started,
+                               timed_out=True), {}
+            written = collect(Path(tmp) / output, output) if output and done.returncode == 0 \
+                else {}
+            return Outcome(check_id, kind, tree, done.returncode,
                            time.monotonic() - started, tail=_tail(done.stdout + done.stderr),
-                           evidence=read_evidence(Path(evidence)))
+                           evidence=read_evidence(Path(evidence)) if output is None else ()), \
+                written

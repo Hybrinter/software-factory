@@ -21,7 +21,8 @@ checks:
      run: "pytest -q -p no:cacheprovider tests/properties --hypothesis-seed=$FACTORY_SEED",
      covers: ["src/factory/globs.py", "src/factory/treebuilder.py",
               "src/factory/credentials.py", "src/factory/store.py",
-              "src/factory/daemon.py", "src/factory/upkeep.py"], timeout: 10m}
+              "src/factory/daemon.py", "src/factory/upkeep.py",
+              "src/factory/rebuild.py"], timeout: 10m}
   # Nightly: stop the daemon at every boundary of three whole requests and at pairs of
   # boundaries, and require the same end as a run that was never stopped.
   - {id: crash, kind: test, stage: nightly,
@@ -61,13 +62,14 @@ automerge:
             "src/factory/evidence.py", "src/factory/doctor.py", "src/factory/git.py",
             "src/factory/github.py", "src/factory/rulesets.py", "src/factory/credentials.py",
             "src/factory/sandbox.py", "src/factory/proxy.py", "src/factory/agents.py",
-            "src/factory/config.py", "src/factory/cli.py"]
+            "src/factory/config.py", "src/factory/cli.py", "src/factory/rebuild.py",
+            "src/factory/data.py", "src/factory/audit.py"]
     needs: [owner]
   # The daemon's loop, its records and its upkeep: what unattended running rests on.
   - paths: ["src/factory/daemon.py", "src/factory/store.py", "src/factory/upkeep.py"]
     needs: [static, test, property]
-  # The rest of the daemon: planning, decisions, landing, prompts, reports. It cannot
-  # merge anything itself; the gate judges whatever it proposes.
+  # The rest of the daemon: planning, decisions, landing, prompts, reports, exploring
+  # and onboarding. It cannot merge anything itself; the gate judges whatever it proposes.
   - {paths: ["src/factory/**"], needs: [static, test]}
   - {paths: ["tests/**"], needs: [static, test]}
   - {paths: ["docs/**", "README.md"], needs: [static]}

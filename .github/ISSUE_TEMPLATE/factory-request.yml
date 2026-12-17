@@ -31,7 +31,8 @@ body:
       label: Kind
       description: >
         A feature adds or changes behaviour (a bug fix is a feature). A refactor changes
-        none. Analysis and explore requests are not built yet.
+        none. An analysis delivers a report whose conclusions you judge. An explore
+        request answers a question on a scratch branch and merges nothing.
       options: [feature, refactor, analysis, explore]
       default: 0
     validations:
@@ -41,6 +42,6 @@ body:
     attributes:
       label: Target
       description: Which target in factory.yaml this is for.
-      options: [quadlab, rootlab, factory]
+      options: [quadlab, rootlab, statlab, factory]
     validations:
       required: true

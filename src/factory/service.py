@@ -15,7 +15,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 
-from factory import evidence
+from factory import audit, evidence
 from factory.config import RepoConfig
 from factory.contract import CONTRACT_PATH, ContractError
 from factory.gate import (
@@ -30,6 +30,7 @@ from factory.gate import (
     merge_records,
     read_contract,
     read_plan,
+    rebuild_report,
 )
 from factory.git import Repo
 from factory.github import App, Client, GitHubError, app_record, state_dir
@@ -107,6 +108,7 @@ class GateService:
         self.state = state_dir()
         self.mirror_path = self.state / "repos" / f"{config.repo.replace('/', '--')}.git"
         self.mirror = Repo(self.mirror_path)
+        self.runners: list[PodmanRunner] = []  # those made for the decision in hand
 
     # -- local copy of the repository -----------------------------------------
     def fetch(self) -> None:
@@ -133,8 +135,16 @@ class GateService:
             return frozenset()
         return frozenset(json.loads(path.read_text()).get("flagged", []))
 
+    def runner(self, contract, trusted: str) -> PodmanRunner:
+        """A runner for this target: with its data directories, and keeping every log
+        when the repository asks for an audit archive."""
+        made = PodmanRunner(self.mirror, contract, trusted, data_root=self.config.data_dir(),
+                            keep_logs=contract.audit_profile == "traceability")
+        self.runners.append(made)
+        return made
+
     def runner_factory(self):
-        return lambda contract, trusted: PodmanRunner(self.mirror, contract, trusted)
+        return self.runner
 
     def reviewer_result(self, number: int, head: str, strict: bool = False
                         ) -> tuple[bool, str] | None:
@@ -169,6 +179,7 @@ class GateService:
             return target, failed("Not accepted", [target.why]), head, False
 
         self.fetch()
+        self.runners = []
         base = self.mirror.commit(f"refs/heads/{base_ref}")
         if self.mirror.commit(f"refs/heads/{head_ref}") != head:
             return target, Verdict(State.PENDING, "Waiting",
@@ -234,8 +245,48 @@ class GateService:
                 found.append(entry)
         return found
 
-    def write_report(self, pull: dict, target: Target, verdict: Verdict, head: str) -> None:
-        """Put the evidence report in the acceptance pull request's body."""
+    def audited(self, head: str) -> bool:
+        """Whether the commit's own contract asks for an audit archive."""
+        try:
+            contract = read_contract(self.mirror, head)
+        except ContractError:
+            return False
+        return contract is not None and contract.audit_profile == "traceability"
+
+    def archive(self, number: int, pull: dict, target: Target, verdict: Verdict, head: str,
+                approved: bool, merged: bool | None, body: str | None) -> None:
+        """Keep everything this decision rests on (design section 2.4.1,
+        `audit_profile: traceability`)."""
+        where = audit.folder(self.state, self.config.name, target.slug, target.kind.value,
+                             number, head)
+        runner = self.runners[-1] if self.runners else None
+        contract = runner.contract if runner else None
+        manifest = {
+            "repo": self.config.repo, "target": self.config.name, "pr": number,
+            "kind": target.kind.value, "slug": target.slug, "component": target.component,
+            "base_ref": pull["base"]["ref"], "head": head, "state": verdict.state.value,
+            "approved": approved, "merged": merged, "seed": verdict.seed,
+            "seed_env": contract.environment.seed_env if contract else None,
+            "reasons": verdict.reasons, "report": verdict.report,
+            "built_tree": verdict.build.built_tree if verdict.build else None,
+            "rows": [{"row": r.row, "check": r.check, "before": r.before,
+                      "tree_before": r.tree_before, "sha256": r.sha256} for r in verdict.rows],
+            "image": audit.image(runner._image if runner else None),
+            "containerfile": (self.mirror.entry_at(runner.trusted,
+                                                   contract.environment.containerfile) or
+                              (None, None))[1] if runner else None,
+            "data": [{"path": m.path, "sha256": m.sha256}
+                     for m in (contract.environment.data if contract else ())],
+            "tools": audit.tools(),
+        }
+        documents = {"verdict.md": verdict.markdown() + "\n"}
+        if body is not None:
+            documents["evidence.md"] = body
+        audit.write(where, manifest, documents, verdict.outcomes)
+
+    def write_report(self, pull: dict, target: Target, verdict: Verdict, head: str,
+                     archive: str | None = None) -> str | None:
+        """Put the evidence report in the acceptance pull request's body, and return it."""
         base = self.mirror.commit(f"refs/heads/{pull['base']['ref']}")
         try:
             contract = read_contract(self.mirror, head)
@@ -243,7 +294,7 @@ class GateService:
         except (ContractError, ValueError):
             plan = None
         if plan is None:
-            return
+            return None
         merged = merge_records(self.records(target.slug), target.slug)
         samples = []
         for component, number in evidence.pick_samples(head, merged):
@@ -253,10 +304,12 @@ class GateService:
         body = evidence.report(
             self.mirror, base, head, plan, contract, state=verdict.state.value,
             reasons=verdict.reasons, outcomes=verdict.outcomes, rows=verdict.rows,
-            seed=verdict.seed, merged=merged, samples=samples)
+            seed=verdict.seed, merged=merged, samples=samples, rebuilt=verdict.report,
+            archive=archive)
         body = evidence.carry_ticks(pull.get("body") or "", body)
         if body != (pull.get("body") or ""):
             self.github.request("PATCH", f"/pulls/{pull['number']}", {"body": body})
+        return body
 
     def settle(self, number: int, pull: dict) -> tuple[Target, Verdict | None]:
         """A pull request that is no longer open. If the gate was stopped between merging
@@ -292,8 +345,17 @@ class GateService:
             return target, None
         self.github.report_check(CHECK_NAME, head, CONCLUSIONS[verdict.state],
                                  f"{verdict.state.value}: {verdict.title}", verdict.markdown())
+        # An audit archive is kept for every decision the gate reaches on a repository
+        # that asks for one. It is written before a merge, so no merge is without it.
+        keep = verdict.state is not State.PENDING and self.audited(head)
+        body = None
         if target.kind is Kind.ACCEPTANCE and verdict.state is not State.PENDING:
-            self.write_report(pull, target, verdict, head)
+            where = audit.folder(self.state, self.config.name, target.slug, target.kind.value,
+                                 number, head)
+            body = self.write_report(pull, target, verdict, head,
+                                     str(where) if keep else None)
+        if keep:
+            self.archive(number, pull, target, verdict, head, approved, None, body)
         merged = None
         # A finished feature lands only once the owner has approved it; until then the
         # gate reports green and leaves the pull request alone.
@@ -312,6 +374,8 @@ class GateService:
                 verdict.reasons.append(f"GitHub did not merge it: {message}")
         verdict.merged = merged
         self.record(number, pull, target, verdict, head, merged, approved)
+        if keep and merged is not None:
+            self.archive(number, pull, target, verdict, head, approved, merged, body)
         return target, verdict
 
     def append(self, entry: dict) -> None:
@@ -340,6 +404,8 @@ class GateService:
             "rows": [{"row": r.row, "check": r.check, "before": r.before,
                       "tree_before": r.tree_before, "sha256": r.sha256} for r in verdict.rows],
         }
+        if verdict.report is not None:
+            entry["report"] = {k: v for k, v in verdict.report.items() if k != "paths"}
         if merging:
             entry["merging"] = True
         self.append(entry)
@@ -350,7 +416,7 @@ class GateService:
         branch, and audit the trunk's checks (design sections 2.4.1 and 2.6.4). Needs no
         model. Each result is reported on its commit as `factory/nightly`, which nothing
         requires, and written to the gate's records."""
-        from factory.doctor import audit
+        from factory.doctor import audit as audit_checks
 
         self.fetch()
         branches = [ref] if ref else [self.config.trunk,
@@ -370,10 +436,16 @@ class GateService:
                 continue
             if contract is None:
                 continue
-            runner = PodmanRunner(self.mirror, contract, commit)
+            runner = PodmanRunner(self.mirror, contract, commit,
+                                  data_root=self.config.data_dir())
             tree = self.mirror.tree(commit)
             outcomes = [runner.run(check, tree) for check in contract.checks
                         if check.stage == "nightly" and check.run is not None]
+            # A committed report must still come out of its build: a later change to the
+            # code it rests on would otherwise leave it stale without anyone noticing.
+            if contract.report is not None and any(contract.report.holds(path)
+                                                   for path in self.mirror.files(tree)):
+                outcomes.append(rebuild_report(self.mirror, runner, contract, tree)[0])
             entry["seed"] = runner.seed
             entry["checks"] = [{"id": o.check_id, "kind": o.kind, "passed": o.passed,
                                 "timed_out": o.timed_out, "seconds": round(o.seconds, 1),
@@ -403,15 +475,20 @@ class GateService:
             for b in found["branches"]) and self.mirror.read(trunk, CONTRACT_PATH) is not None
         if audited:
             try:
-                report = audit(self.mirror, trunk,
-                               lambda contract, trusted: PodmanRunner(self.mirror, contract,
-                                                                      trusted), ("component",))
+                report = audit_checks(
+                    self.mirror, trunk,
+                    lambda contract, trusted: PodmanRunner(self.mirror, contract, trusted,
+                                                           data_root=self.config.data_dir()),
+                    ("component",), data_root=self.config.data_dir())
             except Exception as err:  # the audit must not cost the night's other results
                 found["doctor"] = {"problems": [f"{type(err).__name__}: {err}"[:500]],
                                    "flagged": [], "healthy": False}
             else:
-                found["doctor"] = {"problems": list(report.problems),
-                                   "flagged": list(report.flagged), "healthy": report.healthy}
+                found["doctor"] = {
+                    "problems": [*report.problems, *report.data_problems,
+                                 *([f"the report does not rebuild: {report.rebuild[:800]}"]
+                                   if report.rebuild_failed else [])],
+                    "flagged": list(report.flagged), "healthy": report.healthy}
                 if not report.problems:
                     path = self.state / "doctor" / f"{self.config.name}.json"
                     path.parent.mkdir(parents=True, exist_ok=True)

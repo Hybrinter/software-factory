@@ -37,6 +37,12 @@ def _text(value) -> str:
     return "\n".join(str(v) for v in value) if isinstance(value, list) else str(value)
 
 
+def holds_output(paths, output: str) -> bool:
+    """Whether a component with these paths may write files in the report's output
+    directory."""
+    return matches_any(f"{output}report.md", paths)
+
+
 def plan_path(slug: str) -> str:
     return f"{SPECS_DIR}/{slug}/plan.yaml"
 
@@ -75,6 +81,15 @@ class AcceptanceFile:
 
 
 @dataclass(frozen=True)
+class Judgement:
+    """A row no machine can judge, such as a report's conclusion. Nothing is approved in
+    advance: the owner is shown the report at Gate 2 (design section 2.5.2)."""
+
+    row: str
+    statement: str
+
+
+@dataclass(frozen=True)
 class Question:
     question: str
     options: tuple[str, ...]
@@ -105,6 +120,7 @@ class Plan:
     questions: tuple[Question, ...] = ()
     assumptions: tuple[str, ...] = ()
     blast: Blast = Blast()
+    judgements: tuple[Judgement, ...] = ()
 
     def row(self, row: str) -> AcceptanceFile | None:
         return next((a for a in self.acceptance if a.row == row), None)
@@ -240,6 +256,27 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
             problems.append(f"{where}.final: two rows share this path")
         acceptance.append(entry)
 
+    judgements: list[Judgement] = []
+    for index, item in enumerate(top.take("judgements", list, [])):
+        reader = _Reader(item, f"judgements[{index}]", problems)
+        entry = Judgement(row=str(reader.take("row", str, "", required=True)),
+                          statement=str(reader.take("statement", str, "", required=True)))
+        reader.done()
+        if any(j.row == entry.row for j in judgements) \
+                or any(a.row == entry.row for a in acceptance):
+            problems.append(f"judgements[{entry.row or index}]: duplicate row")
+        judgements.append(entry)
+    if judgements and kind != "analysis":
+        problems.append("plan.yaml.judgements: only an analysis has rows for the owner's "
+                        "judgement")
+    if kind == "analysis":
+        if contract.report is None:
+            problems.append("plan.yaml.kind: an analysis needs `report` in the repository's "
+                            "contract, which says how its report is built")
+        elif not any(holds_output(c.paths, contract.report.output) for c in components):
+            problems.append("plan.yaml.components: no component may write the report's "
+                            f"output under `{contract.report.output}`")
+
     rows = {a.row for a in acceptance}
     for component in components:
         for row in component.rows:
@@ -252,6 +289,13 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
         if kind == "feature" and not owned:
             problems.append(f"components[{component.name}]: owns no acceptance row; "
                             "merge it into a neighbour")
+        if kind == "analysis" and not owned and contract.report is not None \
+                and not holds_output(component.paths, contract.report.output):
+            problems.append(f"components[{component.name}]: owns no acceptance row and does "
+                            "not write the report; merge it into a neighbour")
+    if kind == "analysis" and not judgements:
+        problems.append("plan.yaml.judgements: an analysis needs at least one conclusion for "
+                        "the owner to judge")
 
     blast = _Reader(top.take("blast_radius", dict, {}), "blast_radius", problems)
     changed_tests = blast.globs("changed_tests")
@@ -279,6 +323,7 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
         questions=tuple(questions),
         assumptions=assumptions,
         blast=shown,
+        judgements=tuple(judgements),
     )
     top.done()
     if problems:

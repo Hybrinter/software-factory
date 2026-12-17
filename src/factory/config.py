@@ -23,6 +23,16 @@ class RepoConfig:
     feature_prefix: str  # feature branches are <feature_prefix><slug>
     work_prefix: str  # unprotected branches the daemon pushes agent work to
     owners: tuple[str, ...]  # approvers until the repository has a contract
+    # Where this machine keeps the target's large inputs, which are not in git. A
+    # contract's `environment.data` paths are looked up under it.
+    data: str | None = None
+
+    def data_dir(self) -> Path:
+        if self.data:
+            return Path(self.data).expanduser()
+        base = os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")
+        return Path(os.environ.get("FACTORY_DATA_DIR",
+                                   Path(base) / "software-factory" / "data")) / self.name
 
     def slug_of(self, branch: str) -> str | None:
         if branch.startswith(self.feature_prefix):
@@ -68,6 +78,10 @@ DEFAULT_ROUTES = {
     "review.fallback": Route("claude-api", ("sonnet",)),
     "condense": Route("claude-api", ("haiku",)),
     "condense.fallback": Route("agy", ("gemini-4-hydrogen-low",)),
+    # An `explore` request: one agent on a scratch branch that never merges.
+    "explore": Route("claude", ("opus",)),
+    # `factory init`: one agent reads a repository and proposes its contract.
+    "onboard": Route("claude", ("fable",)),
 }
 
 
@@ -125,6 +139,7 @@ def load_config(path: Path | None = None) -> Config:
             feature_prefix=item.get("feature_prefix", "feature/"),
             work_prefix=item.get("work_prefix", "factory/"),
             owners=tuple(item.get("owners", [])),
+            data=item.get("data"),
         )
         if not target.owners:
             raise ValueError(f"{target.name}: 'owners' must list at least one GitHub login")

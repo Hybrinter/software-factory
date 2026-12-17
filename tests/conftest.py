@@ -110,6 +110,7 @@ class Fixture:
     def __init__(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
         self.path = path
+        self.data_root = path.parent / "data"  # where this "machine" keeps data directories
         self.repo = Repo(path)
         self._git("init", "-q", "-b", "trunk")
         self._git("config", "user.name", "test")
@@ -164,7 +165,8 @@ class Fixture:
         runners: list[UnsafeLocalRunner] = []
 
         def make(contract, trusted):
-            runner = UnsafeLocalRunner(self.repo, contract.environment.seed_env)
+            runner = UnsafeLocalRunner(self.repo, contract.environment.seed_env, contract,
+                                       self.data_root)
             runners.append(runner)
             return runner
 
