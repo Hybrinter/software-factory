@@ -1,0 +1,88 @@
+version: 1
+slug: add-newton-s-method-51
+kind: feature
+request: 51
+title: Add Newton's method
+summary: 'A new module `src/newton.rs` adds `newton(f, df, x0, tol)`, re-exported from `src/lib.rs`
+  the same way as `bisect`. It iterates `x <- x - f(x)/df(x)`, returns the new point as soon as a
+  step is no larger than `tol` in absolute value, and returns `RootError::NoConvergence` after 100
+  steps without that or when the derivative is zero or not finite.
+
+
+  `RootError` gets no new variant, `bisect` and its tests are untouched, and no dependency or protected
+  file changes. The two acceptance rows are exactly the ones the request lists, in that order.
+
+  '
+interfaces: "### Module `src/newton.rs` (new, private module `newton` declared in `src/lib.rs`)\n\n\
+  ```rust\npub fn newton(\n    f: impl Fn(f64) -> f64,\n    df: impl Fn(f64) -> f64,\n    x0: f64,\n\
+  \    tol: f64,\n) -> Result<f64, RootError>\n```\n\nRe-exported from the crate root by adding `mod\
+  \ newton;` and `pub use newton::newton;` to `src/lib.rs`, so callers write `use rootlab::{newton,\
+  \ RootError};`.\n\n**Algorithm (exact):** start with `x = x0`. Repeat at most 100 times:\n1. `d\
+  \ = df(x)`. If `d == 0.0` or `!d.is_finite()`, return `Err(RootError::NoConvergence)`.\n2. `step\
+  \ = f(x) / d`; `x_new = x - step`.\n3. If `step.abs() <= tol`, return `Ok(x_new)` (the new point,\
+  \ not the old one).\n4. Otherwise `x = x_new`.\n\nIf 100 steps finish without step 3 succeeding,\
+  \ return `Err(RootError::NoConvergence)`.\n\n**Errors:** the only error returned is `RootError::NoConvergence`\
+  \ (existing variant; `RootError` is unchanged: `NoSignChange`, `NoConvergence`, deriving `Debug,\
+  \ Clone, Copy, PartialEq, Eq`). The function does not panic. A NaN step never satisfies `<= tol`,\
+  \ so it does not count as convergence.\n\n**No other public names are added.** The iteration limit\
+  \ of 100 is a private constant in `src/newton.rs`.\n"
+questions:
+- question: When `f(x0)` is already zero but `df(x0)` is zero or not finite (for example `x*x` from
+    `x0 = 0.0`), what should be returned?
+  options:
+  - Err(RootError::NoConvergence), since the derivative is checked first as the request states
+  - Ok(x0), by checking for an exact root before the derivative
+  default: Err(RootError::NoConvergence), since the derivative is checked first as the request states
+assumptions:
+- '"100 steps" means at most 100 Newton updates; convergence on the 100th update still returns Ok.'
+- The stopping test is `step.abs() <= tol` (inclusive), where step = f(x)/df(x); there is no separate
+  test on |f(x)|.
+- The derivative is evaluated and checked at the current point before each step, including at x0.
+- '`tol` is not validated; a negative or NaN `tol` simply never converges and yields NoConvergence.'
+- The acceptance rows are limited to the two the request specifies; quadratic convergence is the motivation
+  and is not measured by a row.
+- No property test file is required; the `props` check keeps passing on the existing `tests/prop_bisect.rs`.
+components:
+- name: newton
+  paths:
+  - src/newton.rs
+  - src/lib.rs
+  rows:
+  - A1
+  - A2
+  purpose: Implement `newton` in a new module and re-export it from the crate root.
+  class: routine
+acceptance:
+- row: A1
+  kind: tolerance
+  statement: '`newton(|x| x*x - 2.0, |x| 2.0*x, 1.0, 1e-12)` returns `Ok(r)` with `|r - 2f64.sqrt()|
+    <= 1e-10`.'
+  threshold: absolute error <= 1e-10
+  source: the request (row 1)
+  asserts: Calls newton on f(x)=x*x-2 with derivative 2x, start 1.0 and tolerance 1e-12, unwraps the
+    result, and asserts its absolute difference from sqrt(2) is <= 1e-10; optionally appends that
+    error to the FACTORY_EVIDENCE file.
+  staged: specs/add-newton-s-method-51/acceptance/acc_newton_sqrt2.rs.staged
+  sha256: 2bfd35614de27d2dd889176ea8e5c7a84b96f9d399adb0494c7bfa09e72ebe0f
+  final: tests/acc_newton_sqrt2.rs
+  component: newton
+  check: tests
+- row: A2
+  kind: exact
+  statement: '`newton(|x| x*x + 1.0, |x| 2.0*x, 0.5, 1e-12)` returns `Err(RootError::NoConvergence)`.'
+  threshold: exact
+  source: the request (row 2); every Newton step for x*x + 1 has absolute value >= 1, so it can never
+    meet tol
+  asserts: Calls newton on f(x)=x*x+1 with derivative 2x, starting point 0.5 and tolerance argument
+    1e-12, and asserts the returned value equals Err(RootError::NoConvergence).
+  staged: specs/add-newton-s-method-51/acceptance/acc_newton_no_real_root.rs.staged
+  sha256: e4946bf47bac8cc7df9d4a81e6978f78217c6460e6802ee1c2c9177139db98f3
+  final: tests/acc_newton_no_real_root.rs
+  component: newton
+  check: tests
+blast_radius:
+  notes: No protected file needs to change. `src/lib.rs` gains two lines (`mod newton;` and `pub use
+    newton::newton;`); `RootError` and `bisect` are unchanged. The two new acceptance files are named
+    `tests/acc_*.rs`, so `sh tools/run-tests.sh unit acc` finds them; Cargo auto-discovers them as
+    integration test targets, so `Cargo.toml` is untouched. The builder may add its own `tests/unit_newton.rs`.
+max_changed_lines: 80
