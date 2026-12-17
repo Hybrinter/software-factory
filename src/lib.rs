@@ -2,10 +2,12 @@
 
 mod bisect;
 mod bracket;
+mod newton;
 mod poly;
 
 pub use bisect::bisect;
 pub use bracket::bracket;
+pub use newton::newton;
 pub use poly::{derivative, horner};
 
 /// Why a root could not be found.
@@ -15,4 +17,6 @@ pub enum RootError {
     NoSignChange,
     /// The iteration limit was reached before the tolerance was met.
     NoConvergence,
+    /// The derivative was zero, so no step could be taken.
+    ZeroDerivative,
 }
