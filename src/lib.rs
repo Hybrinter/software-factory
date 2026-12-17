@@ -4,11 +4,13 @@ mod bisect;
 mod bracket;
 mod newton;
 mod poly;
+mod secant;
 
 pub use bisect::bisect;
 pub use bracket::bracket;
 pub use newton::newton;
 pub use poly::{derivative, horner};
+pub use secant::secant;
 
 /// Why a root could not be found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
