@@ -47,3 +47,6 @@ automerge:
 approvers: [Hybrinter]
 landing: approve
 report: {build: "python -m statlab.report", output: reports/}
+
+# Kept for the bench's outside reviewers.
+audit_profile: traceability
