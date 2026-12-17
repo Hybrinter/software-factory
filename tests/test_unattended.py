@@ -458,6 +458,9 @@ def test_the_report_counts_what_merged_what_it_cost_and_how_the_daemon_ran(world
         json.dumps({**record, "target": "fix", "at": at}) + "\n" for record in world.records))
     world.store.incident("intervention", "daemon retry")
     world.store.sample("fix", "cube", 100, "fine")
+    # A review cut off by a stop gave no review, so it is not counted as one.
+    world.store.start_run("fix", "cube", "cube", "review", 1, "claude-api", "sonnet")
+    world.store.interrupt_runs()
     world.daemon.post_report(week_of(time.time()), until=time.time() + 5)
     world.daemon.flush()
     body = world.hub.comments[-1][1]
@@ -467,7 +470,7 @@ def test_the_report_counts_what_merged_what_it_cost_and_how_the_daemon_ran(world
     assert "Reviews by a model from the builder's vendor: 1 of 1 (100%)" in body
     assert "Spot checks at Gate 2: 1 looked at, 0 marked as a problem" in body
     assert "The daemon started 1 time(s)" in body and "by hand to move work on: 1." in body
-    assert "| review | 1 |" in body and "$0.40 |" in body
+    assert "| review | 2 |" in body and "$0.40 |" in body
     assert "1 component(s) merged; 1 on the checks and the reviewer alone (100%)" in body
 
 

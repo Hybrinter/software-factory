@@ -141,7 +141,8 @@ def measure(store: st.Store, records: list[dict], targets: list[str], start: flo
             row["cost_usd"] += run["cost_usd"] or 0
             row["weekly"] += _delta(run, "seven_day", "used", rising=True)
 
-    reviews = [r for r in runs if r["stage"] == "review" and r["finished_at"]]
+    reviews = [r for r in runs if r["stage"] == "review" and r["finished_at"]
+               and r["failure"] != "interrupted"]
     same_vendor = [r for r in reviews if r["harness"] == "claude-api"]
     stages: dict[str, dict] = {}
     for run in runs:
