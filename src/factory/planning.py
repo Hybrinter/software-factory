@@ -9,6 +9,7 @@ to the acceptance author.
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -265,7 +266,11 @@ class Draft:
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         data = {key: getattr(self, key) for key in self.FIELDS}
-        self.path.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+        # Written beside and moved into place, so a daemon stopped mid-write leaves
+        # the earlier draft and never half of one.
+        beside = self.path.with_name(self.path.name + ".new")
+        beside.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+        os.replace(beside, self.path)
 
     def rows(self) -> list[dict]:
         return (self.plan or {}).get("rows", [])

@@ -24,6 +24,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 TOOLS_IMAGE = "docker.io/library/alpine:3.20"
+# Every agent and check container says which session started it. A daemon clears its
+# own session's containers when it starts again after being stopped (design 2.6.2).
+SESSION_LABEL = "factory.session"
 PROXY_IMAGE = "docker.io/library/python:3.13-slim"
 PROXY_PORT = 3128
 
@@ -189,6 +192,7 @@ class Sandbox:
         self.ensure_proxy(vendor)
         name = f"factory-agent-{uuid.uuid4().hex[:12]}"
         command = [self.podman, "run", "--rm", "--name", name, "--network", vendor.network,
+                   "--label", f"{SESSION_LABEL}={os.environ.get('FACTORY_SESSION', 'manual')}",
                    "--security-opt", "no-new-privileges", "--cpus", str(cpus),
                    "--memory", f"{memory_gb}g", "--pids-limit", "4096", "--workdir", "/work"]
         if inner_sandbox:
@@ -267,3 +271,31 @@ class Sandbox:
         """Delete a directory an agent container wrote into."""
         subprocess.run([self.podman, "unshare", "rm", "-rf", str(path)], capture_output=True)
         shutil.rmtree(path, ignore_errors=True)
+
+    def reset_proxies(self) -> int:
+        """Remove every vendor's proxy, so that the next agent run starts a new one.
+
+        A daemon does this when it starts. A proxy the last daemon started may have
+        lost the process that keeps its container when that daemon was stopped with
+        everything it had started; such a proxy still shows as running."""
+        listed = self._podman("ps", "--all", "--quiet", "--filter", "label=factory.proxy",
+                              check=False)
+        containers = listed.stdout.split()
+        if containers:
+            self._podman("rm", "--force", "--time", "0", *containers, check=False)
+        return len(containers)
+
+    def clear_session(self, session: str, scratch: Path | None = None) -> int:
+        """Remove what a stopped daemon left behind: the containers that carry its label
+        and everything in its scratch directory. Returns how many things were removed."""
+        listed = self._podman("ps", "--all", "--quiet", "--filter",
+                              f"label={SESSION_LABEL}={session}", check=False)
+        containers = listed.stdout.split()
+        if containers:
+            self._podman("rm", "--force", "--time", "0", *containers, check=False)
+        removed = len(containers)
+        if scratch and scratch.is_dir():
+            for entry in scratch.iterdir():
+                self.remove_tree(entry)
+                removed += 1
+        return removed

@@ -1,0 +1,76 @@
+# The factory's own contract (design section 2.4.1): the factory builds itself under
+# the rules it applies to every other repository. The gate reads this file from the
+# trusted branch only.
+version: 1
+environment:
+  containerfile: .factory/Containerfile
+  resources: {cpus: 2, memory_gb: 4}
+  seed_env: FACTORY_SEED
+
+checks:
+  - {id: lint, kind: static, run: "ruff check src tests ops tools", timeout: 3m}
+  # Everything but the property tests. It includes a spread of the stop-and-restart
+  # cases in tests/test_recovery.py; the nightly `crash` check runs all of them.
+  - {id: tests, kind: test,
+     run: "pytest -q -p no:cacheprovider tests --ignore=tests/properties",
+     covers: ["src/**", "tests/**"], timeout: 25m}
+  # Random inputs against the rules one missed case would break: what a path pattern
+  # matches, what the gate admits into the tree it checks, the credential scan, and
+  # messages arriving exactly once. `covers` names only the modules these tests exercise.
+  - {id: props, kind: property,
+     run: "pytest -q -p no:cacheprovider tests/properties --hypothesis-seed=$FACTORY_SEED",
+     covers: ["src/factory/globs.py", "src/factory/treebuilder.py",
+              "src/factory/credentials.py", "src/factory/store.py",
+              "src/factory/daemon.py", "src/factory/upkeep.py"], timeout: 10m}
+  # Nightly: stop the daemon at every boundary of three whole requests and at pairs of
+  # boundaries, and require the same end as a run that was never stopped.
+  - {id: crash, kind: test, stage: nightly,
+     run: "FACTORY_CRASH_SWEEP=full pytest -q -p no:cacheprovider tests/test_recovery.py",
+     timeout: 2h}
+  # Nightly: change the code the merge decision rests on, one operator at a time, and
+  # require that the tests notice. 0.86 was measured when this was written; what is
+  # asked for leaves a margin. See tools/mutate.py for what a survivor means.
+  - {id: mutation, kind: mutation, stage: nightly,
+     run: "python tools/mutate.py --min-score 0.80 --tests 'tests/properties tests/test_gate.py tests/test_agents.py tests/test_unattended.py::test_the_api_key_and_every_login_token_are_searched_for' src/factory/globs.py src/factory/treebuilder.py src/factory/credentials.py",
+     timeout: 90m}
+
+# What a builder can never change. `.factory/`, `.github/`, CODEOWNERS, `specs/` and
+# agent configuration files are protected whatever this list says.
+#   pyproject.toml, uv.lock   the check image is built from them
+#   factory.yaml              which repositories and models the factory may use
+#   ops/, tools/              scripts the owner runs by hand, with the owner's access
+#   docs/council/             the design the factory is built to
+#   conftest.py               a new one could switch tests off without touching them
+protected: ["tests/acceptance/**", "pyproject.toml", "uv.lock", "factory.yaml", "ops/**",
+            "tools/**", "docs/council/**", "**/conftest.py"]
+forbid_added: ['#\s*type:\s*ignore', '#\s*noqa', 'pytest\.mark\.(skip|xfail)', 'pytest\.skip\(',
+               'pytest\.importorskip\(', '#\s*pragma:\s*no cover']
+tests: ["tests/**"]
+acceptance_dir: tests/acceptance/
+components: {roots: ["src/*/"], max_changed_lines: 400}
+
+# Which changes merge on the checks and the reviewer alone. The first rule that matches
+# a path decides.
+automerge:
+  # The code that decides merges, runs checks, holds credentials, confines agents or
+  # talks to GitHub with the gate's identity. A mistake here weakens every other rule,
+  # so each change waits for the owner, whatever the checks say.
+  - paths: ["src/factory/__init__.py", "src/factory/gate.py", "src/factory/service.py",
+            "src/factory/treebuilder.py", "src/factory/runner.py", "src/factory/contract.py",
+            "src/factory/globs.py", "src/factory/plan.py", "src/factory/brief.py",
+            "src/factory/evidence.py", "src/factory/doctor.py", "src/factory/git.py",
+            "src/factory/github.py", "src/factory/rulesets.py", "src/factory/credentials.py",
+            "src/factory/sandbox.py", "src/factory/proxy.py", "src/factory/agents.py",
+            "src/factory/config.py", "src/factory/cli.py"]
+    needs: [owner]
+  # The daemon's loop, its records and its upkeep: what unattended running rests on.
+  - paths: ["src/factory/daemon.py", "src/factory/store.py", "src/factory/upkeep.py"]
+    needs: [static, test, property]
+  # The rest of the daemon: planning, decisions, landing, prompts, reports. It cannot
+  # merge anything itself; the gate judges whatever it proposes.
+  - {paths: ["src/factory/**"], needs: [static, test]}
+  - {paths: ["tests/**"], needs: [static, test]}
+  - {paths: ["docs/**", "README.md"], needs: [static]}
+
+approvers: [Hybrinter]
+landing: approve

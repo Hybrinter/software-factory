@@ -22,7 +22,12 @@ import time
 
 
 def log(**fields) -> None:
-    print(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **fields}), flush=True)
+    try:
+        print(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **fields}), flush=True)
+    except OSError:
+        # Whatever was reading this log is gone, as when the daemon that started the
+        # proxy is killed with everything it started. The tunnel matters more than the line.
+        pass
 
 
 async def pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

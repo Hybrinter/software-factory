@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Install or update the copy of the factory that runs unattended, and start it.
+#
+#   bash ops/phase4/install.sh [REF]        REF defaults to origin/main
+#
+# Run it inside WSL as the user the factory runs as. It keeps a clone of this
+# repository at ~/.local/share/software-factory/app, checked out at REF, with its own
+# virtual environment, and a systemd user service that starts the daemon at boot and
+# starts it again if it stops. The daemon never updates this copy itself: what runs
+# with the factory's credentials changes only when the owner runs this script.
+set -euo pipefail
+
+REF="${1:-origin/main}"
+URL="${FACTORY_REPO_URL:-https://github.com/Hybrinter/software-factory.git}"
+HOME_DIR="$HOME/.local/share/software-factory"
+APP="$HOME_DIR/app"
+VENV="$HOME_DIR/venv"
+UNIT_DIR="$HOME/.config/systemd/user"
+UNIT="factory-daemon.service"
+export PATH="$HOME/.local/bin:$PATH"
+
+for tool in git uv podman systemctl; do
+    command -v "$tool" >/dev/null || { echo "$tool is not installed"; exit 1; }
+done
+for file in apps/agent.json apps/gate.json secrets/claude-oauth-token; do
+    [ -e "$HOME/.config/software-factory/$file" ] \
+        || { echo "missing ~/.config/software-factory/$file (see ops/phase0/README.md)"; exit 1; }
+done
+
+mkdir -p "$HOME_DIR" "$UNIT_DIR"
+old=""
+if [ -d "$APP/.git" ]; then
+    old="$(git -C "$APP" rev-parse --quiet --verify HEAD || true)"
+else
+    git clone --quiet "$URL" "$APP"
+fi
+git -C "$APP" fetch --quiet --prune origin
+new="$(git -C "$APP" rev-parse --verify "$REF^{commit}")"
+
+if [ -n "$old" ] && [ "$old" != "$new" ]; then
+    echo "Updating the running copy from ${old:0:10} to ${new:0:10}. What changes:"
+    git -C "$APP" log --oneline --no-decorate "$old..$new" | sed 's/^/  /' | head -40
+    git -C "$APP" diff --stat "$old" "$new" -- src factory.yaml pyproject.toml uv.lock | tail -25
+fi
+git -C "$APP" checkout --quiet --detach "$new"
+UV_PROJECT_ENVIRONMENT="$VENV" uv sync --quiet --frozen --no-dev --project "$APP"
+
+cat > "$UNIT_DIR/$UNIT" <<UNIT_FILE
+[Unit]
+Description=Software factory daemon
+Documentation=https://github.com/Hybrinter/software-factory
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=$APP
+Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=FACTORY_CONFIG=$APP/factory.yaml
+Environment=FACTORY_REVISION=${new:0:12}
+Environment=PYTHONUNBUFFERED=1
+ExecStart=$VENV/bin/factory daemon run
+# Whatever stops it, it starts again and picks up where GitHub and its records say it was.
+Restart=always
+RestartSec=20
+# A stop takes the gate and any agent client with it; containers they started are
+# cleared by the next start.
+KillMode=control-group
+TimeoutStopSec=30
+# A proxy's container does not end on the stop signal and would hold the stop up for the
+# whole timeout. The next start makes new ones.
+ExecStopPost=-/bin/sh -c 'podman ps -aq --filter label=factory.proxy | xargs -r podman rm -f -t 0'
+
+[Install]
+WantedBy=default.target
+UNIT_FILE
+
+systemctl --user daemon-reload
+systemctl --user enable --quiet "$UNIT"
+systemctl --user restart "$UNIT"
+loginctl show-user "$USER" --property=Linger | grep -q yes \
+    || echo "Warning: linger is off, so the daemon stops when you log out. Run: loginctl enable-linger $USER"
+sleep 3
+systemctl --user --no-pager --lines=0 status "$UNIT" | sed -n '1,5p'
+echo
+echo "Installed ${new:0:10}. The daemon's log: journalctl --user -u $UNIT -f"
+echo "What it is doing:  $VENV/bin/factory daemon status   (from $APP)"
+echo "To stop it:        systemctl --user disable --now $UNIT"

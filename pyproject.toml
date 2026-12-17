@@ -9,7 +9,7 @@ dependencies = ["pyyaml>=6.0"]
 factory = "factory.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8"]
+dev = ["pytest>=8", "ruff>=0.8", "hypothesis>=6.100"]
 
 [build-system]
 requires = ["hatchling"]
@@ -34,3 +34,4 @@ select = ["E", "F", "I", "B", "UP"]
 "ops/phase0/*" = ["E501"]  # one-off spike scripts
 "ops/phase1/scenario.py" = ["E501"]  # holds a Markdown table
 "ops/phase2/exit_test.py" = ["E501"]  # holds stand-in CLI scripts
+"ops/phase4/exit_test.py" = ["E501"]  # holds the text of a request

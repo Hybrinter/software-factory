@@ -24,8 +24,10 @@ from typing import Protocol
 
 from factory.contract import Check, Contract
 from factory.git import Repo
+from factory.github import state_dir
 
 TAIL_BYTES = 6000
+LOG_MAX_BYTES = 2_000_000  # how much of a failed check's output is kept on disk
 # An acceptance check may report what it measured by appending one JSON object per line
 # to the file this variable names: {"row", "name", "value", "limit", "relation"}. The
 # evidence report shows those numbers beside the row (design section 2.5.1).
@@ -49,6 +51,7 @@ class Outcome:
     error: str | None = None
     tail: str = ""
     evidence: tuple[dict, ...] = ()  # measurements the check reported, already validated
+    log: str | None = None  # where the whole output of a failed check was kept
 
     @property
     def passed(self) -> bool:
@@ -109,6 +112,21 @@ def read_evidence(folder: Path) -> tuple[dict, ...]:
             return parse_evidence(handle.read(EVIDENCE_MAX_BYTES))
     except OSError:
         return ()
+
+
+def keep_log(check_id: str, tree: str, output: bytes) -> str | None:
+    """Keep the whole output of a failed check, so a long one can be condensed for the
+    builder's next attempt. The newest two hundred are kept."""
+    folder = state_dir() / "check-logs"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{int(time.time())}-{check_id}-{tree[:12]}.log"
+        path.write_bytes(output[-LOG_MAX_BYTES:])
+        for old in sorted(folder.glob("*.log"))[:-200]:
+            old.unlink(missing_ok=True)
+        return str(path)
+    except OSError:
+        return None
 
 
 class PodmanRunner:
@@ -179,6 +197,7 @@ class PodmanRunner:
             self.repo.export(tree, work)
             command = [
                 self.podman, "run", "--rm", "--name", name,
+                "--label", f"factory.session={os.environ.get('FACTORY_SESSION', 'manual')}",
                 "--network", "none",
                 "--cpus", str(env.cpus), "--memory", f"{env.memory_gb}g", "--pids-limit", "4096",
                 "--security-opt", "no-new-privileges",
@@ -209,7 +228,9 @@ class PodmanRunner:
                                error=f"the container could not run the check: {tail[-400:]}",
                                tail=tail)
             return Outcome(check.id, check.kind, tree, done.returncode, seconds, tail=tail,
-                           evidence=read_evidence(evidence))
+                           evidence=read_evidence(evidence),
+                           log=keep_log(check.id, tree, done.stdout + done.stderr)
+                           if done.returncode != 0 else None)
         finally:
             # Files a check wrote belong to the container's user namespace.
             for folder in (work, evidence):

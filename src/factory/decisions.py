@@ -134,50 +134,54 @@ class DecisionSteps:
     def decide(self, feature, state: st.ComponentState, cause: str, note: str,
                agent_text: str = "") -> None:
         """Stop work on a component and hand it to the owner."""
-        state.state, state.note = st.DECISION, note
-        self.store.save(state)
-        self.say(f"needs a decision ({cause}): {note[:300]}", state)
         said = agent_text.strip()
         if said and self.scanner.scan(said, "agent text"):
             said = ""
         detail = note + (f"\n\nWhat the agent said:\n\n{said}" if said else "")
         number = len(self.store.decisions(state.target, state.slug)) + 1
         decision = st.Decision(state.target, state.slug, state.component, number, cause, detail)
-        if cause in PLANNED:
-            self.store.save_decision(decision)  # the planner writes it up on a later step
-            return
         review = cause == "review_mode" and state.pr is not None
-        decision.state = st.D_REVIEW if review else st.D_MANUAL
-        self.store.save_decision(decision)
-        self.tell(feature, state, note + (
-            "\n\nApprove this pull request to merge it as it is, or reply with a comment to "
-            "send it back to the builder." if review else ""), said)
+        state.state, state.note = st.DECISION, note
+        with self.store.atomic():
+            self.store.save(state)
+            if cause in PLANNED:
+                self.store.save_decision(decision)  # the planner writes it up on a later step
+            else:
+                decision.state = st.D_REVIEW if review else st.D_MANUAL
+                self.store.save_decision(decision)
+                self.tell(feature, state, note + (
+                    "\n\nApprove this pull request to merge it as it is, or reply with a "
+                    "comment to send it back to the builder." if review else ""), said)
+        self.say(f"needs a decision ({cause}): {note[:300]}", state)
 
     def tell(self, feature, state: st.ComponentState, note: str, said: str = "") -> None:
-        """Post a decision the factory cannot prepare a pull request for."""
+        """Have a decision the factory cannot prepare a pull request for posted. Call it
+        inside the `atomic()` block that saves the decision."""
         body = (f"**{DECISION_LABEL}**: component `{state.component}` of `{state.slug}` is "
                 f"waiting for the owner.\n\n{note}")
         if said:
             body += "\n\nWhat the agent said:\n\n> " + said.replace("\n", "\n> ")
         if self.scanner.scan(body, "the decision comment"):
             return
-        hub = self.sides(feature.target)[1]
+        target = feature.target.name
         request = feature.plan.request
         number = state.pr or request
-        if number:
-            hub.comment(number, body)
-            hub.label(number, DECISION_LABEL)
-        if state.pr and request:
-            hub.comment(request, f"**{DECISION_LABEL}**: component `{state.component}` is "
-                        f"waiting for you on #{state.pr}.")
-            hub.label(request, DECISION_LABEL)
+        with self.store.atomic():
+            if number:
+                self.store.queue(target, "comment", number, body)
+                self.store.queue(target, "label", number, DECISION_LABEL)
+            if state.pr and request:
+                self.store.queue(target, "comment", request, f"**{DECISION_LABEL}**: component "
+                                 f"`{state.component}` is waiting for you on #{state.pr}.")
+                self.store.queue(target, "label", request, DECISION_LABEL)
 
     def manual(self, feature, state: st.ComponentState, decision: st.Decision, why: str) -> None:
         decision.state = st.D_MANUAL
-        self.store.save_decision(decision)
+        with self.store.atomic():
+            self.store.save_decision(decision)
+            self.tell(feature, state, f"{CAUSES[decision.cause]} The factory could not "
+                      f"prepare a recommendation: {why}\n\n{decision.detail}")
         self.say(f"decision D{decision.number} is left to the owner: {why[:300]}", state)
-        self.tell(feature, state, f"{CAUSES[decision.cause]} The factory could not prepare a "
-                  f"recommendation: {why}\n\n{decision.detail}")
 
     def fail_decision(self, feature, state: st.ComponentState, decision: st.Decision,
                       what: str) -> bool:
@@ -268,13 +272,14 @@ class DecisionSteps:
             # The builder objected and the planner disagrees. The builder is told why and
             # tries again; its attempts still count, so this cannot go round for ever.
             decision.state = st.D_DISMISSED
-            self.store.save_decision(decision)
             state.state, state.note = st.READY, "the planner dismissed the builder's objection"
             state.feedback = (
                 "You reported an acceptance check as wrong. The planner looked at the report "
                 f"and disagrees: {proposal['explanation']}\n\n{proposal['instruction']}\n\n"
                 "The check stands. Build to it.")
-            self.store.save(state)
+            with self.store.atomic():
+                self.store.save_decision(decision)
+                self.store.save(state)
             return True
         if proposal["action"] in AMENDS:
             self.start_amendment(feature, decision)
@@ -378,15 +383,18 @@ class DecisionSteps:
         if number != decision.pr:
             decision.seen = None
         decision.pr, decision.head, decision.state = number, commit, st.D_OPEN
-        self.store.save_decision(decision)
+        target = feature.target.name
+        with self.store.atomic():
+            self.store.save_decision(decision)
+            if announce:
+                self.store.queue(target, "label", number, DECISION_LABEL)
+                if plan.request:
+                    self.store.queue(
+                        target, "comment", plan.request, f"**{DECISION_LABEL}**: "
+                        f"{proposal['summary']} Approve #{number} to take the recommended "
+                        "option, or reply there to choose another.")
+                    self.store.queue(target, "label", plan.request, DECISION_LABEL)
         self._gate(feature.target, number)  # reports the check; it cannot merge yet
-        if announce:
-            hub.label(number, DECISION_LABEL)
-            if plan.request:
-                hub.comment(plan.request, f"**{DECISION_LABEL}**: {proposal['summary']} "
-                            f"Approve #{number} to take the recommended option, or reply there "
-                            "to choose another.")
-                hub.label(plan.request, DECISION_LABEL)
         self.say(f"decision D{decision.number} is open as #{number}", state)
         return True
 
@@ -409,9 +417,11 @@ class DecisionSteps:
             decision.reply = "\n\n".join(body for _at, body in words)
             decision.seen = max(at for at, _body in words)
             decision.state, decision.failures = st.D_NEW, 0
-            self.store.save_decision(decision)
             self.amendment(decision).unlink(missing_ok=True)
-            self.store.touch(state.target, state.slug, "reply", f"#{decision.pr}")
+            with self.store.atomic():
+                self.store.save_decision(decision)
+                self.store.touch(state.target, state.slug, "reply",
+                                 f"#{decision.pr}@{decision.seen}")
             self.say(f"the owner replied to decision D{decision.number}", state)
             return True
         draft = Draft(self.amendment(decision)) if decision.proposal["action"] in AMENDS else None
@@ -431,34 +441,36 @@ class DecisionSteps:
         return False
 
     def decision_taken(self, feature, state: st.ComponentState, decision: st.Decision) -> bool:
-        workshop, hub = self.sides(feature.target)
+        workshop, _hub = self.sides(feature.target)
         proposal = decision.proposal
         decision.state = st.D_MERGED
-        self.store.save_decision(decision)
-        self.store.touch(state.target, state.slug, "decision", f"#{decision.pr}")
         workshop.delete(feature.target.work_branch(state.slug, f"decision-{decision.number}"))
         workshop.fetch()
-        if feature.plan.request:
-            hub.unlabel(feature.plan.request, DECISION_LABEL)
+        with self.store.atomic():
+            self.store.save_decision(decision)
+            self.store.touch(state.target, state.slug, "decision", f"#{decision.pr}")
+            if feature.plan.request:
+                self.store.queue(state.target, "unlabel", feature.plan.request, DECISION_LABEL)
+            if proposal["action"] == "stop":
+                request = self.store.request_for(state.target, state.slug)
+                if request:
+                    request.state = st.R_STOPPED
+                    request.note = (f"stopped by decision D{decision.number}: "
+                                    f"{proposal['summary']}")
+                    self.store.save_request(request)
+                state.note = f"stopped by decision D{decision.number}"
+            else:
+                what = (f"Row {proposal['row']}'s acceptance check was amended by the owner's "
+                        f"decision D{decision.number}: {proposal['summary']}. The amended "
+                        "check is in place." if proposal["action"] in AMENDS else
+                        f"The owner's decision D{decision.number}: {proposal['summary']}.")
+                state.state, state.attempts, state.blocks, state.review_failures = \
+                    st.READY, 0, 0, 0
+                state.feedback = f"{what}\n\n{proposal['instruction']}".strip()
+                state.note = f"decision D{decision.number} taken; back to the builder"
+            self.store.save(state)
         self.say(f"the owner took decision D{decision.number} (#{decision.pr}): "
                  f"{proposal['action']}", state)
-        if proposal["action"] == "stop":
-            request = self.store.request_for(state.target, state.slug)
-            if request:
-                request.state = st.R_STOPPED
-                request.note = f"stopped by decision D{decision.number}: {proposal['summary']}"
-                self.store.save_request(request)
-            state.note = f"stopped by decision D{decision.number}"
-            self.store.save(state)
-            return True
-        what = (f"Row {proposal['row']}'s acceptance check was amended by the owner's decision "
-                f"D{decision.number}: {proposal['summary']}. The amended check is in place."
-                if proposal["action"] in AMENDS else
-                f"The owner's decision D{decision.number}: {proposal['summary']}.")
-        state.state, state.attempts, state.blocks, state.review_failures = st.READY, 0, 0, 0
-        state.feedback = f"{what}\n\n{proposal['instruction']}".strip()
-        state.note = f"decision D{decision.number} taken; back to the builder"
-        self.store.save(state)
         return True
 
     def await_review(self, feature, state: st.ComponentState, decision: st.Decision) -> bool:
@@ -466,6 +478,9 @@ class DecisionSteps:
         request can merge it."""
         workshop, hub = self.sides(feature.target)
         owners = feature.target.owners
+        pull = hub.pull(state.pr)
+        if pull and pull["merged"]:  # merged just before the daemon stopped
+            return self.reviewed(feature, state, decision)
         if not workshop.repo.is_ancestor(feature.tip, state.head):
             moved = self.resync(feature, state)  # the review must be of what will merge
             if state.state != st.DECISION:  # it conflicted and went back to the builder
@@ -476,33 +491,42 @@ class DecisionSteps:
         if words:
             decision.state = st.D_REPLACED
             decision.seen = max(at for at, _body in words)
-            self.store.save_decision(decision)
-            self.store.touch(state.target, state.slug, "reply", f"#{state.pr}")
             state.state, state.attempts, state.blocks = st.READY, 0, 0
             state.feedback = ("Every check passed, but the owner reviewed the change and asks "
                               "for this:\n\n" + "\n\n".join(body for _at, body in words))
             state.note = "the owner sent the change back"
-            self.store.save(state)
+            with self.store.atomic():
+                self.store.save_decision(decision)
+                self.store.touch(state.target, state.slug, "reply",
+                                 f"#{state.pr}@{decision.seen}")
+                self.store.save(state)
             self.say(state.note, state)
             return True
         if not hub.approved(state.pr, state.head, owners):
             return False
         verdict = self._gate(feature.target, state.pr)
         if verdict.get("state") == "green" and verdict.get("merged"):
-            decision.state = st.D_MERGED
-            self.store.save_decision(decision)
-            self.store.touch(state.target, state.slug, "decision", f"#{state.pr}")
-            state.state, state.note = st.MERGED, f"merged as #{state.pr} on the owner's review"
-            self.store.save(state)
-            workshop.delete(feature.target.work_branch(state.slug, state.component))
-            if feature.plan.request:
-                hub.unlabel(feature.plan.request, DECISION_LABEL)
-            self.say(state.note, state)
-            return True
+            return self.reviewed(feature, state, decision)
         if verdict.get("state") == "failed":
             decision.state = st.D_REPLACED
-            self.store.save_decision(decision)
             state.state, state.note = st.GATE, "approved, but the gate refused it"
-            self.store.save(state)
+            with self.store.atomic():
+                self.store.save_decision(decision)
+                self.store.save(state)
             return True
         return False
+
+    def reviewed(self, feature, state: st.ComponentState, decision: st.Decision) -> bool:
+        """The owner approved a change in review mode and the gate merged it."""
+        workshop, _hub = self.sides(feature.target)
+        decision.state = st.D_MERGED
+        state.state, state.note = st.MERGED, f"merged as #{state.pr} on the owner's review"
+        workshop.delete(feature.target.work_branch(state.slug, state.component))
+        with self.store.atomic():
+            self.store.save_decision(decision)
+            self.store.touch(state.target, state.slug, "decision", f"#{state.pr}")
+            self.store.save(state)
+            if feature.plan.request:
+                self.store.queue(state.target, "unlabel", feature.plan.request, DECISION_LABEL)
+        self.say(state.note, state)
+        return True

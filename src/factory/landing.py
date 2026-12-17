@@ -63,8 +63,16 @@ class LandingSteps:
 
     def sync_step(self, request: st.RequestState) -> bool:
         target = self.config.target(request.target)
-        workshop, _hub = self.sides(target)
-        verdict = self._gate(target, request.sync_pr)
+        workshop, hub = self.sides(target)
+        # Look before asking: the gate may have merged it just before the daemon stopped.
+        pull = hub.pull(request.sync_pr)
+        if pull and pull["state"] != "open" and not pull["merged"]:
+            request.state, request.note = st.R_BUILDING, "the sync was closed; it is made again"
+            request.failures += 1
+            self.store.save_request(request)
+            return True
+        verdict = {"state": "green", "merged": True} if pull and pull["merged"] \
+            else self._gate(target, request.sync_pr)
         state = verdict.get("state")
         reasons = "; ".join(str(r) for r in verdict.get("reasons") or [])
         if state == "green" and verdict.get("merged"):
@@ -135,41 +143,46 @@ class LandingSteps:
             self.store.save_request(request)
             return False
         request.head, request.note = mark, "every check passed; waiting for the owner"
-        self.store.save_request(request)
+        with self.store.atomic():
+            self.store.save_request(request)
+            if first:
+                self.tell_owner(
+                    request, "Every component has merged and every check passes. The "
+                    f"evidence report is on #{request.acceptance_pr}: approve it to land the "
+                    f"work on `{target.trunk}`.", decision=False)
         self.note(request, f"Gate 2: every check passed on {tip[:10]}; the evidence report is "
                   f"on #{request.acceptance_pr}")
-        if first:
-            hub.comment(request.issue, "Every component has merged and every check passes. "
-                        f"The evidence report is on #{request.acceptance_pr}: approve it to "
-                        f"land the work on `{target.trunk}`.")
         return True
 
     def landed(self, request: st.RequestState, pull: dict) -> bool:
         target = self.config.target(request.target)
         workshop, hub = self.sides(target)
         number = request.acceptance_pr
-        self.store.touch(request.target, request.slug, "gate2", f"#{number}")
         # The spot check: what the owner ticked for the sampled pull requests.
         answers = evidence.sample_answers(pull.get("body") or "")
-        for sampled, answer in sorted(answers.items()):
-            self.note(request, f"spot check of #{sampled}: {answer}")
-            if answer == "problem":
-                issue = hub.open_issue(
-                    f"Spot check: a problem in #{sampled} ({request.slug})",
-                    f"At Gate 2 of #{number}, the owner marked the sampled component pull "
-                    f"request #{sampled} as a problem. It had passed every check and the "
-                    f"reviewer, so this is a defect the factory let through. Request "
-                    f"#{request.issue}.", [ESCAPED_LABEL])
-                self.note(request, f"opened #{issue} for the problem in #{sampled}")
-        touches = self.store.touches(request.target, request.slug)
-        kinds = ", ".join(touch["kind"] for touch in touches)
-        request.state, request.note = st.R_DONE, f"landed on {target.trunk} as #{number}"
-        self.store.save_request(request)
+        with self.store.atomic():
+            self.store.touch(request.target, request.slug, "gate2", f"#{number}")
+            for sampled, answer in sorted(answers.items()):
+                self.store.sample(request.target, request.slug, sampled, answer)
+                self.note(request, f"spot check of #{sampled}: {answer}")
+                if answer == "problem":
+                    self.store.queue(
+                        request.target, "issue", None,
+                        f"At Gate 2 of #{number}, the owner marked the sampled component pull "
+                        f"request #{sampled} as a problem. It had passed every check and the "
+                        f"reviewer, so this is a defect the factory let through. Request "
+                        f"#{request.issue}.",
+                        title=f"Spot check: a problem in #{sampled} ({request.slug})",
+                        labels=[ESCAPED_LABEL])
+            touches = self.store.touches(request.target, request.slug)
+            kinds = ", ".join(touch["kind"] for touch in touches)
+            request.state, request.note = st.R_DONE, f"landed on {target.trunk} as #{number}"
+            self.store.save_request(request)
+            self.tell_owner(request, f"Landed on `{target.trunk}` by #{number}. It took "
+                            f"{len(touches)} action(s) from you: {kinds}.", decision=False)
+            self.store.queue(request.target, "unlabel", request.issue, DECISION_LABEL)
+            self.store.queue(request.target, "close", request.issue)
         workshop.fetch()
-        hub.comment(request.issue, f"Landed on `{target.trunk}` by #{number}. It took "
-                    f"{len(touches)} action(s) from you: {kinds}.")
-        hub.unlabel(request.issue, DECISION_LABEL)
-        hub.close_issue(request.issue)
         self.note(request, f"Gate 2: accepted and landed (#{number}); {len(touches)} owner "
                   f"touch(es): {kinds}")
         return True

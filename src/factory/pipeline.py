@@ -275,6 +275,7 @@ class RequestSteps:
     """From a request to Gate 1. Mixed into the daemon."""
 
     poll_seconds = 30
+    now = staticmethod(now_utc)  # GitHub's clock, as near as the daemon can tell
 
     # -- finding requests ----------------------------------------------------------
     def discover(self) -> bool:
@@ -321,23 +322,24 @@ class RequestSteps:
     def draft(self, request: st.RequestState) -> Draft:
         return Draft(self.state_root / "drafts" / request.target / request.slug / "draft.json")
 
-    def tell_owner(self, request: st.RequestState, body: str, decision: bool = True
-                   ) -> str | None:
-        """Comment on the request issue, and return when GitHub says it was posted. Text
-        that holds a credential is never posted."""
-        hub = self.sides(self.config.target(request.target))[1]
+    def tell_owner(self, request: st.RequestState, body: str, decision: bool = True) -> None:
+        """Have a comment posted on the request issue. It is saved with whatever else
+        the caller saves in the same `atomic()` block and sent afterwards, so the owner
+        hears of a change exactly once. Text that holds a credential is never posted."""
         if self.scanner.scan(body, "a comment"):
             body = "An agent's output held a credential, so it is not shown here."
-        at = hub.comment(request.issue, (f"**{DECISION_LABEL}**: " if decision else "") + body)
-        if decision:
-            hub.label(request.issue, DECISION_LABEL)
-        return at
+        with self.store.atomic():
+            self.store.queue(request.target, "comment", request.issue,
+                             (f"**{DECISION_LABEL}**: " if decision else "") + body)
+            if decision:
+                self.store.queue(request.target, "label", request.issue, DECISION_LABEL)
 
     def stop_request(self, request: st.RequestState, why: str) -> None:
         request.state, request.note = st.R_STOPPED, why
-        self.store.save_request(request)
+        with self.store.atomic():
+            self.store.save_request(request)
+            self.tell_owner(request, why)
         self.note(request, f"stopped: {why[:300]}")
-        self.tell_owner(request, why)
 
     def fail_request(self, request: st.RequestState, what: str) -> bool:
         """Count an agent run that gave nothing usable. After a few, the owner is told."""
@@ -439,15 +441,17 @@ class RequestSteps:
             if not lines:
                 return self.fail_request(request, "The planner asked to ask questions and "
                                          "gave none.")
-            at = self.tell_owner(
-                request, "Before a brief can be written, the planner needs to know:\n\n"
-                + "\n".join(lines) + "\n\n" + str(answer.get("reason", ""))
-                + "\n\nReply here and the brief follows.")
             draft.previous, draft.problems, draft.attempted = plan, [], None
             draft.save()
-            request.state, request.seen, request.failures = st.R_QUESTIONS, at or now_utc(), 0
-            request.note = "the planner asked the owner"
-            self.store.save_request(request)
+            with self.store.atomic():
+                self.tell_owner(
+                    request, "Before a brief can be written, the planner needs to know:\n\n"
+                    + "\n".join(lines) + "\n\n" + str(answer.get("reason", ""))
+                    + "\n\nReply here and the brief follows.")
+                # Anything the owner writes from now on is the answer.
+                request.state, request.seen, request.failures = st.R_QUESTIONS, self.now(), 0
+                request.note = "the planner asked the owner"
+                self.store.save_request(request)
             self.note(request, f"the planner asked {len(lines)} question(s)")
             return True
 
@@ -476,9 +480,11 @@ class RequestSteps:
         draft.comments = "\n\n".join(body for _at, body in words)
         draft.save()
         request.seen = max(at for at, _body in words)
-        self.store.save_request(request)
-        self.store.touch(request.target, request.slug, "answer", f"#{request.issue}")
-        hub.unlabel(request.issue, DECISION_LABEL)
+        with self.store.atomic():
+            self.store.save_request(request)
+            self.store.touch(request.target, request.slug, "answer",
+                             f"#{request.issue}@{request.seen}")
+            self.store.queue(request.target, "unlabel", request.issue, DECISION_LABEL)
         self.note(request, "the owner answered the planner's questions")
         return True
 
@@ -571,13 +577,15 @@ class RequestSteps:
             request.seen = None  # a new pull request: nothing on it has been read yet
         request.brief_pr, request.state, request.head = number, st.R_BRIEF, commit
         request.failures, request.note = 0, "the brief is open"
-        self.store.save_request(request)
+        with self.store.atomic():
+            self.store.save_request(request)
+            self.tell_owner(request, f"The brief is ready for you: #{request.brief_pr}. "
+                            "Approve it to start the build, or comment on it to change it.",
+                            decision=False)
         self._gate(target, request.brief_pr)  # reports the check; it cannot merge yet
         gaps = len(draft.gaps)
         self.note(request, f"brief opened as #{request.brief_pr}"
                   + (f", with {gaps} known gap(s)" if gaps else ""))
-        hub.comment(request.issue, f"The brief is ready for you: #{request.brief_pr}. Approve "
-                    "it to start the build, or comment on it to change it.")
         return True
 
     def brief_step(self, request: st.RequestState) -> bool:
@@ -597,14 +605,17 @@ class RequestSteps:
         words = hub.owner_words(request.brief_pr, request.seen, target.owners)
         if words:
             draft = self.draft(request)
-            draft.previous, draft.plan = draft.plan, None
+            if draft.plan is not None:  # None when this step ran before and was cut off
+                draft.previous, draft.plan = draft.plan, None
             draft.comments = "\n\n".join(body for _at, body in words)
             draft.save()
             request.state, request.revisions = st.R_DRAFTING, request.revisions + 1
             request.seen = max(at for at, _body in words)
             request.note = "the owner asked for changes to the brief"
-            self.store.save_request(request)
-            self.store.touch(request.target, request.slug, "revision", f"#{request.brief_pr}")
+            with self.store.atomic():
+                self.store.save_request(request)
+                self.store.touch(request.target, request.slug, "revision",
+                                 f"#{request.brief_pr}@{request.seen}")
             self.note(request, request.note)
             return True
         if not hub.approved(request.brief_pr, request.head, target.owners):
@@ -621,11 +632,12 @@ class RequestSteps:
     def brief_merged(self, request: st.RequestState) -> bool:
         target = self.config.target(request.target)
         workshop, hub = self.sides(target)
-        self.store.add_feature(request.target, request.slug)
-        self.store.touch(request.target, request.slug, "gate1", f"#{request.brief_pr}")
         request.state, request.note = st.R_BUILDING, "the brief was approved"
-        self.store.save_request(request)
         workshop.delete(target.work_branch(request.slug, "brief"))
         workshop.fetch()
+        with self.store.atomic():
+            self.store.add_feature(request.target, request.slug)
+            self.store.touch(request.target, request.slug, "gate1", f"#{request.brief_pr}")
+            self.store.save_request(request)
         self.note(request, f"Gate 1: the owner approved the brief (#{request.brief_pr})")
         return True

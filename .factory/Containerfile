@@ -1,0 +1,19 @@
+# The environment the gate runs the factory's own checks in. It is built only from
+# protected files (this one, pyproject.toml and uv.lock), with the network; the checks
+# themselves run with no network. The tests need git: they build small repositories.
+FROM docker.io/library/python:3.14-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir --disable-pip-version-check uv==0.13.17
+COPY pyproject.toml uv.lock /deps/
+# Exactly the locked versions, and not the factory itself: the checks import it from
+# the tree under test.
+RUN cd /deps && UV_PROJECT_ENVIRONMENT=/deps/venv uv sync --frozen --no-install-project --group dev
+ENV PATH=/deps/venv/bin:$PATH PYTHONPATH=/work/src PYTHONDONTWRITEBYTECODE=1 RUFF_NO_CACHE=true \
+    GIT_CONFIG_GLOBAL=/deps/gitconfig
+# The tree is mounted from the host and owned by another user, and the tests commit.
+RUN git config --file /deps/gitconfig safe.directory '*' \
+    && git config --file /deps/gitconfig user.name check \
+    && git config --file /deps/gitconfig user.email check@example.invalid \
+    && git config --file /deps/gitconfig init.defaultBranch main

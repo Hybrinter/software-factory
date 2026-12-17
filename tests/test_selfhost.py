@@ -1,0 +1,126 @@
+"""The factory as one of its own targets: its contract, its rulesets and its settings."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+from factory import rulesets
+from factory.config import load_config
+from factory.contract import load_contract
+
+ROOT = Path(__file__).parent.parent
+OWNER_ONLY = "this path always needs the owner"
+
+
+def contract():
+    return load_contract((ROOT / ".factory/repo.yaml").read_bytes())
+
+
+def imported_by(module: str, seen: set[str] | None = None) -> set[str]:
+    """Every module of the factory that `module` loads, directly or through another,
+    wherever in the file the import is written."""
+    seen = set() if seen is None else seen
+    if module in seen:
+        return seen
+    seen.add(module)
+    tree = ast.parse((ROOT / "src/factory" / f"{module}.py").read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        names = []
+        if isinstance(node, ast.ImportFrom) and node.module == "factory":
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("factory."):
+            names = [node.module.split(".")[1]]
+        elif isinstance(node, ast.Import):
+            names = [alias.name.split(".")[1] for alias in node.names
+                     if alias.name.startswith("factory.")]
+        for name in names:
+            if (ROOT / "src/factory" / f"{name}.py").exists():
+                imported_by(name, seen)
+    return seen
+
+
+def test_everything_the_gate_runs_waits_for_the_owner():
+    """The gate decides merges. Its own code, and every module it loads, must never
+    merge on the checks alone: a change there could weaken the checks that admit it."""
+    rules = contract()
+    kernel = imported_by("service") | imported_by("gate") | {"cli", "sandbox", "agents", "proxy"}
+    for module in sorted(kernel):
+        assert rules.review_reason(f"src/factory/{module}.py") == OWNER_ONLY, module
+    assert "daemon" not in kernel  # the gate does not depend on the code it judges for
+
+
+def test_the_daemons_own_code_can_merge_on_the_checks():
+    rules = contract()
+    for module in ("daemon", "store", "upkeep"):
+        rule = rules.automerge_rule(f"src/factory/{module}.py")
+        assert set(rule.needs) == {"static", "test", "property"}
+        assert rules.review_reason(f"src/factory/{module}.py") is None  # `props` covers it
+    for path in ("src/factory/pipeline.py", "src/factory/prompts.py", "src/factory/report.py",
+                 "src/factory/a_new_module.py", "tests/test_new.py", "docs/guide.md",
+                 "README.md"):
+        assert rules.review_reason(path) is None, path
+    assert rules.review_reason("scripts/anything.sh") == "no automerge rule matches this path"
+
+
+def test_what_defines_the_checks_or_runs_with_the_owners_access_is_protected():
+    rules = contract()
+    for path in (".factory/repo.yaml", ".factory/Containerfile", "pyproject.toml", "uv.lock",
+                 "factory.yaml", "CODEOWNERS", ".github/ISSUE_TEMPLATE/factory-request.yml",
+                 "ops/phase4/install.sh", "tools/mutate.py", "docs/council/design.md",
+                 "tests/conftest.py", "tests/properties/conftest.py",
+                 "tests/acceptance/test_x.py", "specs/x/plan.yaml", "CLAUDE.md"):
+        assert rules.is_protected(path), path
+    for path in ("src/factory/daemon.py", "tests/test_daemon.py", "docs/guide.md"):
+        assert not rules.is_protected(path), path
+
+
+def test_the_checks_are_the_ones_the_contract_names():
+    rules = contract()
+    stages = {check.id: (check.kind, check.stage) for check in rules.checks}
+    assert stages == {"lint": ("static", "component"), "tests": ("test", "component"),
+                      "props": ("property", "component"), "crash": ("test", "nightly"),
+                      "mutation": ("mutation", "nightly")}
+    assert rules.environment.seed_env == "FACTORY_SEED"
+    assert "$FACTORY_SEED" in rules.check("props").run
+    for check in rules.checks:  # every file a check names exists
+        for word in check.run.replace("'", " ").split():
+            if word.startswith(("tests/", "tools/", "src/")):
+                assert (ROOT / word.split("::")[0]).exists(), word
+    for pattern in rules.check("props").covers:
+        assert (ROOT / pattern).exists(), pattern
+
+
+def test_the_factory_is_a_target_with_its_own_trunk_and_rulesets():
+    config = load_config(ROOT / "factory.yaml")
+    target = config.target("factory")
+    assert (target.trunk, target.feature_prefix, target.work_prefix) == \
+        ("main", "feature/", "work/")
+    assert target.feature_branch("x") == "feature/x"
+    # No branch of one target can be taken for a branch of another.
+    for other in config.targets.values():
+        if other.name != "factory":
+            assert target.slug_of(other.trunk) is None and other.slug_of("main") is None
+            assert target.slug_of(other.feature_branch("x")) is None
+    feature, trunk = rulesets.definitions(target, 42)
+    assert (feature["name"], trunk["name"]) == ("factory-feature", "factory-trunk")
+    assert trunk["conditions"]["ref_name"]["include"] == ["refs/heads/main"]
+    assert feature["conditions"]["ref_name"]["include"] == ["refs/heads/feature/**"]
+    assert not trunk["bypass_actors"] and trunk["enforcement"] == "active"
+    review = next(r for r in trunk["rules"] if r["type"] == "pull_request")["parameters"]
+    assert review["require_code_owner_review"] and review["require_last_push_approval"]
+    assert review["required_approving_review_count"] == 1
+    required = next(r for r in trunk["rules"] if r["type"] == "required_status_checks")
+    assert required["parameters"]["required_status_checks"] == \
+        [{"context": "factory/gate", "integration_id": 42}]
+    assert (ROOT / "CODEOWNERS").read_text().split() == ["*", f"@{target.owners[0]}"]
+
+
+def test_the_credit_and_the_unattended_settings_are_read():
+    config = load_config(ROOT / "factory.yaml")
+    assert config.routes["review.fallback"].harness == "claude-api"
+    assert config.routes["condense"].harness == "claude-api"
+    assert config.routes["condense.fallback"].harness == "agy"
+    assert config.routes["review"].harness == "agy"  # the usual reviewer is not Claude
+    assert 0 < config.credit_monthly_usd <= 100 and config.review_fallback
+    assert 0 <= config.nightly_hour < 24 and config.report_label == "factory-report"
