@@ -1,0 +1,16 @@
+version: 1
+slug: version-1216-2010
+kind: feature
+request: 46
+components:
+  - name: version
+    paths: ["src/quadlab/version.py"]
+    rows: [V1]
+acceptance:
+  - row: V1
+    kind: exact
+    staged: specs/version-1216-2010/acceptance/test_v1_version.py.staged
+    sha256: 10d92eb78a82b44d18caeeb57a7e5bfe54a7fd632d821b07c412a6c4871f733d
+    final: tests/acceptance/test_v1_version.py
+    component: version
+    check: tests
