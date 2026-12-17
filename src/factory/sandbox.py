@@ -272,6 +272,19 @@ class Sandbox:
         subprocess.run([self.podman, "unshare", "rm", "-rf", str(path)], capture_output=True)
         shutil.rmtree(path, ignore_errors=True)
 
+    def reset_proxies(self) -> int:
+        """Remove every vendor's proxy, so that the next agent run starts a new one.
+
+        A daemon does this when it starts. A proxy the last daemon started may have
+        lost the process that keeps its container when that daemon was stopped with
+        everything it had started; such a proxy still shows as running."""
+        listed = self._podman("ps", "--all", "--quiet", "--filter", "label=factory.proxy",
+                              check=False)
+        containers = listed.stdout.split()
+        if containers:
+            self._podman("rm", "--force", "--time", "0", *containers, check=False)
+        return len(containers)
+
     def clear_session(self, session: str, scratch: Path | None = None) -> int:
         """Remove what a stopped daemon left behind: the containers that carry its label
         and everything in its scratch directory. Returns how many things were removed."""

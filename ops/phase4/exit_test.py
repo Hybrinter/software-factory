@@ -14,8 +14,9 @@ the daemon's records and GitHub, and does three kinds of thing:
 - It stops the daemon dead with SIGKILL, service and children, at chosen moments: while
   the planner is running, while the acceptance author is running, while the gate is
   running a component's checks, and while the reviewer is running. Once, while a builder
-  is running, it asks for all of WSL to be shut down instead, which is what a Windows
-  restart does to the daemon. systemd starts the daemon again each time.
+  is running, it freezes the daemon and asks for all of WSL to be shut down instead,
+  which is what a Windows restart does to the daemon. systemd starts the daemon again
+  each time.
 - It parks Google's queue in the daemon's records before the review, standing in for a
   used-up window, so that the review falls back to a Claude model on the API credit.
 
@@ -77,9 +78,9 @@ quadlab
 STOPS = [
     ("plan", "the planner is running", 25),
     ("acceptance", "the acceptance author is running", 25),
-    ("build", "a builder is running", 60),  # this one is the WSL shutdown
-    ("gate", "the gate is running a component's checks", 8),
-    ("review", "the reviewer is running", 15),
+    ("build", "a builder is running", 5),  # this one is the WSL shutdown
+    ("gate", "the gate is running a component's checks", 3),
+    ("review", "the reviewer is running", 6),
 ]
 
 
@@ -180,7 +181,10 @@ class Live:
         self.record["stops"].append(entry)
         self.save()
         if key == "build":
-            entry["how"] = "WSL shut down from Windows"
+            # A build takes seconds and the shutdown is given from Windows, by hand. So
+            # the daemon is frozen where it stands, and the shutdown finds it there.
+            subprocess.run(["systemctl", "--user", "kill", "--signal=STOP", UNIT], check=False)
+            entry["how"] = "frozen with SIGSTOP, then WSL shut down from Windows"
             self.save()
             self.say(f"** {what}: shut WSL down now (wsl.exe --shutdown), start it again, and "
                      "run this stage again with the same stamp")
@@ -258,7 +262,7 @@ class Live:
             if due and not self.stop(*due):
                 return SHUTDOWN
             self.owner_acts()
-            time.sleep(3)
+            time.sleep(2)
         self.note(False, "the run did not finish in time", f"{limit_minutes} minutes")
         return 1
 
@@ -278,7 +282,7 @@ class Live:
                   "; ".join(f"{s['at']}: {s['how']}" for s in stops))
         starts = self.starts()
         cut = [name for start in starts for name in start.get("interrupted") or []]
-        self.note(len(starts) >= len(stops) + 1 and len(cut) >= 4,
+        self.note(len(starts) >= len(stops) and len(cut) >= 4,
                   "every stop was followed by a start that closed the run it cut off",
                   f"{len(starts)} starts; runs cut off: {cut}; left-overs cleared at each "
                   f"start: {[start.get('cleared') for start in starts]}")

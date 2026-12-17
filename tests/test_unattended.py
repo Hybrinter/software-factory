@@ -6,15 +6,17 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import subprocess
 import time
 
 import pytest
 
 from conftest import CONTRACT, CUBE
-from factory import credentials, report, service
+from factory import credentials, proxy, report, service
 from factory import store as st
 from factory.agents import AgentResult
 from factory.gate import State
+from factory.sandbox import Sandbox
 from factory.service import REVIEW_BLOCK, REVIEW_PASS, REVIEW_SAME_VENDOR, GateService
 from factory.upkeep import NIGHTLY_LABEL, week_bounds, week_of
 from fakes import TARGET, World, write
@@ -97,6 +99,33 @@ def test_a_run_cut_off_by_a_stop_is_closed_and_is_not_an_attempt(world):
     [start] = [i for i in world.store.incidents() if i["kind"] == "start"]
     assert json.loads(start["detail"])["interrupted"] == ["build:cube:cube"]
     assert json.loads(start["detail"])["cleared"] == 3
+
+
+def test_a_start_removes_the_last_daemons_containers_scratch_files_and_proxies(tmp_path):
+    calls = []
+
+    class Podman(Sandbox):
+        def _podman(self, *args, check=True, timeout=600):
+            calls.append(args)
+            listed = {"label=factory.session=daemon": "aaa bbb\n",
+                      "label=factory.proxy": "ccc\n"}.get(args[-1], "")
+            return subprocess.CompletedProcess(args, 0, stdout=listed, stderr="")
+
+    (tmp_path / "factory-build-1" / "work").mkdir(parents=True)
+    (tmp_path / "factory-review-2").mkdir()
+    sandbox = Podman()
+    assert sandbox.clear_session("daemon", tmp_path) == 4 and not list(tmp_path.iterdir())
+    assert ("rm", "--force", "--time", "0", "aaa", "bbb") in calls
+    # A proxy can outlive the process that keeps its container and still show as running.
+    assert sandbox.reset_proxies() == 1 and calls[-1] == ("rm", "--force", "--time", "0", "ccc")
+
+
+def test_the_proxy_keeps_tunnelling_when_nothing_reads_its_log(monkeypatch):
+    def gone(*_args, **_kw):
+        raise BrokenPipeError
+
+    monkeypatch.setattr("builtins.print", gone)
+    proxy.log(target="api.anthropic.com:443", allowed=True)  # does not raise
 
 
 def test_an_error_on_one_feature_is_recorded_and_the_owner_hears_after_three(world):

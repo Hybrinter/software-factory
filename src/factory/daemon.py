@@ -1211,7 +1211,7 @@ def make_daemon(config: Config, log=print) -> Daemon:
         Agents(sandbox, secrets.get("CLAUDE_CODE_OAUTH_TOKEN"),
                api_key=secrets.get("ANTHROPIC_API_KEY")),
         scanner=Scanner(secrets), state_root=state, log=log,
-        housekeeping=lambda: sandbox.clear_session(SESSION, scratch),
+        housekeeping=lambda: sandbox.clear_session(SESSION, scratch) + sandbox.reset_proxies(),
         hubs=lambda target: Hub(target, Client(target.repo, app.token)),
         workshops=lambda target: Workshop(
             target, state / "daemon" / f"{target.repo.replace('/', '--')}.git", app.token,

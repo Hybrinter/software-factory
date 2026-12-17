@@ -28,8 +28,12 @@ for file in apps/agent.json apps/gate.json secrets/claude-oauth-token; do
 done
 
 mkdir -p "$HOME_DIR" "$UNIT_DIR"
-[ -d "$APP/.git" ] || git clone --quiet "$URL" "$APP"
-old="$(git -C "$APP" rev-parse --quiet --verify HEAD || true)"
+old=""
+if [ -d "$APP/.git" ]; then
+    old="$(git -C "$APP" rev-parse --quiet --verify HEAD || true)"
+else
+    git clone --quiet "$URL" "$APP"
+fi
 git -C "$APP" fetch --quiet --prune origin
 new="$(git -C "$APP" rev-parse --verify "$REF^{commit}")"
 
