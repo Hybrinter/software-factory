@@ -113,7 +113,7 @@ def test_a_start_removes_the_last_daemons_containers_scratch_files_and_proxies(t
 
     (tmp_path / "factory-build-1" / "work").mkdir(parents=True)
     (tmp_path / "factory-review-2").mkdir()
-    sandbox = Podman()
+    sandbox = Podman(podman="true")  # the checks' container has no podman to call
     assert sandbox.clear_session("daemon", tmp_path) == 4 and not list(tmp_path.iterdir())
     assert ("rm", "--force", "--time", "0", "aaa", "bbb") in calls
     # A proxy can outlive the process that keeps its container and still show as running.

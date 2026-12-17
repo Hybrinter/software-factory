@@ -296,6 +296,9 @@ when WSL goes down, however long that takes.
   builds here take 10 s. It was restarted after stop 1 with shorter thresholds and the freeze
   described above.
 - **The first install said it was an update.** Fixed in `install.sh`.
+- **A test needed `podman`, which the checks' container does not have.** `tests` passed on
+  the host and failed in the container, on the last audit before the pull request was to be
+  approved. The test now stands in for the one command it had left real.
 - **Stopping the service took 30 seconds and ended as a failure**, seen after the run when the
   final revision was installed. A proxy's container does not end on the stop signal, so
   systemd waited out its timeout and killed it. The unit now removes the proxies when the
