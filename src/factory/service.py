@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from factory import audit, evidence
@@ -34,7 +35,7 @@ from factory.gate import (
 )
 from factory.git import Repo
 from factory.github import App, Client, GitHubError, app_record, state_dir
-from factory.runner import PodmanRunner
+from factory.runner import CheckCache, PodmanRunner, check_workers
 
 CHECK_NAME = "factory/gate"
 # The daemon posts the reviewer's result as a pull request review from the agent App,
@@ -108,20 +109,30 @@ class GateService:
         self.state = state_dir()
         self.mirror_path = self.state / "repos" / f"{config.repo.replace('/', '--')}.git"
         self.mirror = Repo(self.mirror_path)
+        self.check_cache = CheckCache(self.state / "check-cache.json")
         self.runners: list[PodmanRunner] = []  # those made for the decision in hand
 
     # -- local copy of the repository -----------------------------------------
-    def fetch(self) -> None:
+    def fetch(self, refs: tuple[str, ...] | None = None) -> None:
         url = f"https://github.com/{self.config.repo}.git"
         if not self.mirror_path.exists():
             self.mirror_path.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(["git", "init", "-q", "--bare", str(self.mirror_path)], check=True)
+            refs = None
         # The token goes in through the environment, never the command line.
         basic = base64.b64encode(f"x-access-token:{self.app.token()}".encode()).decode()
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_CONFIG_COUNT="2",
                    GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
                    GIT_CONFIG_VALUE_0=f"Authorization: Basic {basic}",
                    GIT_CONFIG_KEY_1="credential.helper", GIT_CONFIG_VALUE_1="")
+        if refs:
+            specs = [f"+refs/heads/{ref}:refs/heads/{ref}" for ref in dict.fromkeys(refs) if ref]
+            if specs:
+                done = subprocess.run(
+                    ["git", "fetch", "-q", "--no-tags", url, *specs],
+                    cwd=self.mirror_path, capture_output=True, text=True, env=env)
+                if done.returncode == 0:
+                    return
         done = subprocess.run(
             ["git", "fetch", "-q", "--prune", "--no-tags", url, "+refs/heads/*:refs/heads/*"],
             cwd=self.mirror_path, capture_output=True, text=True, env=env)
@@ -139,7 +150,8 @@ class GateService:
         """A runner for this target: with its data directories, and keeping every log
         when the repository asks for an audit archive."""
         made = PodmanRunner(self.mirror, contract, trusted, data_root=self.config.data_dir(),
-                            keep_logs=contract.audit_profile == "traceability")
+                            keep_logs=contract.audit_profile == "traceability",
+                            cache=getattr(self, "check_cache", None))
         self.runners.append(made)
         return made
 
@@ -178,7 +190,7 @@ class GateService:
         if target.kind is Kind.UNSUPPORTED:
             return target, failed("Not accepted", [target.why]), head, False
 
-        self.fetch()
+        self.fetch((base_ref, head_ref, self.config.trunk))
         self.runners = []
         base = self.mirror.commit(f"refs/heads/{base_ref}")
         if self.mirror.commit(f"refs/heads/{head_ref}") != head:
@@ -349,9 +361,9 @@ class GateService:
         # that asks for one. It is written before a merge, so no merge is without it.
         keep = verdict.state is not State.PENDING and self.audited(head)
         body = None
+        where = audit.folder(self.state, self.config.name, target.slug, target.kind.value,
+                             number, head) if (keep or target.kind is Kind.ACCEPTANCE) else None
         if target.kind is Kind.ACCEPTANCE and verdict.state is not State.PENDING:
-            where = audit.folder(self.state, self.config.name, target.slug, target.kind.value,
-                                 number, head)
             body = self.write_report(pull, target, verdict, head,
                                      str(where) if keep else None)
         if keep:
@@ -375,7 +387,10 @@ class GateService:
         verdict.merged = merged
         self.record(number, pull, target, verdict, head, merged, approved)
         if keep and merged is not None:
-            self.archive(number, pull, target, verdict, head, approved, merged, body)
+            if merged and where is not None and audit.set_merged(where, merged):
+                pass
+            else:
+                self.archive(number, pull, target, verdict, head, approved, merged, body)
         return target, verdict
 
     def append(self, entry: dict) -> None:
@@ -439,13 +454,25 @@ class GateService:
             runner = PodmanRunner(self.mirror, contract, commit,
                                   data_root=self.config.data_dir())
             tree = self.mirror.tree(commit)
-            outcomes = [runner.run(check, tree) for check in contract.checks
-                        if check.stage == "nightly" and check.run is not None]
-            # A committed report must still come out of its build: a later change to the
-            # code it rests on would otherwise leave it stale without anyone noticing.
-            if contract.report is not None and any(contract.report.holds(path)
-                                                   for path in self.mirror.files(tree)):
-                outcomes.append(rebuild_report(self.mirror, runner, contract, tree)[0])
+            nightly_checks = [check for check in contract.checks
+                              if check.stage == "nightly" and check.run is not None]
+            has_report = contract.report is not None and any(
+                contract.report.holds(path) for path in self.mirror.files(tree))
+            workers = check_workers(contract, len(nightly_checks) + int(has_report))
+            if workers > 1:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    check_futs = [pool.submit(runner.run, check, tree) for check in nightly_checks]
+                    report_fut = pool.submit(rebuild_report, self.mirror, runner, contract, tree) \
+                        if has_report else None
+                    outcomes = [f.result() for f in check_futs]
+                    if report_fut is not None:
+                        outcomes.append(report_fut.result()[0])
+            else:
+                outcomes = [runner.run(check, tree) for check in nightly_checks]
+                # A committed report must still come out of its build: a later change to the
+                # code it rests on would otherwise leave it stale without anyone noticing.
+                if has_report:
+                    outcomes.append(rebuild_report(self.mirror, runner, contract, tree)[0])
             entry["seed"] = runner.seed
             entry["checks"] = [{"id": o.check_id, "kind": o.kind, "passed": o.passed,
                                 "timed_out": o.timed_out, "seconds": round(o.seconds, 1),

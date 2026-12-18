@@ -5,12 +5,19 @@ Every tamper case is a good component change plus one thing that must stop it.""
 from __future__ import annotations
 
 import hashlib
+import json
+import subprocess
+import time
+from pathlib import Path
 
 import pytest
 
 from conftest import A1_CHECK, A2_CHECK, CONTRACT, CUBE, Fixture, Symlink, plan_yaml
+from factory import audit
 from factory.brief import brief_for
+from factory.contract import load_contract
 from factory.gate import State, evaluate_brief, evaluate_component, evaluate_trunk
+from factory.runner import CheckCache, Outcome, PodmanRunner
 
 
 def judge(fx: Fixture, head: str, *, base: str | None = None, approved: bool = False,
@@ -316,3 +323,112 @@ def test_a_behind_branch_waits_for_a_sync_not_a_review(fx):
     newer = fx.commit("feature", fx.feature, {"specs/cube/brief.md": "# v2\n"}, "moved on")
     verdict = judge(fx, head, base=newer)
     assert verdict.state is State.PENDING and verdict.waiting == "sync"
+
+
+def test_git_batch_reader_handles_modes_symlinks_nested_dirs_and_live_objects(fx):
+    repo = fx.repo
+    base_tree = repo.tree(fx.feature)
+    # Prime the persistent batch reader before creating new git objects.
+    assert repo.read(fx.feature, "specs/cube/brief.md") is not None
+
+    exec_sha = repo.run("hash-object", "-w", "--stdin", stdin=b"#!/bin/sh\necho hi\n")
+    link_sha = repo.run("hash-object", "-w", "--stdin", stdin=b"../calc/cube.sh")
+    deep_sha = repo.run("hash-object", "-w", "--stdin", stdin=b"deep body\n")
+    changes = [
+        ("100755", exec_sha.stdout.decode().strip(), "bin/run.sh"),
+        ("120000", link_sha.stdout.decode().strip(), "links/cube_link"),
+        ("100644", deep_sha.stdout.decode().strip(), "a/b/c/deep.txt"),
+    ]
+    new_tree = repo.build_tree(base_tree, changes)
+    done = repo.run(
+        "commit-tree", new_tree, "-p", fx.feature, stdin=b"add modes and nested files\n"
+    )
+    new_commit = done.stdout.decode().strip()
+
+    assert repo.has_commit(new_commit) is True
+    assert repo.has_commit("0" * 40) is False
+    files = repo.files(new_commit)
+    assert files["bin/run.sh"][0] == "100755"
+    assert files["links/cube_link"][0] == "120000"
+    assert files["a/b/c/deep.txt"][0] == "100644"
+    assert repo.read(new_commit, "a/b/c/deep.txt") == b"deep body\n"
+    assert repo.read(new_commit, "links/cube_link") == b"../calc/cube.sh"
+
+    # Compare files() against raw `git ls-tree -r -z` output.
+    raw = subprocess.run(
+        ["git", "-C", str(repo.path), "ls-tree", "-r", "-z", new_tree],
+        capture_output=True, check=True,
+    ).stdout
+    expected = {}
+    for rec in raw.split(b"\0"):
+        if not rec:
+            continue
+        meta, path_b = rec.split(b"\t", 1)
+        mode_b, _kind, sha_b = meta.split(b" ")
+        expected[path_b.decode()] = (mode_b.decode(), sha_b.decode())
+    assert repo.files(new_tree) == expected
+    assert {e.path for e in repo.diff(fx.feature, new_commit)} == {
+        "bin/run.sh", "links/cube_link", "a/b/c/deep.txt",
+    }
+    lines = repo.changed_lines(fx.feature, new_commit)
+    assert lines["a/b/c/deep.txt"] == 1 and sum(lines.values()) >= 2
+
+
+def test_check_cache_hits_ttl_data_invalidation_and_keep_logs(fx, tmp_path, monkeypatch):
+    contract = load_contract(CONTRACT)
+    cache = CheckCache(tmp_path / "cache.json", ttl_s=60)
+    log_path = tmp_path / "check.log"
+    log_path.write_text("ok\n", encoding="utf-8")
+    tree = fx.repo.tree(fx.feature)
+    check = contract.check("lint")
+    calls = 0
+    image_tag = "img:v1"
+
+    runner = PodmanRunner(fx.repo, contract, fx.feature, cache=cache)
+    monkeypatch.setattr(runner, "prepare", lambda: (image_tag, None))
+
+    def fake_container(check_id, kind, run, t, timeout_s, output=None):
+        nonlocal calls
+        calls += 1
+        return Outcome(check_id, kind, t, 0, 0.2, log=str(log_path)), {}
+
+    monkeypatch.setattr(runner, "_container", fake_container)
+    assert runner.run(check, tree).passed and calls == 1
+    assert runner.run(check, tree).passed and calls == 1  # cache hit
+
+    # Image / environment change invalidates cache key.
+    image_tag = "img:v2"
+    assert runner.run(check, tree).passed and calls == 2
+
+    # TTL expiration forces re-execution.
+    base_now = time.time()
+    monkeypatch.setattr("factory.runner.time.time", lambda: base_now + 120)
+    assert runner.run(check, tree).passed and calls == 3
+
+    # keep_logs=True requires an existing log file on disk.
+    keep_runner = PodmanRunner(fx.repo, contract, fx.feature, keep_logs=True, cache=cache)
+    monkeypatch.setattr(keep_runner, "prepare", lambda: ("img:v2", None))
+    monkeypatch.setattr(keep_runner, "_container", fake_container)
+    assert keep_runner.run(check, tree).passed and calls == 3  # log exists
+    log_path.unlink()
+    assert keep_runner.run(check, tree).passed and calls == 4  # missing log bypasses hit
+    assert not isinstance(Path(log_path).exists(), str)
+
+
+def test_audit_set_merged_updates_manifest_without_rewriting_logs(tmp_path):
+    where = tmp_path / "audit-item"
+    log_src = tmp_path / "check.log"
+    log_src.write_text("check passed cleanly\n", encoding="utf-8")
+    manifest = audit.write(
+        where, {"kind": "component", "merged": False}, {"report.md": "# ok\n"},
+        [Outcome("tests", "test", "t1", 0, 1.0, log=str(log_src))],
+    )
+    assert manifest["merged"] is False and audit.verify(where, manifest) == []
+    before_inode = (where / "logs/01-tests.log").stat().st_ino
+
+    assert audit.set_merged(where, True) is True
+    saved = (where / audit.MANIFEST).read_text(encoding="utf-8")
+    assert '"merged": true' in saved
+    assert audit.verify(where, json.loads(saved)) == []
+    assert (where / "logs/01-tests.log").stat().st_ino == before_inode
+    assert audit.set_merged(tmp_path / "missing", True) is False
