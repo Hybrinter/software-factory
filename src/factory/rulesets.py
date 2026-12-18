@@ -8,7 +8,10 @@ and can never change them.
 
 from __future__ import annotations
 
+import base64
+
 from factory.config import RepoConfig
+from factory.contract import load_contract
 from factory.github import App, Client, GitHubError
 
 CHECK = "factory/gate"
@@ -41,7 +44,7 @@ def _pull_request(owner_review: bool) -> dict:
     }
 
 
-def definitions(target: RepoConfig, gate_app_id: int) -> list[dict]:
+def definitions(target: RepoConfig, gate_app_id: int, landing: str = "approve") -> list[dict]:
     common = [{"type": "deletion"}, {"type": "non_fast_forward"}, _required_check(gate_app_id)]
 
     def ruleset(suffix: str, include: str, owner_review: bool) -> dict:
@@ -56,14 +59,27 @@ def definitions(target: RepoConfig, gate_app_id: int) -> list[dict]:
 
     return [
         ruleset("feature", f"refs/heads/{target.feature_prefix}**", owner_review=False),
-        ruleset("trunk", f"refs/heads/{target.trunk}", owner_review=True),
+        ruleset("trunk", f"refs/heads/{target.trunk}", owner_review=landing != "auto"),
     ]
+
+
+def trunk_landing(target: RepoConfig, client) -> str:
+    """`auto` only when the contract on the trunk says so; `approve` otherwise."""
+    try:
+        status, data = client.request("GET", f"/contents/.factory/repo.yaml?ref={target.trunk}")
+        if status != 200:
+            return "approve"
+        text = base64.b64decode(data["content"])
+        return "auto" if load_contract(text).landing == "auto" else "approve"
+    except Exception:
+        return "approve"
 
 
 def apply(target: RepoConfig, owner_token: str) -> list[str]:
     """Create or update the target's rulesets. Returns one line per ruleset."""
     client = Client(target.repo, owner_token)
-    wanted = definitions(target, App("gate").record["id"])
+    landing = trunk_landing(target, client)
+    wanted = definitions(target, App("gate").record["id"], landing)
     existing = client.get("/rulesets")
     # Rulesets made before targets had names, for the first sandbox.
     legacy = {"sandbox-feature": "quadlab-feature", "sandbox-main": "quadlab-trunk"}
@@ -79,4 +95,14 @@ def apply(target: RepoConfig, owner_token: str) -> list[str]:
         if status not in (200, 201):
             raise GitHubError(status, f"ruleset {ruleset['name']}: {data}")
         lines.append(f"{verb} {ruleset['name']} (enforcement {data['enforcement']})")
+    if landing == "auto":
+        lines.append(
+            f"landing: auto on {target.trunk}: "
+            "the trunk ruleset does not require the owner's review"
+        )
+    else:
+        lines.append(
+            f"landing: approve on {target.trunk}: "
+            "the trunk ruleset requires the owner's review"
+        )
     return lines
