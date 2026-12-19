@@ -103,6 +103,8 @@ class Config:
     # Unattended work (design sections 2.6.2 and 2.9).
     nightly_hour: int = 2  # local hour from which the nightly stage may start
     report_label: str = "factory-report"
+    concurrency: int = 4
+    check_workers: int = 4
 
     def target(self, key: str) -> RepoConfig:
         """A target by name, or by owner/name when that names exactly one."""
@@ -159,7 +161,9 @@ def load_config(path: Path | None = None) -> Config:
         fallback_after_minutes=int(credit.get("fallback_after_minutes", 30)),
         condense_logs=bool(credit.get("condense_logs", True)),
         nightly_hour=int(unattended.get("nightly_hour", 2)),
-        report_label=str(unattended.get("report_label", "factory-report")))
+        report_label=str(unattended.get("report_label", "factory-report")),
+        concurrency=max(1, int(raw.get("concurrency", 4))),
+        check_workers=max(1, int(raw.get("check_workers", 4))))
 
 
 def repo_config(key: str, path: Path | None = None) -> RepoConfig:

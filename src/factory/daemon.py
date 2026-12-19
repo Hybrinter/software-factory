@@ -32,10 +32,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import urllib.error
 import urllib.parse
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -69,6 +71,7 @@ from factory.upkeep import UpkeepSteps
 RUN_MARKER = "<!-- factory:run target={target} slug={slug} component={component} -->"
 INLINE_DIFF_BYTES = 60_000
 LOW_QUOTA = 0.02  # park a vendor when less than this share of a window is left
+AGY_QUOTA_CACHE_SECONDS = 30.0
 DEFAULT_PARK_SECONDS = 3600
 MAX_REVIEW_FAILURES = 3
 OUTBOX_TRIES = 20  # times a message is tried before it is given up
@@ -100,6 +103,34 @@ class Feature:
         return self.target.feature_branch(self.slug)
 
 
+def _local_remote_sig(remote: str) -> tuple | None:
+    """Cheap ref fingerprint when `remote` is a local git directory."""
+    p = Path(remote)
+    if not p.is_dir():
+        return None
+    git_dir = p / ".git" if (p / ".git").is_dir() else p
+    items = []
+    heads = git_dir / "refs" / "heads"
+    if heads.is_dir():
+        for dirpath, _dirnames, filenames in os.walk(heads):
+            for name in sorted(filenames):
+                fp = Path(dirpath) / name
+                try:
+                    st_info = fp.stat()
+                    items.append((fp.relative_to(git_dir).as_posix(), st_info.st_mtime_ns,
+                                  st_info.st_size, fp.read_bytes()))
+                except OSError:
+                    return None
+    packed = git_dir / "packed-refs"
+    if packed.is_file():
+        try:
+            st_info = packed.stat()
+            items.append(("packed-refs", st_info.st_mtime_ns, st_info.st_size, None))
+        except OSError:
+            return None
+    return tuple(sorted(items))
+
+
 class Workshop:
     """The daemon's own clone of a repository, and its pushes as the agent App."""
 
@@ -109,6 +140,8 @@ class Workshop:
         self.remote = remote or f"https://github.com/{target.repo}.git"
         self.identity = identity or ("factory-agent", "factory-agent@users.noreply.github.com")
         self.repo = Repo(path)
+        self._lock = threading.RLock()
+        self._local_remote_sig: tuple | None = None
 
     def _auth(self) -> dict[str, str]:
         if self.token_source is None:
@@ -120,33 +153,60 @@ class Workshop:
                 "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}",
                 "GIT_CONFIG_KEY_1": "credential.helper", "GIT_CONFIG_VALUE_1": ""}
 
+    @property
+    def is_local(self) -> bool:
+        return Path(self.remote).is_dir()
+
     def fetch(self) -> None:
-        if not self.path.exists():
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["git", "init", "-q", "--bare", str(self.path)], check=True)
-        self.repo.run("fetch", "-q", "--prune", "--no-tags", self.remote,
-                      "+refs/heads/*:refs/heads/*", env=self._auth())
+        with self._lock:
+            if not self.path.exists():
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run(["git", "init", "-q", "--bare", str(self.path)], check=True)
+                self._local_remote_sig = None
+            sig = _local_remote_sig(self.remote)
+            if sig is not None and sig == self._local_remote_sig:
+                return
+            self.repo.run("fetch", "-q", "--prune", "--no-tags", self.remote,
+                          "+refs/heads/*:refs/heads/*", env=self._auth())
+            if sig is not None:
+                self._local_remote_sig = _local_remote_sig(self.remote)
 
     def tip(self, branch: str) -> str | None:
+        if not self.path.exists():
+            return None
+        sha = self.repo._resolve_loose_ref(f"refs/heads/{branch}")
+        if sha is not None:
+            return sha
+        if not (self.path / "packed-refs").is_file() \
+                and not (self.path / "refs" / "heads" / branch).exists():
+            return None
         done = self.repo.run("rev-parse", "--verify", "-q", f"refs/heads/{branch}^{{commit}}",
                              check=False)
         return done.stdout.decode().strip() or None
 
     def has(self, sha: str) -> bool:
-        return self.repo.run("cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode == 0
+        return self.repo.has_commit(sha)
 
     def push(self, sha: str, branch: str, force: bool = True) -> None:
-        self.repo.run("push", "-q", *(["--force"] if force else []), self.remote,
-                      f"{sha}:refs/heads/{branch}", env=self._auth())
+        with self._lock:
+            self.repo.run("push", "-q", *(["--force"] if force else []), self.remote,
+                          f"{sha}:refs/heads/{branch}", env=self._auth())
+            if self.path.exists():
+                self.repo.run("update-ref", f"refs/heads/{branch}", sha, check=False)
+            self._local_remote_sig = None
 
     def delete(self, branch: str) -> None:
-        self.repo.run("push", "-q", self.remote, f":refs/heads/{branch}", env=self._auth(),
-                      check=False)
+        with self._lock:
+            self.repo.run("push", "-q", self.remote, f":refs/heads/{branch}", env=self._auth(),
+                          check=False)
+            if self.path.exists():
+                self.repo.run("update-ref", "-d", f"refs/heads/{branch}", check=False)
+            self._local_remote_sig = None
 
     def snapshot(self, worktree: Path, base_tree: str) -> str:
         """The tree of a directory an agent worked in. `.gitignore` files are honoured, so
         caches and build output stay out."""
-        with tempfile.TemporaryDirectory(prefix="factory-index-") as tmp:
+        with self._lock, tempfile.TemporaryDirectory(prefix="factory-index-") as tmp:
             env = dict(os.environ, GIT_DIR=str(self.path.resolve()),
                        GIT_WORK_TREE=str(worktree), GIT_INDEX_FILE=str(Path(tmp) / "index"),
                        GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", LC_ALL="C")
@@ -169,7 +229,8 @@ class Workshop:
         env = {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email,
                "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email}
         parents = [arg for sha in (parent, *more_parents) for arg in ("-p", sha)]
-        done = self.repo.run("commit-tree", tree, *parents, stdin=message.encode(), env=env)
+        with self._lock:
+            done = self.repo.run("commit-tree", tree, *parents, stdin=message.encode(), env=env)
         return done.stdout.decode().strip()
 
 
@@ -350,7 +411,8 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
 
     def __init__(self, config: Config, store: st.Store, agents, *, scanner: Scanner,
                  state_root: Path, hubs=None, workshops=None, gate=None, images=None,
-                 runners=None, nightly=None, housekeeping=None, log=print) -> None:
+                 runners=None, nightly=None, housekeeping=None, log=print,
+                 concurrency: int = 1, fetch_interval: float = 0.0) -> None:
         """`hubs(target)` and `workshops(target)` build the GitHub and git sides for a
         target; `gate(target, pr)` returns the gate's decision as a dict; `images(repo,
         contract, trusted)` names the container image an agent runs in; `runners(repo,
@@ -367,6 +429,15 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
         self._nightly = nightly or self._run_nightly
         self._housekeeping = housekeeping
         self._log = log
+        self.concurrency = max(1, concurrency)
+        self.fetch_interval = max(0.0, float(fetch_interval))
+        self._sides_lock = threading.Lock()
+        self._held_lock = threading.Lock()
+        self._agy_quota_lock = threading.Lock()
+        self._agy_quota_cache: tuple[float, dict | None, object] | None = None
+        self._fetch_lock = threading.Lock()
+        self._repo_locks: dict[str, threading.Lock] = {}
+        self._last_fetch: dict[str, float] = {}
         self._cache: dict[str, tuple[Workshop, Hub]] = {}
         self._held: dict[str, tuple[int, float]] = {}  # work that erred: count, retry time
         # In tests an error in a step is a failure. Running for real, it is recorded,
@@ -398,13 +469,15 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
                      for mount in contract.environment.data)
 
     def sides(self, target: RepoConfig) -> tuple[Workshop, Hub]:
-        if target.name not in self._cache:
-            self._cache[target.name] = (self._workshops(target), self._hubs(target))
-        return self._cache[target.name]
+        with self._sides_lock:
+            if target.name not in self._cache:
+                self._cache[target.name] = (self._workshops(target), self._hubs(target))
+            return self._cache[target.name]
 
     def _gate_command(self, *args: str, timeout: int) -> dict:
         """Run the gate as its own process: the daemon never loads the gate's key."""
         env = dict(os.environ)
+        env.setdefault("FACTORY_CHECK_WORKERS", str(self.config.check_workers))
         if self.config.path:
             env["FACTORY_CONFIG"] = str(self.config.path)
         done = subprocess.run([sys.executable, "-m", "factory.cli", "gate", *args, "--json"],
@@ -486,7 +559,8 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
         """Run one piece of work's step. If it raises, the error is recorded and that
         work is held back for a while, so one request cannot stop the others. After a
         few errors in a row the owner is told on the request."""
-        held = self._held.get(key)
+        with self._held_lock:
+            held = self._held.get(key)
         if held and held[1] > time.monotonic():
             return False
         try:
@@ -494,8 +568,10 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
         except Exception as err:
             if self.strict or transient(err):
                 raise
-            count = (held[0] if held else 0) + 1
-            self._held[key] = (count, time.monotonic() + min(60 * 2 ** count, 3600))
+            with self._held_lock:
+                prev = self._held.get(key)
+                count = (prev[0] if prev else 0) + 1
+                self._held[key] = (count, time.monotonic() + min(60 * 2 ** count, 3600))
             detail = f"{type(err).__name__}: {err}"[:600]
             where = traceback.format_exc(limit=-3)[-1200:]
             self._log(f"{time.strftime('%H:%M:%S')} {key}: error in a step ({detail}); "
@@ -508,7 +584,8 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
                         f"still retrying, more slowly each time:\n\n> {detail}\n\nNothing is "
                         "lost. If it does not clear, the factory's own code needs a fix."))
             return False
-        self._held.pop(key, None)
+        with self._held_lock:
+            self._held.pop(key, None)
         return moved
 
     def load_feature(self, target: RepoConfig, slug: str) -> Feature | None:
@@ -581,8 +658,8 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
             job=stage, model=model, prompt=prompt, schema=schema, outcomes=outcomes,
             worktree=worktree, log=log, **({"image": image} if image else {}),
             **({"credit": True} if credit else {}), **extra)
-        if not credit and self.config.measure_quota and result.failure != "usage_limit" and (
-                result.quota_after is None or result.quota_after == result.quota_before):
+        if not credit and self.config.measure_quota and result.failure != "usage_limit" \
+                and result.quota_after is None:
             result.quota_after = self.agents.claude_quota() or result.quota_after
         self._finish(run_id, result)
         if credit and result.failure in ("usage_limit", "credit"):
@@ -596,15 +673,30 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
             return None
         return result
 
+    def _cached_agy_quota(self, *, fresh: bool = False) -> dict | None:
+        fn = self.agents.agy_quota
+        with self._agy_quota_lock:
+            cached = self._agy_quota_cache
+            now = time.monotonic()
+            if not fresh and cached is not None and cached[2] is fn \
+                    and (now - cached[0]) < AGY_QUOTA_CACHE_SECONDS:
+                return cached[1]
+        quota = fn()
+        with self._agy_quota_lock:
+            self._agy_quota_cache = (time.monotonic(), quota, fn)
+        return quota
+
     def agy_ready(self) -> tuple[bool, dict | None]:
         """Whether a Gemini run may start, and the usage windows as they stand. Parks
         Google's queue when a window is nearly used up."""
         if self.store.parked("agy"):
             return False, None
-        before = self.agents.agy_quota()
+        before = self._cached_agy_quota()
         low = [(name, window) for name, window in (before or {}).items()
                if window.get("remaining") is not None and window["remaining"] < LOW_QUOTA]
         if low:
+            with self._agy_quota_lock:
+                self._agy_quota_cache = None
             name, window = low[0]
             until = window.get("resets_at") or time.time() + DEFAULT_PARK_SECONDS
             self.store.park("agy", until, f"Google's {name} window is used up")
@@ -638,15 +730,34 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
             image=image, env=env or {}, cpus=cpus, memory_gb=memory_gb, log=log,
             **({"data": data} if data else {}))
         result.quota_before = before
-        result.quota_after = self.agents.agy_quota() if self.config.measure_quota else None
-        self._finish(run_id, result)
         if result.failure == "usage_limit":
+            with self._agy_quota_lock:
+                self._agy_quota_cache = None
+            self._finish(run_id, result)
             self.park_agy(before, result)
             return None
+        result.quota_after = (
+            self._cached_agy_quota(fresh=True) if self.config.measure_quota else None
+        )
+        self._finish(run_id, result)
         return result
 
     # -- the loop --------------------------------------------------------------------
-    def refresh(self) -> None:
+    def refresh_target(self, target: RepoConfig, *, force: bool = False) -> None:
+        """Fetch one repository unless it was fetched within `fetch_interval`."""
+        workshop = self.sides(target)[0]
+        with self._fetch_lock:
+            lock = self._repo_locks.setdefault(target.repo, threading.Lock())
+        with lock:
+            now = time.monotonic()
+            last = self._last_fetch.get(target.repo)
+            if not force and not workshop.is_local and last is not None \
+                    and (now - last) < self.fetch_interval:
+                return
+            workshop.fetch()
+            self._last_fetch[target.repo] = time.monotonic()
+
+    def refresh(self, *, force: bool = False) -> None:
         """Fetch every repository that has work in progress, once."""
         names = {request.target for request in self.store.requests(st.R_ACTIVE)}
         names |= {target for target, _slug in self.store.features()}
@@ -654,7 +765,7 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
         for name in sorted(names):
             target = self.config.target(name)
             if target.repo not in fetched:
-                self.sides(target)[0].fetch()
+                self.refresh_target(target, force=force)
                 fetched.add(target.repo)
 
     def step(self) -> bool:
@@ -727,8 +838,248 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
         return request is not None and len(merged) == len(feature.plan.components) \
             and self.land(request, feature)
 
+    def _request_task(self, request: st.RequestState) -> bool:
+        steps = {st.R_NEW: self.plan_step, st.R_QUESTIONS: self.plan_step,
+                 st.R_DRAFTING: self.draft_step, st.R_BRIEF: self.brief_step,
+                 st.R_SYNC: self.sync_step, st.R_ACCEPTANCE: self.acceptance_step}
+
+        def _act() -> bool:
+            cur = self.store.request(request.target, request.issue)
+            if cur is None or cur.state not in st.R_ACTIVE:
+                return False
+            step = self.explore_step if cur.kind == "explore" else steps.get(cur.state)
+            return step(cur) if step is not None else False
+
+        return self.guarded(f"{request.target}/{request.slug}", _act,
+                            (request.target, request.issue))
+
+    def _component_task(self, target_name: str, slug: str, component_name: str,
+                        expected_state: str, issue: tuple[str, int] | None) -> bool:
+        def _act() -> bool:
+            target = self.config.target(target_name)
+            feature = self.load_feature(target, slug)
+            if feature is None:
+                return False
+            state = self.store.component(target.name, slug, component_name)
+            if state.state != expected_state:
+                return True
+            if expected_state == st.DECISION:
+                decision = self.store.active_decision(target.name, slug, component_name)
+                return decision is not None and self.decision_step(feature, state, decision)
+            handler = {st.READY: self.build, st.GATE: self.gate_step,
+                       st.REVIEW: self.review_step}.get(state.state)
+            return handler(feature, state) if handler is not None else False
+
+        return self.guarded(f"{target_name}/{slug}/{component_name}", _act, issue)
+
+    def _land_task(self, request: st.RequestState, target_name: str, slug: str) -> bool:
+        def _act() -> bool:
+            cur_req = self.store.request(request.target, request.issue)
+            if cur_req is None or cur_req.state != st.R_BUILDING:
+                return False
+            feature = self.load_feature(self.config.target(target_name), slug)
+            if feature is None:
+                return False
+            return self.land(cur_req, feature)
+
+        return self.guarded(f"{target_name}/{slug}", _act, (request.target, request.issue))
+
+    def _concurrent_tasks(self, active_locks: set[str], no_progress: dict[str, float],
+                          interval: int, until_idle: bool) -> list[tuple[str, set[str], object]]:
+        tasks: list[tuple[str, set[str], object]] = []
+        steps = {st.R_NEW: self.plan_step, st.R_QUESTIONS: self.plan_step,
+                 st.R_DRAFTING: self.draft_step, st.R_BRIEF: self.brief_step,
+                 st.R_SYNC: self.sync_step, st.R_ACCEPTANCE: self.acceptance_step}
+
+        def eligible(work_key: str, locks: set[str]) -> bool:
+            if locks & active_locks:
+                return False
+            since = no_progress.get(work_key)
+            if since is not None and (until_idle or (time.monotonic() - since) < interval):
+                return False
+            return True
+
+        for req in self.store.requests(st.R_ACTIVE):
+            step = self.explore_step if req.kind == "explore" else steps.get(req.state)
+            if step is None:
+                continue
+            work_key = f"req:{req.target}/{req.slug}"
+            locks = {work_key}
+            if req.kind != "explore" and req.state in (st.R_BRIEF, st.R_SYNC, st.R_ACCEPTANCE):
+                locks.add(f"fgate:{req.target}/{req.slug}")
+            if eligible(work_key, locks):
+                tasks.append((work_key, locks, lambda r=req: self._request_task(r)))
+
+        for target_name, slug in self.store.features():
+            req = self.store.request_for(target_name, slug)
+            if req is not None and req.state != st.R_BUILDING:
+                continue
+            if f"req:{target_name}/{slug}" in active_locks:
+                continue
+            target = self.config.target(target_name)
+            feature = self.load_feature(target, slug)
+            if feature is None:
+                continue
+            merged: set[str] = set()
+            states: dict[str, st.ComponentState] = {}
+            for component in feature.plan.components:
+                state = self.store.component(target.name, slug, component.name)
+                comp_key = f"comp:{target.name}/{slug}/{component.name}"
+                if state.state != st.MERGED and comp_key not in active_locks \
+                        and self.promoted(feature, component.name):
+                    self.sides(target)[0].delete(target.work_branch(slug, component.name))
+                    state.state, state.note = st.MERGED, "merged on GitHub"
+                    self.store.save(state)
+                states[component.name] = state
+                if state.state == st.MERGED:
+                    merged.add(component.name)
+            issue = (target_name, req.issue) if req else None
+            for component in feature.plan.components:
+                state = states[component.name]
+                if state.state == st.MERGED:
+                    continue
+                comp_key = f"comp:{target.name}/{slug}/{component.name}"
+                if state.state == st.DECISION:
+                    decision = self.store.active_decision(target.name, slug, component.name)
+                    if decision is None:
+                        continue
+                    locks = {comp_key, f"fgate:{target.name}/{slug}"} \
+                        if decision.state == st.D_OPEN else {comp_key}
+                    if eligible(comp_key, locks):
+                        tasks.append((
+                            comp_key, locks,
+                            lambda t=target.name, s=slug, c=component.name, i=issue:
+                                self._component_task(t, s, c, st.DECISION, i),
+                        ))
+                    continue
+                if not set(component.depends_on) <= merged:
+                    continue
+                locks = {comp_key, f"fgate:{target.name}/{slug}"} \
+                    if state.state == st.GATE else {comp_key}
+                if eligible(comp_key, locks):
+                    tasks.append((
+                        comp_key, locks,
+                        lambda t=target.name, s=slug, c=component.name, es=state.state, i=issue:
+                            self._component_task(t, s, c, es, i),
+                    ))
+            if req is not None and len(merged) == len(feature.plan.components):
+                has_comp = any(k.startswith(f"comp:{target.name}/{slug}/") for k in active_locks)
+                land_key = f"land:{target.name}/{slug}"
+                locks = {land_key, f"fgate:{target.name}/{slug}"}
+                if not has_comp and eligible(land_key, locks):
+                    tasks.append((land_key, locks,
+                                  lambda r=req, t=target_name, s=slug: self._land_task(r, t, s)))
+
+        if not tasks:
+            upkeep_steps = (
+                ("owner_changes", "owner changes", self.owner_changes),
+                ("weekly_step", "the weekly report", self.weekly_step),
+                ("nightly_step", "the nightly stage", self.nightly_step),
+            )
+            for name, guard_key, fn in upkeep_steps:
+                work_key = f"upkeep:{name}"
+                locks = {work_key}
+                if eligible(work_key, locks):
+                    tasks.append((work_key, locks,
+                                  lambda gk=guard_key, f=fn: self.guarded(gk, f)))
+        return tasks
+
+    def _run_concurrent(self, until_idle: bool, interval: int, max_steps: int | None) -> None:
+        self.recover()
+        steps = failures = 0
+        last = None
+        in_flight: dict[Future, tuple[str, set[str]]] = {}
+        active_locks: set[str] = set()
+        no_progress: dict[str, float] = {}
+        with ThreadPoolExecutor(max_workers=self.concurrency) as pool:
+            while (max_steps is None or steps < max_steps) or in_flight:
+                try:
+                    self.flush()
+                    if (max_steps is None or steps + len(in_flight) < max_steps) \
+                            and self.discover():
+                        no_progress.clear()
+                        steps += 1
+                        self.flush()
+                        failures, last = 0, None
+                        continue
+                    now = time.monotonic()
+                    if not until_idle:
+                        expired = [k for k, ts in no_progress.items() if (now - ts) >= interval]
+                        for k in expired:
+                            no_progress.pop(k, None)
+                    if max_steps is None or steps + len(in_flight) < max_steps:
+                        self.refresh()
+                        for work_key, locks, fn in self._concurrent_tasks(
+                                active_locks, no_progress, interval, until_idle):
+                            if len(in_flight) >= self.concurrency:
+                                break
+                            if max_steps is not None and steps + len(in_flight) >= max_steps:
+                                break
+                            if locks & active_locks:
+                                continue
+                            active_locks |= locks
+                            in_flight[pool.submit(fn)] = (work_key, locks)
+                except Exception as err:
+                    if self.strict or until_idle:
+                        raise
+                    failures += 1
+                    detail = f"{type(err).__name__}: {err}"[:600]
+                    if detail != last:
+                        self.store.incident("unreachable" if transient(err) else "error", detail)
+                        self._log(f"{time.strftime('%H:%M:%S')} {detail}; waiting")
+                    last = detail
+                    time.sleep(min(interval * failures, 900))
+                    continue
+
+                if in_flight:
+                    done, _ = wait(
+                        in_flight,
+                        timeout=None if until_idle else min(interval, 5),
+                        return_when=FIRST_COMPLETED,
+                    )
+                    if not done:
+                        failures, last = 0, None
+                        continue
+                    for fut in done:
+                        work_key, locks = in_flight.pop(fut)
+                        active_locks -= locks
+                        try:
+                            moved = fut.result()
+                        except Exception as err:
+                            if self.strict or until_idle:
+                                raise
+                            failures += 1
+                            detail = f"{type(err).__name__}: {err}"[:600]
+                            if detail != last:
+                                self.store.incident(
+                                    "unreachable" if transient(err) else "error", detail)
+                                self._log(f"{time.strftime('%H:%M:%S')} {detail}; waiting")
+                            last = detail
+                            no_progress[work_key] = time.monotonic()
+                            time.sleep(min(interval * failures, 900))
+                        else:
+                            failures, last = 0, None
+                            if moved:
+                                no_progress.clear()
+                                steps += 1
+                            else:
+                                no_progress[work_key] = time.monotonic()
+                    self.flush()
+                    continue
+
+                if until_idle:
+                    return
+                if max_steps is not None and steps >= max_steps:
+                    return
+                self.store.set_mark("daemon:alive", str(int(time.time())))
+                no_progress.clear()
+                time.sleep(interval)
+
     def run(self, until_idle: bool = False, interval: int = 60, max_steps: int | None = None
             ) -> None:
+        if self.concurrency > 1:
+            self._run_concurrent(until_idle, interval, max_steps)
+            return
         self.recover()
         steps = failures = 0
         last = None
@@ -848,8 +1199,8 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
                 system_file=system_file, env=env, cpus=contract.environment.cpus,
                 memory_gb=contract.environment.memory_gb + 2, log=log,
                 **({"data": mounts} if mounts else {}))
-            if self.config.measure_quota and result.failure != "usage_limit" and (
-                    result.quota_after is None or result.quota_after == result.quota_before):
+            if self.config.measure_quota and result.failure != "usage_limit" \
+                    and result.quota_after is None:
                 result.quota_after = self.agents.claude_quota() or result.quota_after
             self._finish(run_id, result)
             return self.after_build(feature, state, attempt, result, worktree, start)
@@ -1160,8 +1511,11 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
                 result = self.agents.review(tree=tree_dir, review_dir=review_dir, model=model,
                                             prompt=prompt, changed=changed, log=log)
                 result.quota_before = before
-                result.quota_after = self.agents.agy_quota() if self.config.measure_quota \
-                    else None
+                if result.failure == "usage_limit":
+                    with self._agy_quota_lock:
+                        self._agy_quota_cache = None
+                elif self.config.measure_quota:
+                    result.quota_after = self._cached_agy_quota(fresh=True)
             self._finish(run_id, result)
         finally:
             self.discard(scratch)
@@ -1245,7 +1599,8 @@ def make_daemon(config: Config, log=print, session: str = SESSION) -> Daemon:
         hubs=lambda target: Hub(target, Client(target.repo, app.token)),
         workshops=lambda target: Workshop(
             target, state / session / f"{target.repo.replace('/', '--')}.git", app.token,
-            identity=identity))
+            identity=identity),
+        concurrency=config.concurrency, fetch_interval=15.0)
 
 
 def quota_report(store: st.Store) -> dict:

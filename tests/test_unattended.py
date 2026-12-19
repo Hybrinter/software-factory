@@ -7,7 +7,9 @@ from __future__ import annotations
 import dataclasses
 import json
 import subprocess
+import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -487,3 +489,36 @@ def test_the_report_names_a_check_that_gave_both_results_on_one_tree(world):
     assert found["checks"]["lint"]["flaky"] == 0 and "x" not in found["checks"]
     text = report.weekly(world.store, records, ["fix"], time.time() - 60, time.time() + 60)
     assert "| `tests` | 2 | 1 | 20 s | 30 s | 1 |" in text
+
+
+def test_mutate_coverage_guided_parallel_runner(tmp_path):
+    src = tmp_path / "src"
+    tests = tmp_path / "tests"
+    src.mkdir()
+    tests.mkdir()
+    mod = src / "mod.py"
+    mod.write_text(
+        "def is_positive(x: int) -> bool:\n"
+        "    return x > 0\n\n"
+        "def untouched(y: int) -> bool:\n"
+        "    return y == 5\n",
+        encoding="utf-8",
+    )
+    test_file = tests / "test_mod.py"
+    test_file.write_text(
+        "from mod import is_positive\n\n"
+        "def test_positive():\n"
+        "    assert is_positive(1) is True\n"
+        "    assert is_positive(0) is False\n",
+        encoding="utf-8",
+    )
+    script = Path(__file__).parent.parent / "tools" / "mutate.py"
+    done = subprocess.run(
+        [sys.executable, str(script), "--workers", "2", "--min-score", "0.50",
+         "--source-root", str(src), "--tests", str(test_file), str(mod)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert f"{mod}: done" in done.stdout
+    assert "y == 5" in done.stdout
+    assert "2 of 4 changes were caught by the tests (50%)" in done.stdout

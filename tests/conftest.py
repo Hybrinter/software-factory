@@ -7,9 +7,12 @@ contract, protected files, unit and acceptance tests, and one approved feature.
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import os
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -106,8 +109,30 @@ class Symlink(str):
     """A file value meaning: create a symlink to this target."""
 
 
+_TEMPLATE: tuple[Path, str, str] | None = None
+
+
+def _template_fixture() -> tuple[Path, str, str]:
+    global _TEMPLATE
+    if _TEMPLATE is None or not _TEMPLATE[0].is_dir():
+        tpl = Path(tempfile.mkdtemp(prefix="factory-fixture-tpl-"))
+        atexit.register(lambda p=tpl: shutil.rmtree(p, ignore_errors=True))
+        fx = Fixture.__new__(Fixture)
+        fx._init_fresh(tpl)
+        fx.repo.close()
+        _TEMPLATE = (tpl, fx.trunk, fx.feature)
+    return _TEMPLATE
+
+
 class Fixture:
     def __init__(self, path: Path) -> None:
+        tpl, self.trunk, self.feature = _template_fixture()
+        shutil.copytree(tpl, path, dirs_exist_ok=True, symlinks=True)
+        self.path = path
+        self.data_root = path.parent / "data"  # where this "machine" keeps data directories
+        self.repo = Repo(path)
+
+    def _init_fresh(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
         self.path = path
         self.data_root = path.parent / "data"  # where this "machine" keeps data directories

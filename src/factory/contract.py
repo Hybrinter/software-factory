@@ -7,7 +7,7 @@ trusted branch, never from a pull request.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import yaml
@@ -75,10 +75,15 @@ class Check:
     timeout_s: int
     stage: str
     required: bool
+    red_run: str | None = None
 
     @property
     def behavioural(self) -> bool:
         return self.kind != "static"
+
+    def for_red(self) -> Check:
+        """The check definition used when verifying it fails before a change."""
+        return replace(self, run=self.red_run) if self.red_run else self
 
 
 @dataclass(frozen=True)
@@ -288,6 +293,7 @@ def load_contract(text: str | bytes) -> Contract:
         where = f"checks[{check_id or index}]"
         kind = reader.take("kind", str, "", required=True)
         run, status = reader.take("run", str), reader.take("status", str)
+        red_run = reader.take("red_run", str)
         stage = reader.take("stage", str, "component")
         covers = reader.globs("covers")
         timeout = reader.take("timeout", (str, int), "15m")
@@ -301,6 +307,13 @@ def load_contract(text: str | bytes) -> Contract:
             problems.append(f"{where}: kind must be one of {', '.join(KINDS)}")
         if (run is None) == (status is None):
             problems.append(f"{where}: give exactly one of 'run' or 'status'")
+        if red_run is not None:
+            if not red_run.strip():
+                problems.append(f"{where}.red_run: must not be empty")
+            if status is not None:
+                problems.append(f"{where}.red_run: only valid with 'run', not 'status'")
+            if kind == "static":
+                problems.append(f"{where}.red_run: not valid for a static check")
         if stage not in STAGES:
             problems.append(f"{where}: stage must be one of {', '.join(STAGES)}")
         if not covers:
@@ -313,7 +326,8 @@ def load_contract(text: str | bytes) -> Contract:
         except ValueError as err:
             problems.append(f"{where}.timeout: {err}")
             timeout_s = 0
-        checks.append(Check(check_id, kind, run, status, covers, timeout_s, stage, required))
+        checks.append(Check(check_id, kind, run, status, covers, timeout_s, stage, required,
+                            red_run))
 
     forbid = [str(p) for p in top.take("forbid_added", list, [])]
     compiled = []

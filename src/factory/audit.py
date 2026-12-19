@@ -99,6 +99,19 @@ def write(where: Path, manifest: dict, documents: dict[str, str], outcomes: list
     return manifest
 
 
+def set_merged(where: Path, merged: bool) -> bool:
+    """Update `merged` in an existing archive manifest without re-archiving logs."""
+    path = where / MANIFEST
+    if not path.is_file():
+        return False
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["merged"] = merged
+    beside = where / (MANIFEST + ".new")
+    beside.write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+    os.replace(beside, path)
+    return True
+
+
 def entries(state: Path, target: str, slug: str | None = None) -> list[tuple[Path, dict]]:
     """Every archive folder for a target, oldest first."""
     root = state / "audit" / target
