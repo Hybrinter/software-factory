@@ -367,14 +367,17 @@ class Agents:
               system_file: Path | None = None, env: dict[str, str] | None = None,
               timeout_s: int = 2700, cpus: float = 2, memory_gb: float = 4,
               log: Path | None = None, binary: Path | None = None,
-              data: tuple[Mount, ...] = ()) -> AgentResult:
+              data: tuple[Mount, ...] = (), credit: bool = False) -> AgentResult:
         """One builder run in `worktree`, which it may change. `data` are the
-        repository's data directories, mounted read-only inside it."""
+        repository's data directories, mounted read-only inside it. With `credit` it
+        signs in with the API key in bare mode and is charged to the API credit."""
         stream, completed = self._claude(
             image, model, prompt, worktree=worktree, system_file=system_file,
             schema=BUILD_SCHEMA, env=env or {}, timeout_s=timeout_s, cpus=cpus,
-            memory_gb=memory_gb, log=log, binary=binary, data=data)
+            memory_gb=memory_gb, log=log, binary=binary, data=data, credit=credit)
         result = interpret_claude(stream, completed, model)
+        if credit:
+            result.harness = "claude-api"
         result.log = str(log) if log else None
         return result
 
