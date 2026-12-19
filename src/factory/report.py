@@ -15,6 +15,7 @@ import json
 import time
 from pathlib import Path
 
+from factory import gate
 from factory import store as st
 
 ISSUE_TITLE = "Factory weekly report"
@@ -194,7 +195,12 @@ def measure(store: st.Store, records: list[dict], targets: list[str], start: flo
     incidents = store.incidents(start, end)
     nightly = [e for e in store.events_between(start, end)
                if (e["text"] or "").startswith("nightly ") and e["target"] in targets]
+    landing = {}
+    for name in targets:
+        held = gate.standing(records, name)
+        landing[name] = {"clean": held.clean, "needed": held.needed, "earned": held.earned}
     return {
+        "landing": landing,
         "features": features, "stopped": len(stopped), "waiting": len(waiting),
         "explored": len(explored),
         "merged": len(merges), "auto": len(merges) - len(by_owner),
@@ -265,6 +271,13 @@ def weekly(store: st.Store, records: list[dict], targets: list[str], start: floa
     out += [f"Spot checks at Gate 2: {looked} looked at, {samples['problem']} marked as a "
             f"problem, {samples['not looked']} not looked at. Escaped defects per feature "
             f"landed: {samples['problem']} over {len(features)}."]
+
+    out += ["", "### Landing", "",
+            "| Target | Consecutive clean acceptances | Automatic landing |",
+            "| --- | --- | --- |"]
+    for name, row in m["landing"].items():
+        verdict = "earned" if row["earned"] else f"not yet: {row['needed']} needed"
+        out.append(f"| `{name}` | {row['clean']} | {verdict} |")
 
     out += ["", "### Builders", ""]
     if m["builders"]:
