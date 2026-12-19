@@ -76,6 +76,7 @@ DEFAULT_ROUTES = {
     # On the monthly API credit, which the `claude-api` harness draws on: the review
     # when Google's window is used up, and condensing a failed check's long output.
     "review.fallback": Route("claude-api", ("sonnet",)),
+    "build.credit": Route("claude-api", ("sonnet",)),
     "condense": Route("claude-api", ("haiku",)),
     "condense.fallback": Route("agy", ("gemini-4-hydrogen-low",)),
     # An `explore` request: one agent on a scratch branch that never merges.
@@ -100,6 +101,7 @@ class Config:
     review_fallback: bool = True
     fallback_after_minutes: int = 30  # wait this long for Google before falling back
     condense_logs: bool = True
+    credit_builds_in_last_week: bool = False
     # Unattended work (design sections 2.6.2 and 2.9).
     nightly_hour: int = 2  # local hour from which the nightly stage may start
     report_label: str = "factory-report"
@@ -158,6 +160,7 @@ def load_config(path: Path | None = None) -> Config:
         review_fallback=bool(credit.get("review_fallback", True)),
         fallback_after_minutes=int(credit.get("fallback_after_minutes", 30)),
         condense_logs=bool(credit.get("condense_logs", True)),
+        credit_builds_in_last_week=bool(credit.get("builds_in_last_week", False)),
         nightly_hour=int(unattended.get("nightly_hour", 2)),
         report_label=str(unattended.get("report_label", "factory-report")))
 
