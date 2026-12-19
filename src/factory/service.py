@@ -271,6 +271,8 @@ class GateService:
         `audit_profile: traceability`)."""
         where = audit.folder(self.state, self.config.name, target.slug, target.kind.value,
                              number, head)
+        if merged and audit.set_merged(where, merged):
+            return
         runner = self.runners[-1] if self.runners else None
         contract = runner.contract if runner else None
         manifest = {
@@ -361,9 +363,9 @@ class GateService:
         # that asks for one. It is written before a merge, so no merge is without it.
         keep = verdict.state is not State.PENDING and self.audited(head)
         body = None
-        where = audit.folder(self.state, self.config.name, target.slug, target.kind.value,
-                             number, head) if (keep or target.kind is Kind.ACCEPTANCE) else None
         if target.kind is Kind.ACCEPTANCE and verdict.state is not State.PENDING:
+            where = audit.folder(self.state, self.config.name, target.slug, target.kind.value,
+                                 number, head)
             body = self.write_report(pull, target, verdict, head,
                                      str(where) if keep else None)
         if keep:
@@ -387,10 +389,7 @@ class GateService:
         verdict.merged = merged
         self.record(number, pull, target, verdict, head, merged, approved)
         if keep and merged is not None:
-            if merged and where is not None and audit.set_merged(where, merged):
-                pass
-            else:
-                self.archive(number, pull, target, verdict, head, approved, merged, body)
+            self.archive(number, pull, target, verdict, head, approved, merged, body)
         return target, verdict
 
     def append(self, entry: dict) -> None:

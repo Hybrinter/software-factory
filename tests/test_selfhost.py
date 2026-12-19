@@ -97,9 +97,9 @@ def test_the_factory_is_a_target_with_its_own_trunk_and_rulesets():
     assert (target.trunk, target.feature_prefix, target.work_prefix) == \
         ("main", "feature/", "work/")
     assert target.feature_branch("x") == "feature/x"
-    # No branch of one target can be taken for a branch of another.
+    # No branch of one target can be taken for a branch of another in the same repository.
     for other in config.targets.values():
-        if other.name != "factory":
+        if other.name != "factory" and other.repo.lower() == target.repo.lower():
             assert target.slug_of(other.trunk) is None and other.slug_of("main") is None
             assert target.slug_of(other.feature_branch("x")) is None
     feature, trunk = rulesets.definitions(target, 42)

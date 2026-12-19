@@ -13,7 +13,6 @@ checks:
   # cases in tests/test_recovery.py; the nightly `crash` check runs all of them.
   - {id: tests, kind: test,
      run: "pytest -q -p no:cacheprovider tests --ignore=tests/properties",
-     red_run: "pytest -x -q -p no:cacheprovider tests --ignore=tests/properties",
      covers: ["src/**", "tests/**"], timeout: 25m}
   # Random inputs against the rules one missed case would break: what a path pattern
   # matches, what the gate admits into the tree it checks, the credential scan, and
