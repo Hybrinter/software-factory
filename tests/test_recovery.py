@@ -14,8 +14,14 @@ own nightly check does that.
 
 from __future__ import annotations
 
+import hashlib
 import os
+import pickle
 import re
+import shutil
+import sys
+import tempfile
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -25,17 +31,21 @@ from conftest import Fixture
 from factory import planning
 from factory import store as st
 from factory.daemon import Workshop
-from fakes import FakeAgents, World, write
+from fakes import FakeAgents, FakeHub, World, write
 from test_pipeline import AMEND, C1, C1_PATH, C1_WRONG, FORM, GOOD, OBJECTION, PLAN, SLUG
 
 HUB_CALLS = ("ensure_pr", "update_pr", "post_review", "comment", "label", "unlabel",
              "open_issue", "close_issue", "pin")
 AGENT_CALLS = ("build", "review", "review_credit", "claude_task", "agy_task")
+HUB_ATTRS = ("pulls", "titles", "bodies", "merged", "closed", "heads", "reviews",
+             "comments", "labels", "issues", "approvals", "words", "clock", "pinned")
 # Just after these, something exists on GitHub that the daemon has not written down.
 ALWAYS = ("after ensure_pr", "after gate", "after push", "after post_review", "after comment",
           "after open_issue")
 NOTE = re.compile(r"\n*<!-- factory:note [0-9a-f]+ -->")
 FULL = os.environ.get("FACTORY_CRASH_SWEEP") == "full"
+_WORKER_HOOKED = False
+_WORKER_FUSE: Fuse | None = None
 
 
 class Crash(BaseException):
@@ -50,6 +60,7 @@ class Fuse:
         self.count = 0
         self.plan: list[int] = []
         self.labels: list[str] = []
+        self.recorder: Recorder | None = None
 
     def set(self, *plan: int) -> None:
         self.count, self.plan, self.labels = 0, list(plan), []
@@ -57,10 +68,80 @@ class Fuse:
     def hit(self, label: str) -> None:
         self.count += 1
         self.labels.append(label)
+        if self.recorder is not None:
+            self.recorder.capture(self.count)
         if self.plan and self.count == self.plan[0]:
             self.plan.pop(0)
             self.count = 0
             raise Crash(label)
+
+
+def _dir_fingerprint(path: Path) -> bytes | None:
+    if not path.exists():
+        return None
+    digest = hashlib.sha256()
+    for root, dirs, files in os.walk(path):
+        dirs.sort()
+        folder = Path(root)
+        for name in sorted(files):
+            fp = folder / name
+            rel = fp.relative_to(path).as_posix()
+            digest.update(rel.encode("utf-8", "surrogateescape") + b"\0")
+            if "/objects/" in f"/{rel}":
+                continue
+            try:
+                if fp.is_symlink():
+                    digest.update(b"L" + os.readlink(fp).encode("utf-8", "surrogateescape"))
+                else:
+                    digest.update(b"F" + fp.read_bytes())
+            except OSError:
+                digest.update(b"?")
+    return digest.digest()
+
+
+class Recorder:
+    """Captures deduplicated crash checkpoints during a clean whole run."""
+
+    def __init__(self, world: World, root: Path) -> None:
+        self.world = world
+        self.root = root
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.committed_db: bytes = world.store.db.serialize()
+        self.checkpoints: dict[int, dict] = {}
+        self._gen = {"repo": 0, "mirror": 0, "state": 0}
+        self._prev: dict[str, tuple[bytes | None, Path | None]] = {
+            "repo": (None, None), "mirror": (None, None), "state": (None, None),
+        }
+
+    def _snap(self, key: str, src: Path) -> Path | None:
+        fp = _dir_fingerprint(src)
+        prev_fp, prev_path = self._prev[key]
+        if fp is None:
+            self._prev[key] = (None, None)
+            return None
+        if fp == prev_fp and prev_path is not None:
+            return prev_path
+        self._gen[key] += 1
+        dest = self.root / f"{key}-{self._gen[key]}"
+        shutil.copytree(src, dest, symlinks=True)
+        self._prev[key] = (fp, dest)
+        return dest
+
+    def capture(self, index: int) -> None:
+        world = self.world
+        db_bytes = world.store.db.serialize() if world.store._depth == 0 else self.committed_db
+        hub_state = {attr: getattr(world.hub, attr) for attr in HUB_ATTRS}
+        self.checkpoints[index] = {
+            "repo": self._snap("repo", world.fx.path),
+            "mirror": self._snap("mirror", world.tmp / "mirror.git"),
+            "state": self._snap("state", world.tmp / "state"),
+            "db": db_bytes,
+            "hub": pickle.dumps(hub_state),
+            "records": pickle.dumps(world.records),
+            "moves": world.moves,
+            "claude_used": world.agents.claude_used,
+            "explore_calls": len(world.agents.calls("explore")),
+        }
 
 
 class Steady(FakeAgents):
@@ -101,18 +182,22 @@ def fuse(monkeypatch) -> Fuse:
     """A fuse on everything that is the same for every daemon: pushes, the database's
     commits and the drafts on disk."""
     fuse = Fuse()
-    for owner, name in ((Workshop, "push"), (Workshop, "delete"), (planning.Draft, "save")):
-        monkeypatch.setattr(owner, name, around(fuse, getattr(owner, name), name))
+    for owner_cls, name in ((Workshop, "push"), (Workshop, "delete"), (planning.Draft, "save")):
+        monkeypatch.setattr(owner_cls, name, around(fuse, getattr(owner_cls, name), name))
     saved = st.Store.atomic
 
     @contextmanager
     def atomic(store):
         outer = not store._depth
+        if outer and fuse.recorder is not None:
+            fuse.recorder.committed_db = store.db.serialize()
         with saved(store):
             yield
             if outer:
                 fuse.hit("before commit")  # stopped here, nothing of the step is saved
         if outer:
+            if fuse.recorder is not None:
+                fuse.recorder.committed_db = store.db.serialize()
             fuse.hit("after commit")
 
     monkeypatch.setattr(st.Store, "atomic", atomic)
@@ -217,26 +302,184 @@ def points(labels: list[str]) -> list[int]:
     return sorted(spread | {n for n in every if labels[n - 1] in ALWAYS})
 
 
+def _install_worker_hooks() -> None:
+    global _WORKER_HOOKED
+    if _WORKER_HOOKED:
+        return
+    _WORKER_HOOKED = True
+
+    def wrap_method(call, name: str):
+        def wrapped(*args, **kw):
+            if _WORKER_FUSE is not None:
+                _WORKER_FUSE.hit(f"before {name}")
+            result = call(*args, **kw)
+            if _WORKER_FUSE is not None:
+                _WORKER_FUSE.hit(f"after {name}")
+            return result
+        return wrapped
+
+    for owner_cls, name in ((Workshop, "push"), (Workshop, "delete"), (planning.Draft, "save")):
+        setattr(owner_cls, name, wrap_method(getattr(owner_cls, name), name))
+    saved = st.Store.atomic
+
+    @contextmanager
+    def atomic(store):
+        outer = not store._depth
+        with saved(store):
+            yield
+            if outer and _WORKER_FUSE is not None:
+                _WORKER_FUSE.hit("before commit")
+        if outer and _WORKER_FUSE is not None:
+            _WORKER_FUSE.hit("after commit")
+
+    st.Store.atomic = atomic
+
+
+def _restore_world(ckpt: dict, stop_dir: Path, wrong_check: bool,
+                   second_fuse: Fuse | None = None) -> World:
+    from factory.git import Repo
+
+    repo_dir = stop_dir / "repo"
+    if ckpt["repo"] is not None:
+        shutil.copytree(ckpt["repo"], repo_dir, symlinks=True)
+    if ckpt["mirror"] is not None:
+        shutil.copytree(ckpt["mirror"], stop_dir / "mirror.git", symlinks=True)
+    if ckpt["state"] is not None:
+        shutil.copytree(ckpt["state"], stop_dir / "state", symlinks=True)
+
+    fx = Fixture.__new__(Fixture)
+    fx.path = repo_dir
+    fx.data_root = stop_dir / "data"
+    fx.repo = Repo(repo_dir)
+    fx.trunk = fx.repo.commit("refs/heads/trunk")
+    fx.feature = fx.repo.commit("refs/heads/feature") if (
+        repo_dir / ".git" / "refs" / "heads" / "feature").is_file() else fx.trunk
+
+    world = World.__new__(World)
+    world.fx = fx
+    world.tmp = stop_dir
+    world.store = st.Store(":memory:")
+    world.store.db.deserialize(ckpt["db"])
+    world.hub = FakeHub()
+    for attr, val in pickle.loads(ckpt["hub"]).items():
+        setattr(world.hub, attr, val)
+    world.hub.tips = lambda branch: fx.repo.commit(f"refs/heads/{branch}")
+    world.agents = Steady(wrong_check)
+    world.agents.claude_used = ckpt["claude_used"]
+    world.gate_calls = 0
+    world.records = pickle.loads(ckpt["records"])
+    world.nightly_results = []
+    world.moves = ckpt["moves"]
+
+    if second_fuse is not None:
+        for name in HUB_CALLS:
+            setattr(world.hub, name, around(second_fuse, getattr(world.hub, name), name))
+        for name in AGENT_CALLS:
+            setattr(world.agents, name, around(second_fuse, getattr(world.agents, name), name))
+        world.gate = around(second_fuse, world.gate, "gate")
+
+    world.daemon = world.start()
+    return world
+
+
+def _close_world_repos(world: World) -> None:
+    world.fx.repo.close()
+    for workshop, _hub in world.daemon._cache.values():
+        workshop.repo.close()
+
+
+def _seen_explore(world: World) -> dict:
+    hub, repo = world.hub, world.fx.repo
+    branches = repo.run("for-each-ref", "--format=%(refname:short)", "refs/heads").stdout
+    return {"request": world.store.request("fix", 7).state,
+            "branches": sorted(branches.split()),
+            "scratch": world.read(f"work/{SLUG}/explore", "explore/notes.md"),
+            "comments": sorted((n, NOTE.sub("", body)) for n, body in hub.comments),
+            "issues": sorted((i["title"], i["state"]) for i in hub.issues.values()),
+            "pulls": len(hub.pulls), "unsent": len(world.store.outgoing())}
+
+
+def _run_stop_task(args: tuple) -> tuple[int, str, int, list[str]]:
+    global _WORKER_FUSE
+    root = Path(__file__).resolve().parent.parent
+    for folder in (str(root / "src"), str(root / "tests")):
+        if folder not in sys.path:
+            sys.path.insert(0, folder)
+    n, label, ckpt, wanted, wrong_check, trunk_moves, mode, after_push = args
+    _WORKER_FUSE = None
+    with tempfile.TemporaryDirectory(prefix=f"factory-stop-{n}-") as td:
+        world = _restore_world(ckpt, Path(td), wrong_check)
+        try:
+            stops = 1 + drive(world, trunk_moves=trunk_moves)
+            if mode == "explore":
+                wrong = differences(_seen_explore(world), wanted)
+                total_explore = ckpt["explore_calls"] + len(world.agents.calls("explore"))
+                if after_push and total_explore != 1:
+                    wrong.append("the explorer was run again")
+            else:
+                wrong = differences(picture(world), wanted)
+        except Exception as err:
+            stops, wrong = 1, [f"{type(err).__name__}: {err}"]
+        finally:
+            _close_world_repos(world)
+    return n, label, stops, wrong
+
+
+def _run_two_stops_task(args: tuple) -> tuple[int, int, int, list[str]]:
+    global _WORKER_FUSE
+    root = Path(__file__).resolve().parent.parent
+    for folder in (str(root / "src"), str(root / "tests")):
+        if folder not in sys.path:
+            sys.path.insert(0, folder)
+    first, second, ckpt, wanted = args
+    _install_worker_hooks()
+    second_fuse = Fuse()
+    second_fuse.set(second)
+    _WORKER_FUSE = second_fuse
+    with tempfile.TemporaryDirectory(prefix=f"factory-stop-{first}-{second}-") as td:
+        world = _restore_world(ckpt, Path(td), False, second_fuse=second_fuse)
+        try:
+            stops = 1 + drive(world)
+            wrong = differences(picture(world), wanted)
+        except Exception as err:
+            stops, wrong = 2, [f"{type(err).__name__}: {err}"]
+        finally:
+            _WORKER_FUSE = None
+            _close_world_repos(world)
+    return first, second, stops, wrong
+
+
+def _dispatch_tasks(fn, tasks: list) -> list:
+    if len(tasks) <= 4:
+        return [fn(task) for task in tasks]
+    workers = min(os.cpu_count() or 2, 4, len(tasks))
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(fn, tasks, chunksize=max(1, len(tasks) // (workers * 4))))
+
+
 def sweep(tmp: Path, fuse: Fuse, wanted_touches: list[str], **scenario) -> None:
     world_kw = {k: v for k, v in scenario.items() if k == "wrong_check"}
     drive_kw = {k: v for k, v in scenario.items() if k == "trunk_moves"}
     fuse.set()
     whole = new_world(tmp / "whole", fuse, **world_kw)
-    assert drive(whole, **drive_kw) == 0
+    recorder = Recorder(whole, tmp / "ckpts")
+    fuse.recorder = recorder
+    try:
+        assert drive(whole, **drive_kw) == 0
+    finally:
+        fuse.recorder = None
     wanted, labels = picture(whole), list(fuse.labels)
     assert wanted["request"] == st.R_DONE and wanted["touches"] == wanted_touches, wanted
     assert wanted["unsent"] == 0
+    _close_world_repos(whole)
+    targets = points(labels)
+    tasks = [(n, labels[n - 1], recorder.checkpoints[n], wanted,
+              world_kw.get("wrong_check", False), drive_kw.get("trunk_moves", False),
+              "feature", False) for n in targets]
     failed = []
-    for n in points(labels):
-        fuse.set(n)
-        world = new_world(tmp / f"stop-{n}", fuse, **world_kw)
-        try:
-            stops = drive(world, **drive_kw)
-            wrong = differences(picture(world), wanted)
-        except Exception as err:  # the restarted daemon itself failed
-            stops, wrong = 1, [f"{type(err).__name__}: {err}"]
+    for n, label, stops, wrong in _dispatch_tasks(_run_stop_task, tasks):
         if stops != 1 or wrong:
-            failed.append(f"stopped {labels[n - 1]} (boundary {n} of {len(labels)}, "
+            failed.append(f"stopped {label} (boundary {n} of {len(labels)}, "
                           f"{stops} stop(s)):\n    " + "\n    ".join(wrong))
     assert not failed, "\n".join(failed)
 
@@ -259,34 +502,25 @@ def test_a_sync_with_the_trunk_survives_a_stop_at_any_boundary(tmp_path, fuse):
 def test_an_exploration_survives_a_stop_at_any_boundary(tmp_path, fuse):
     """An exploration has no pull request to find its way back by, so what its agent
     found is kept on disk until the reply is saved."""
-    def seen(world: World) -> dict:
-        hub, repo = world.hub, world.fx.repo
-        branches = repo.run("for-each-ref", "--format=%(refname:short)", "refs/heads").stdout
-        return {"request": world.store.request("fix", 7).state,
-                "branches": sorted(branches.split()),
-                "scratch": world.read(f"work/{SLUG}/explore", "explore/notes.md"),
-                "comments": sorted((n, NOTE.sub("", body)) for n, body in hub.comments),
-                "issues": sorted((i["title"], i["state"]) for i in hub.issues.values()),
-                "pulls": len(hub.pulls), "unsent": len(world.store.outgoing())}
-
     fuse.set()
     whole = new_world(tmp_path / "whole", fuse, kind="explore")
-    assert drive(whole) == 0
-    wanted, labels = seen(whole), list(fuse.labels)
+    recorder = Recorder(whole, tmp_path / "ckpts")
+    fuse.recorder = recorder
+    try:
+        assert drive(whole) == 0
+    finally:
+        fuse.recorder = None
+    wanted, labels = _seen_explore(whole), list(fuse.labels)
     assert wanted["request"] == st.R_DONE and wanted["scratch"] == "cube 3 is 27\n", wanted
     assert wanted["pulls"] == 0 and len(wanted["comments"]) == 1 and wanted["unsent"] == 0
+    _close_world_repos(whole)
+    push_idx = labels.index("before push")
+    tasks = [(n, labels[n - 1], recorder.checkpoints[n], wanted, False, False,
+              "explore", n > push_idx) for n in range(1, len(labels) + 1)]
     failed = []
-    for n in range(1, len(labels) + 1):  # few enough to stop at every one
-        fuse.set(n)
-        world = new_world(tmp_path / f"stop-{n}", fuse, kind="explore")
-        stops = drive(world)
-        wrong = differences(seen(world), wanted)
-        # Once the answer is kept, which it is before the scratch branch is pushed, a new
-        # daemon replies from it and does not run the agent again.
-        if n > labels.index("before push") and len(world.agents.calls("explore")) != 1:
-            wrong.append("the explorer was run again")
+    for n, label, stops, wrong in _dispatch_tasks(_run_stop_task, tasks):
         if stops != 1 or wrong:
-            failed.append(f"stopped {labels[n - 1]} (boundary {n} of {len(labels)}, "
+            failed.append(f"stopped {label} (boundary {n} of {len(labels)}, "
                           f"{stops} stop(s)): {wrong}")
     assert not failed, "\n".join(failed)
 
@@ -295,15 +529,37 @@ def test_two_stops_in_a_row_lose_nothing(tmp_path, fuse):
     """The second stop comes while the new daemon is still catching up."""
     fuse.set()
     whole = new_world(tmp_path / "whole", fuse)
-    drive(whole)
+    recorder = Recorder(whole, tmp_path / "ckpts")
+    fuse.recorder = recorder
+    try:
+        drive(whole)
+    finally:
+        fuse.recorder = None
     wanted, total = picture(whole), len(fuse.labels)
+    _close_world_repos(whole)
+    tasks = [
+        (first, second, recorder.checkpoints[first], wanted)
+        for first in range(5, total, max(1, total // (40 if FULL else 8)))
+        for second in (1, 3, 9)
+    ]
     failed = []
-    for first in range(5, total, max(1, total // (40 if FULL else 8))):
-        for second in (1, 3, 9):
-            fuse.set(first, second)
-            world = new_world(tmp_path / f"stop-{first}-{second}", fuse)
-            stops = drive(world)
-            wrong = differences(picture(world), wanted)
-            if stops != 2 or wrong:
-                failed.append(f"stops at {first} then {second} more ({stops} stops): {wrong}")
+    for first, second, stops, wrong in _dispatch_tasks(_run_two_stops_task, tasks):
+        if stops != 2 or wrong:
+            failed.append(f"stops at {first} then {second} more ({stops} stops): {wrong}")
     assert not failed, "\n".join(failed)
+
+
+def test_live_fuse_stop_and_restart_without_checkpoint(tmp_path, fuse):
+    """End-to-end synchronous Fuse crash and restart without checkpoints."""
+    fuse.set()
+    whole = new_world(tmp_path / "whole", fuse)
+    assert drive(whole) == 0
+    wanted, labels = picture(whole), list(fuse.labels)
+    for target_label in ("after ensure_pr", "before commit", "after gate"):
+        n = labels.index(target_label) + 1
+        fuse.set(n)
+        world = new_world(tmp_path / f"live-{n}", fuse)
+        assert drive(world) == 1
+        assert differences(picture(world), wanted) == []
+        _close_world_repos(world)
+    _close_world_repos(whole)

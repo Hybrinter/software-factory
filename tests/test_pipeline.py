@@ -3,7 +3,9 @@ feature. GitHub and the agents are stand-ins; the gate's rules are the real ones
 
 from __future__ import annotations
 
+import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -514,3 +516,57 @@ def test_a_problem_ticked_in_the_spot_check_opens_an_escaped_issue(world):
     [escaped] = [i for i in world.hub.issues.values() if "escaped" in i["labels"]]
     assert "#101" in escaped["title"] and "#7" in escaped["body"]
     assert "- [x] problem <!-- factory:sample pr=101 -->" in world.hub.bodies[acceptance]
+
+
+def test_author_step_splits_routine_and_core_runs_concurrently_and_keeps_partial_progress(
+    fx, tmp_path
+):
+    world = World(fx, tmp_path, feature=False)
+    world.daemon.concurrency = 4
+    world.hub.file(7, "Add cube", FORM.format(kind="feature"))
+    row_core = {
+        **ROW_C1, "id": "C2", "statement": "cube 2 is 8", "kind": "tolerance",
+        "final": "tests/acceptance/test_c2.sh",
+    }
+    world.agents.tasks = {"plan": [{**PLAN, "rows": [ROW_C1, row_core]}]}
+
+    barrier = threading.Barrier(2, timeout=5)
+    lock = threading.Lock()
+    seen_stages: list[str] = []
+    core_failed_once = False
+
+    def custom_agy_task(**kw):
+        nonlocal core_failed_once
+        wt: Path = kw["worktree"]
+        with lock:
+            seen_stages.append(kw["job"])
+            first_core = kw["job"] == "acceptance.core" and not core_failed_once
+            if first_core:
+                core_failed_once = True
+        if kw["job"] == "acceptance":
+            barrier.wait()
+            path = wt / C1_PATH
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(C1, encoding="utf-8")
+            return AgentResult("agy", kw["model"], ok=True, outcome="done",
+                               detail={"outcome": "done"}, summary="ok", text="ok")
+        if first_core:
+            barrier.wait()
+            return AgentResult("agy", kw["model"], ok=False, failure="error", summary="core err")
+        path = wt / row_core["final"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(C2, encoding="utf-8")
+        return AgentResult("agy", kw["model"], ok=True, outcome="done",
+                           detail={"outcome": "done"}, summary="ok", text="ok")
+
+    world.agents.agy_task = custom_agy_task
+    world.agents.builds = [GOOD]
+    world.run()
+    # Routine and core ran concurrently first; C1 was kept so retry authored only core.
+    assert seen_stages.count("acceptance") == 1
+    assert seen_stages.count("acceptance.core") == 2
+    assert set(seen_stages[:2]) == {"acceptance", "acceptance.core"}
+    assert seen_stages[2] == "acceptance.core"
+    assert request(world).state == st.R_BRIEF
+    assert world.read(f"work/{SLUG}/brief", f"specs/{SLUG}/acceptance/test_c1.sh.staged") == C1
+    assert world.read(f"work/{SLUG}/brief", f"specs/{SLUG}/acceptance/test_c2.sh.staged") == C2

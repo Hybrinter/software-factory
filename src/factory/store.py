@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import secrets
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -86,6 +87,14 @@ CREATE TABLE IF NOT EXISTS marks (
 -- error in a step, an owner's command that put work back in the queue.
 CREATE TABLE IF NOT EXISTS incidents (
     at REAL NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS runs_target_slug ON runs (target, slug);
+CREATE INDEX IF NOT EXISTS runs_harness_started ON runs (harness, started_at);
+CREATE INDEX IF NOT EXISTS runs_unfinished ON runs (finished_at);
+CREATE INDEX IF NOT EXISTS decisions_target_slug ON decisions (target, slug);
+CREATE INDEX IF NOT EXISTS requests_state ON requests (state);
+CREATE INDEX IF NOT EXISTS outbox_pending ON outbox (done_at);
+CREATE INDEX IF NOT EXISTS events_at ON events (at);
+CREATE INDEX IF NOT EXISTS incidents_at ON incidents (at);
 """
 
 READY, GATE, REVIEW, MERGED, DECISION = "ready", "gate", "review", "merged", "decision"
@@ -186,13 +195,14 @@ class Store:
     def __init__(self, path: Path | str) -> None:
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path), timeout=30)
+        self.db = sqlite3.connect(str(path), timeout=30, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         if path != ":memory:":
             # A reader such as `factory daemon status` must not block the daemon.
             self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
         self.db.commit()
+        self._lock = threading.RLock()
         self._depth = 0
 
     @contextmanager
@@ -200,22 +210,23 @@ class Store:
         """Everything written inside is saved together or not at all. Each method of
         the store uses this, so a single call is atomic on its own and several calls
         inside one `with store.atomic():` are one step."""
-        if self._depth:
-            self._depth += 1
+        with self._lock:
+            if self._depth:
+                self._depth += 1
+                try:
+                    yield
+                finally:
+                    self._depth -= 1
+                return
+            self._depth = 1
             try:
                 yield
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
             finally:
-                self._depth -= 1
-            return
-        self._depth = 1
-        try:
-            yield
-            self.db.commit()
-        except BaseException:
-            self.db.rollback()
-            raise
-        finally:
-            self._depth = 0
+                self._depth = 0
 
     # -- features ----------------------------------------------------------------
     def add_feature(self, target: str, slug: str) -> None:
@@ -224,26 +235,40 @@ class Store:
                             (target, slug, time.strftime("%Y-%m-%dT%H:%M:%S%z")))
 
     def features(self) -> list[tuple[str, str]]:
-        rows = self.db.execute("SELECT target, slug FROM features ORDER BY added_at, slug")
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT target, slug FROM features ORDER BY added_at, slug"
+            ).fetchall()
         return [(r["target"], r["slug"]) for r in rows]
 
     # -- requests ----------------------------------------------------------------
     def request(self, target: str, issue: int) -> RequestState | None:
-        row = self.db.execute("SELECT * FROM requests WHERE target = ? AND issue = ?",
-                              (target, issue)).fetchone()
+        with self._lock:
+            row = self.db.execute("SELECT * FROM requests WHERE target = ? AND issue = ?",
+                                  (target, issue)).fetchone()
         return RequestState(**{k: row[k] for k in row.keys() if k != "updated_at"}) \
             if row else None
 
     def request_for(self, target: str, slug: str) -> RequestState | None:
-        row = self.db.execute("SELECT * FROM requests WHERE target = ? AND slug = ?",
-                              (target, slug)).fetchone()
+        with self._lock:
+            row = self.db.execute("SELECT * FROM requests WHERE target = ? AND slug = ?",
+                                  (target, slug)).fetchone()
         return RequestState(**{k: row[k] for k in row.keys() if k != "updated_at"}) \
             if row else None
 
     def requests(self, states: tuple[str, ...] | None = None) -> list[RequestState]:
-        rows = self.db.execute("SELECT * FROM requests ORDER BY issue")
-        found = [RequestState(**{k: r[k] for k in r.keys() if k != "updated_at"}) for r in rows]
-        return [r for r in found if states is None or r.state in states]
+        if states is not None and not states:
+            return []
+        with self._lock:
+            if states is None:
+                rows = self.db.execute("SELECT * FROM requests ORDER BY issue").fetchall()
+            else:
+                marks = ",".join("?" for _ in states)
+                rows = self.db.execute(
+                    f"SELECT * FROM requests WHERE state IN ({marks}) ORDER BY issue",
+                    tuple(states),
+                ).fetchall()
+        return [RequestState(**{k: r[k] for k in r.keys() if k != "updated_at"}) for r in rows]
 
     def save_request(self, request: RequestState) -> None:
         with self.atomic():
@@ -264,16 +289,33 @@ class Store:
 
     def decisions(self, target: str | None = None, slug: str | None = None,
                   state: str | None = None) -> list[Decision]:
-        rows = self.db.execute("SELECT * FROM decisions ORDER BY id")
-        found = [self._decision(r) for r in rows]
-        return [d for d in found if (target is None or d.target == target)
-                and (slug is None or d.slug == slug) and (state is None or d.state == state)]
+        clauses, params = [], []
+        if target is not None:
+            clauses.append("target = ?")
+            params.append(target)
+        if slug is not None:
+            clauses.append("slug = ?")
+            params.append(slug)
+        if state is not None:
+            clauses.append("state = ?")
+            params.append(state)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self.db.execute(
+                f"SELECT * FROM decisions{where} ORDER BY id", params
+            ).fetchall()
+        return [self._decision(r) for r in rows]
 
     def active_decision(self, target: str, slug: str, component: str) -> Decision | None:
         """The decision a component is waiting on, if any."""
-        found = [d for d in self.decisions(target, slug)
-                 if d.component == component and d.state in D_ACTIVE]
-        return found[-1] if found else None
+        marks = ",".join("?" for _ in D_ACTIVE)
+        with self._lock:
+            row = self.db.execute(
+                f"SELECT * FROM decisions WHERE target = ? AND slug = ? AND component = ? "
+                f"AND state IN ({marks}) ORDER BY id DESC LIMIT 1",
+                (target, slug, component, *D_ACTIVE),
+            ).fetchone()
+        return self._decision(row) if row else None
 
     def save_decision(self, decision: Decision) -> Decision:
         now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
@@ -307,15 +349,20 @@ class Store:
                             (target, slug, time.time(), kind, ref))
 
     def touches(self, target: str, slug: str) -> list[dict]:
-        rows = self.db.execute("SELECT * FROM touches WHERE target = ? AND slug = ? ORDER BY at",
-                               (target, slug))
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT * FROM touches WHERE target = ? AND slug = ? ORDER BY at",
+                (target, slug),
+            ).fetchall()
         return [dict(r) for r in rows]
 
     # -- components --------------------------------------------------------------
     def component(self, target: str, slug: str, component: str) -> ComponentState:
-        row = self.db.execute(
-            "SELECT * FROM components WHERE target = ? AND slug = ? AND component = ?",
-            (target, slug, component)).fetchone()
+        with self._lock:
+            row = self.db.execute(
+                "SELECT * FROM components WHERE target = ? AND slug = ? AND component = ?",
+                (target, slug, component),
+            ).fetchone()
         if row is None:
             return ComponentState(target, slug, component)
         fields = {k: row[k] for k in row.keys() if k != "updated_at"}
@@ -333,11 +380,19 @@ class Store:
 
     def components(self, target: str | None = None, slug: str | None = None
                    ) -> list[ComponentState]:
-        rows = self.db.execute("SELECT * FROM components ORDER BY target, slug, component")
-        states = [ComponentState(**{k: r[k] for k in r.keys() if k != "updated_at"})
-                  for r in rows]
-        return [s for s in states if (target is None or s.target == target)
-                and (slug is None or s.slug == slug)]
+        clauses, params = [], []
+        if target is not None:
+            clauses.append("target = ?")
+            params.append(target)
+        if slug is not None:
+            clauses.append("slug = ?")
+            params.append(slug)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self.db.execute(
+                f"SELECT * FROM components{where} ORDER BY target, slug, component", params
+            ).fetchall()
+        return [ComponentState(**{k: r[k] for k in r.keys() if k != "updated_at"}) for r in rows]
 
     # -- runs ----------------------------------------------------------------------
     def start_run(self, target: str, slug: str, component: str, stage: str, attempt: int,
@@ -361,33 +416,51 @@ class Store:
                  json.dumps(usage), json.dumps(quota_before), json.dumps(quota_after), log,
                  run_id))
 
+    def _decode_run(self, row: sqlite3.Row) -> dict:
+        item = dict(row)
+        for key in ("usage", "quota_before", "quota_after"):
+            item[key] = json.loads(item[key]) if item[key] else None
+        return item
+
     def runs(self, target: str | None = None, slug: str | None = None) -> list[dict]:
-        rows = [dict(r) for r in self.db.execute("SELECT * FROM runs ORDER BY id")]
-        for row in rows:
-            for key in ("usage", "quota_before", "quota_after"):
-                row[key] = json.loads(row[key]) if row[key] else None
-        return [r for r in rows if (target is None or r["target"] == target)
-                and (slug is None or r["slug"] == slug)]
+        clauses, params = [], []
+        if target is not None:
+            clauses.append("target = ?")
+            params.append(target)
+        if slug is not None:
+            clauses.append("slug = ?")
+            params.append(slug)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self.db.execute(f"SELECT * FROM runs{where} ORDER BY id", params).fetchall()
+        return [self._decode_run(r) for r in rows]
 
     def unfinished_runs(self) -> list[dict]:
-        return [r for r in self.runs() if r["finished_at"] is None]
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT * FROM runs WHERE finished_at IS NULL ORDER BY id"
+            ).fetchall()
+        return [self._decode_run(r) for r in rows]
 
     def interrupt_runs(self) -> list[dict]:
         """Close every run that has no end: the daemon stopped while it was going. Such
         a run gave nothing and does not count as an attempt."""
-        cut = self.unfinished_runs()
         with self.atomic():
+            cut = self.unfinished_runs()
+            now = time.time()
             self.db.execute(
                 "UPDATE runs SET finished_at = ?, ok = 0, failure = 'interrupted', "
                 "summary = 'The daemon stopped while this run was going.', "
-                "seconds = ? - started_at WHERE finished_at IS NULL", (time.time(), time.time()))
+                "seconds = ? - started_at WHERE finished_at IS NULL", (now, now))
         return cut
 
     def credit_spent(self, since: float) -> float:
         """What runs on the API credit have cost since `since`, by the CLI's own count."""
-        row = self.db.execute("SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM runs "
-                              "WHERE harness = 'claude-api' AND started_at >= ?",
-                              (since,)).fetchone()
+        with self._lock:
+            row = self.db.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM runs "
+                "WHERE harness = 'claude-api' AND started_at >= ?", (since,)
+            ).fetchone()
         return float(row["spent"])
 
     # -- parking -------------------------------------------------------------------
@@ -402,8 +475,10 @@ class Store:
 
     def parked(self, vendor: str, now: float | None = None) -> tuple[float, str] | None:
         """(until, reason) while the vendor's queue is parked; None once the window reset."""
-        row = self.db.execute("SELECT until, reason FROM parking WHERE vendor = ?",
-                              (vendor,)).fetchone()
+        with self._lock:
+            row = self.db.execute(
+                "SELECT until, reason FROM parking WHERE vendor = ?", (vendor,)
+            ).fetchone()
         if row is None or row["until"] <= (now if now is not None else time.time()):
             return None
         return row["until"], row["reason"]
@@ -416,12 +491,17 @@ class Store:
                             (time.time(), target, slug, component, text))
 
     def events(self, limit: int = 200) -> list[dict]:
-        rows = self.db.execute("SELECT * FROM events ORDER BY at DESC LIMIT ?", (limit,))
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT * FROM events ORDER BY at DESC LIMIT ?", (limit,)
+            ).fetchall()
         return [dict(r) for r in rows][::-1]
 
     def events_between(self, start: float, end: float) -> list[dict]:
-        rows = self.db.execute("SELECT * FROM events WHERE at >= ? AND at < ? ORDER BY at",
-                               (start, end))
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT * FROM events WHERE at >= ? AND at < ? ORDER BY at", (start, end)
+            ).fetchall()
         return [dict(r) for r in rows]
 
     # -- what is still to be said on GitHub -----------------------------------------
@@ -439,7 +519,10 @@ class Store:
         return f"<!-- factory:note {nonce} -->"
 
     def outgoing(self) -> list[Outgoing]:
-        rows = self.db.execute("SELECT * FROM outbox WHERE done_at IS NULL ORDER BY id")
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT * FROM outbox WHERE done_at IS NULL ORDER BY id"
+            ).fetchall()
         return [Outgoing(r["id"], r["nonce"], r["target"], r["action"], r["number"],
                          r["body"] or "", json.loads(r["extra"] or "{}"), int(r["attempted"]))
                 for r in rows]
@@ -455,19 +538,24 @@ class Store:
                             (time.time(), result, item.id))
 
     def sent(self, since: float = 0.0) -> list[dict]:
-        rows = self.db.execute("SELECT * FROM outbox WHERE created_at >= ? ORDER BY id",
-                               (since,))
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT * FROM outbox WHERE created_at >= ? ORDER BY id", (since,)
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def table(self, name: str) -> list[dict]:
         """Every row of one table as it is stored, times included, for the reports."""
         if name not in ("requests", "components", "decisions"):
             raise ValueError(name)
-        return [dict(r) for r in self.db.execute(f"SELECT * FROM {name}")]
+        with self._lock:
+            rows = self.db.execute(f"SELECT * FROM {name}").fetchall()
+        return [dict(r) for r in rows]
 
     # -- small facts ------------------------------------------------------------------
     def mark(self, key: str) -> str | None:
-        row = self.db.execute("SELECT value FROM marks WHERE key = ?", (key,)).fetchone()
+        with self._lock:
+            row = self.db.execute("SELECT value FROM marks WHERE key = ?", (key,)).fetchone()
         return row["value"] if row else None
 
     def set_mark(self, key: str, value: str | None) -> None:
@@ -479,8 +567,11 @@ class Store:
                                 (key, value, time.time()))
 
     def marks(self, prefix: str) -> dict[str, str]:
-        rows = self.db.execute("SELECT key, value FROM marks WHERE key LIKE ? ORDER BY key",
-                               (prefix.replace("%", "") + "%",))
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT key, value FROM marks WHERE key LIKE ? ORDER BY key",
+                (prefix.replace("%", "") + "%",),
+            ).fetchall()
         return {r["key"]: r["value"] for r in rows}
 
     def sample(self, target: str, slug: str, pr: int, answer: str) -> None:
@@ -490,7 +581,9 @@ class Store:
                             (target, slug, pr, answer, time.time()))
 
     def samples(self) -> list[dict]:
-        return [dict(r) for r in self.db.execute("SELECT * FROM samples ORDER BY at")]
+        with self._lock:
+            rows = self.db.execute("SELECT * FROM samples ORDER BY at").fetchall()
+        return [dict(r) for r in rows]
 
     def incident(self, kind: str, detail: str) -> None:
         with self.atomic():
@@ -498,14 +591,22 @@ class Store:
                             (time.time(), kind, detail[:4000]))
 
     def incidents(self, since: float = 0.0, until: float | None = None) -> list[dict]:
-        rows = self.db.execute("SELECT * FROM incidents WHERE at >= ? AND at < ? ORDER BY at",
-                               (since, until if until is not None else time.time() + 1))
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT * FROM incidents WHERE at >= ? AND at < ? ORDER BY at",
+                (since, until if until is not None else time.time() + 1),
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def parked_between(self, start: float, end: float) -> list[dict]:
-        rows = self.db.execute("SELECT * FROM parked_log WHERE until > ? AND since < ? "
-                               "ORDER BY since", (start, end))
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT * FROM parked_log WHERE until > ? AND since < ? ORDER BY since",
+                (start, end),
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def all_touches(self) -> list[dict]:
-        return [dict(r) for r in self.db.execute("SELECT * FROM touches ORDER BY at")]
+        with self._lock:
+            rows = self.db.execute("SELECT * FROM touches ORDER BY at").fetchall()
+        return [dict(r) for r in rows]

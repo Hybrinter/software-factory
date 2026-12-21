@@ -16,6 +16,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -172,20 +173,146 @@ def keep_log(check_id: str, tree: str, output: bytes) -> str | None:
         return None
 
 
+def check_workers(contract: Contract, count: int) -> int:
+    """How many checks or red-checks to run in parallel for a contract."""
+    if count <= 1:
+        return 1
+    override = os.environ.get("FACTORY_CHECK_WORKERS")
+    if override:
+        try:
+            return max(1, min(count, int(override)))
+        except ValueError:
+            pass
+    cpus = os.cpu_count() or 2
+    if cpus < 2:
+        return 1
+    by_cpu = cpus // max(1, contract.environment.cpus)
+    return min(count, max(2, min(4, by_cpu)))
+
+
+def run_red(runner: Runner, check: Check, tree: str) -> Outcome:
+    """Run a check expecting it to fail cleanly before a change."""
+    target = check.for_red()
+    if getattr(runner, "cache", None) is not None or isinstance(runner, PodmanRunner):
+        return runner.run(target, tree, expect_fail=True)
+    return runner.run(target, tree)
+
+
+def outcome_to_dict(outcome: Outcome) -> dict:
+    return {
+        "check_id": outcome.check_id, "kind": outcome.kind, "tree": outcome.tree,
+        "exit_code": outcome.exit_code, "seconds": outcome.seconds,
+        "timed_out": outcome.timed_out, "error": outcome.error, "tail": outcome.tail,
+        "evidence": list(outcome.evidence), "log": outcome.log,
+    }
+
+
+def outcome_from_dict(data: dict, *, seconds: float | None = None) -> Outcome:
+    return Outcome(
+        check_id=data["check_id"], kind=data["kind"], tree=data["tree"],
+        exit_code=data.get("exit_code"),
+        seconds=data.get("seconds", 0.0) if seconds is None else seconds,
+        timed_out=bool(data.get("timed_out")), error=data.get("error"),
+        tail=data.get("tail", ""),
+        evidence=tuple(dict(e) for e in data.get("evidence") or ()),
+        log=data.get("log"),
+    )
+
+
+def cache_key(*parts) -> str:
+    payload = json.dumps(parts, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
+class CheckCache:
+    """Verified gate check outcomes keyed by immutable tree, command, image and data."""
+
+    def __init__(self, path: Path, max_entries: int = 500, ttl_s: int = 86400) -> None:
+        self.path = path
+        self.max_entries = max_entries
+        self.ttl_s = ttl_s
+        self._lock = threading.Lock()
+
+    def _load(self) -> dict[str, dict]:
+        if not self.path.is_file():
+            return {}
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        return raw if isinstance(raw, dict) else {}
+
+    def _save(self, entries: dict[str, dict]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        beside = self.path.with_name(f"{self.path.name}.{os.getpid()}.{threading.get_ident()}.new")
+        beside.write_text(json.dumps(entries, indent=1) + "\n", encoding="utf-8")
+        os.replace(beside, self.path)
+
+    def get(self, key: str) -> dict | None:
+        now = time.time()
+        with self._lock:
+            entries = self._load()
+            entry = entries.get(key)
+            if not isinstance(entry, dict):
+                return None
+            if now - float(entry.get("at", 0)) > self.ttl_s:
+                return None
+            return dict(entry)
+
+    def put(self, key: str, payload: dict) -> None:
+        now = time.time()
+        with self._lock:
+            entries = {
+                k: v for k, v in self._load().items()
+                if isinstance(v, dict) and now - float(v.get("at", 0)) <= self.ttl_s
+            }
+            entries[key] = {**payload, "at": now}
+            if len(entries) > self.max_entries:
+                ordered = sorted(entries.items(), key=lambda kv: float(kv[1].get("at", 0)))
+                entries = dict(ordered[-self.max_entries:])
+            self._save(entries)
+
+
+_IMAGE_LOCK = threading.Lock()
+
+
 class PodmanRunner:
     """Runs checks for one gate evaluation. `trusted` is the tree whose contract and
     Containerfile define the environment."""
 
     def __init__(self, repo: Repo, contract: Contract, trusted: str, podman: str = "podman",
                  data_root: Path | None = None, keep_logs: bool = False,
-                 seed: str | None = None) -> None:
+                 seed: str | None = None, cache: CheckCache | None = None) -> None:
         """`data_root` is where this machine keeps the target's data directories.
         `keep_logs` keeps the output of passing checks too, for the audit archive. `seed`
         repeats an earlier run; otherwise each runner draws a new one."""
         self.repo, self.contract, self.trusted, self.podman = repo, contract, trusted, podman
-        self.data_root, self.keep_logs = data_root, keep_logs
+        self.data_root, self.keep_logs, self.cache = data_root, keep_logs, cache
         self.seed = seed if seed is not None else str(secrets.randbelow(2**31))
         self._image: str | None = None
+        self._lock = threading.Lock()
+        self._data_ok = False
+        self._ran_live = False
+        self._adopted_seed = False
+
+    def _check_data(self) -> str | None:
+        with self._lock:
+            if self._data_ok:
+                return None
+            wrong = data_problem(self.contract, self.data_root, state_dir() / "data-hashes.json")
+            if wrong is None:
+                self._data_ok = True
+            return wrong
+
+    def prepare(self) -> tuple[str | None, str | None]:
+        """Verify data mounts and ensure the container image exists."""
+        wrong = self._check_data()
+        if wrong:
+            return None, wrong
+        try:
+            return self.image(), None
+        except RuntimeError as err:
+            return None, str(err)
 
     # -- image ---------------------------------------------------------------
     def environment_files(self) -> dict[str, tuple[str, str]]:
@@ -199,35 +326,74 @@ class PodmanRunner:
     def image(self) -> str:
         if self._image:
             return self._image
-        files = self.environment_files()
-        containerfile = self.contract.environment.containerfile
-        if containerfile not in files:
-            raise RuntimeError(f"{containerfile} is not a protected file on the trusted branch")
-        digest = hashlib.sha256()
-        for path in sorted(files):
-            digest.update(f"{path}\0{files[path][0]}\0{files[path][1]}\n".encode())
-        tag = f"localhost/factory-check:{digest.hexdigest()[:24]}"
-        exists = subprocess.run([self.podman, "image", "exists", tag]).returncode == 0
-        if not exists:
-            with tempfile.TemporaryDirectory(prefix="factory-image-") as tmp:
-                context = Path(tmp)
-                changes = [(mode, sha, path) for path, (mode, sha) in files.items()]
-                empty = self.repo.run("hash-object", "-w", "-t", "tree", "--stdin",
-                                      stdin=b"").stdout.decode().strip()
-                self.repo.export(self.repo.build_tree(empty, changes), context)
-                done = subprocess.run(
-                    [self.podman, "build", "--quiet", "--file", str(context / containerfile),
-                     "--tag", tag, str(context)], capture_output=True)
-                if done.returncode != 0:
-                    raise RuntimeError(f"image build failed: {_tail(done.stderr)}")
-        self._image = tag
-        return tag
+        with _IMAGE_LOCK:
+            if self._image:
+                return self._image
+            files = self.environment_files()
+            containerfile = self.contract.environment.containerfile
+            if containerfile not in files:
+                raise RuntimeError(f"{containerfile} is not a protected file on the trusted branch")
+            digest = hashlib.sha256()
+            for path in sorted(files):
+                digest.update(f"{path}\0{files[path][0]}\0{files[path][1]}\n".encode())
+            tag = f"localhost/factory-check:{digest.hexdigest()[:24]}"
+            exists = subprocess.run([self.podman, "image", "exists", tag],
+                                    capture_output=True).returncode == 0
+            if not exists:
+                with tempfile.TemporaryDirectory(prefix="factory-image-") as tmp:
+                    context = Path(tmp)
+                    changes = [(mode, sha, path) for path, (mode, sha) in files.items()]
+                    empty = self.repo.run("hash-object", "-w", "-t", "tree", "--stdin",
+                                          stdin=b"").stdout.decode().strip()
+                    self.repo.export(self.repo.build_tree(empty, changes), context)
+                    done = subprocess.run(
+                        [self.podman, "build", "--quiet", "--file", str(context / containerfile),
+                         "--tag", tag, str(context)], capture_output=True)
+                    if done.returncode != 0:
+                        raise RuntimeError(f"image build failed: {_tail(done.stderr)}")
+            self._image = tag
+            return tag
+
+    def _key_env(self, image: str) -> tuple:
+        env = self.contract.environment
+        return (
+            image,
+            [[m.path, m.sha256] for m in env.data],
+            env.cpus,
+            env.memory_gb,
+            env.seed_env,
+        )
+
+    def rebuild_cache_key(self, report: Report, tree: str, image: str) -> str:
+        return cache_key("rebuild", report.build, report.output, report.rtol, report.atol,
+                         tree, *self._key_env(image))
 
     # -- checks --------------------------------------------------------------
-    def run(self, check: Check, tree: str) -> Outcome:
+    def run(self, check: Check, tree: str, *, expect_fail: bool = False) -> Outcome:
         if check.run is None:
             return Outcome(check.id, check.kind, tree, None, 0.0,
                            error="an external status check cannot be run by the gate")
+        if self.cache is not None:
+            image, err = self.prepare()
+            if err:
+                return Outcome(check.id, check.kind, tree, None, 0.0, error=err)
+            assert image is not None
+            key = cache_key("red" if expect_fail else "check", check.id, check.kind,
+                            check.run, tree, *self._key_env(image))
+            hit = self.cache.get(key)
+            if hit and isinstance(hit.get("outcome"), dict):
+                cached = outcome_from_dict(hit["outcome"], seconds=0.0)
+                valid = cached.failed_cleanly if expect_fail else cached.passed
+                if valid and (not self.keep_logs or (cached.log and Path(cached.log).is_file())):
+                    with self._lock:
+                        if not self._ran_live and not self._adopted_seed and hit.get("seed"):
+                            self.seed = str(hit["seed"])
+                            self._adopted_seed = True
+                    return cached
+            outcome = self._container(check.id, check.kind, check.run, tree, check.timeout_s)[0]
+            if outcome.failed_cleanly if expect_fail else outcome.passed:
+                self.cache.put(key, {"seed": self.seed, "outcome": outcome_to_dict(outcome)})
+            return outcome
         return self._container(check.id, check.kind, check.run, tree, check.timeout_s)[0]
 
     def rebuild(self, report: Report, tree: str) -> tuple[Outcome, dict[str, bytes]]:
@@ -240,13 +406,11 @@ class PodmanRunner:
                    output: str | None = None) -> tuple[Outcome, dict[str, bytes]]:
         """Run one command on a tree in a fresh container. With `output`, that directory
         is emptied first and its files are returned afterwards."""
-        wrong = data_problem(self.contract, self.data_root, state_dir() / "data-hashes.json")
-        if wrong:
-            return Outcome(check_id, kind, tree, None, 0.0, error=wrong), {}
-        try:
-            image = self.image()
-        except RuntimeError as err:
-            return Outcome(check_id, kind, tree, None, 0.0, error=str(err)), {}
+        image, err = self.prepare()
+        if err or image is None:
+            return Outcome(check_id, kind, tree, None, 0.0, error=err), {}
+        with self._lock:
+            self._ran_live = True
 
         env = self.contract.environment
         name = f"factory-check-{uuid.uuid4().hex[:12]}"
@@ -300,9 +464,13 @@ class PodmanRunner:
         finally:
             # Files a check wrote belong to the container's user namespace.
             for folder in (work, evidence):
-                subprocess.run([self.podman, "unshare", "rm", "-rf", str(folder)],
-                               capture_output=True)
                 shutil.rmtree(folder, ignore_errors=True)
+            remaining = [str(folder) for folder in (work, evidence) if folder.exists()]
+            if remaining:
+                subprocess.run([self.podman, "unshare", "rm", "-rf", *remaining],
+                               capture_output=True)
+                for folder in (work, evidence):
+                    shutil.rmtree(folder, ignore_errors=True)
 
 
 class UnsafeLocalRunner:
@@ -317,7 +485,7 @@ class UnsafeLocalRunner:
         self.seed = "12345"
         self.calls: list[tuple[str, str]] = []
 
-    def run(self, check: Check, tree: str) -> Outcome:
+    def run(self, check: Check, tree: str, *, expect_fail: bool = False) -> Outcome:
         self.calls.append((check.id, tree))
         if check.run is None:
             return Outcome(check.id, check.kind, tree, None, 0.0, error="external status check")

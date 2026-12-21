@@ -77,7 +77,7 @@ class LandingSteps:
         reasons = "; ".join(str(r) for r in verdict.get("reasons") or [])
         if state == "green" and verdict.get("merged"):
             workshop.delete(target.work_branch(request.slug, "sync"))
-            workshop.fetch()
+            self.refresh_target(target, force=True)
             request.state, request.failures = st.R_BUILDING, 0
             request.note = f"synced with the trunk (#{request.sync_pr})"
             self.store.save_request(request)
@@ -189,7 +189,7 @@ class LandingSteps:
                             f"{kinds}.", decision=False)
             self.store.queue(request.target, "unlabel", request.issue, DECISION_LABEL)
             self.store.queue(request.target, "close", request.issue)
-        workshop.fetch()
+        self.refresh_target(target, force=True)
         self.note(request, f"Gate 2: accepted and landed (#{number}); {len(touches)} owner "
                   f"touch(es): {kinds}")
         return True

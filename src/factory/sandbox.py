@@ -107,6 +107,10 @@ class Sandbox:
     def __init__(self, podman: str = "podman") -> None:
         self.podman = podman
         self._tools: Path | None = None
+        self._proxy_lock = threading.Lock()
+        self._proxy_locks: dict[str, threading.Lock] = {}
+        self._proxy_ok: dict[str, tuple[float, str]] = {}
+        self._proxy_src_cache: tuple[int, bytes] | None = None
 
     def _podman(self, *args: str, check: bool = True, timeout: int = 600
                 ) -> subprocess.CompletedProcess[str]:
@@ -143,33 +147,54 @@ class Sandbox:
     # -- the way out -----------------------------------------------------------------
     def ensure_proxy(self, vendor: Vendor) -> None:
         """Make sure the vendor's network exists and its proxy is running."""
-        if self._podman("network", "exists", vendor.network, check=False).returncode != 0:
-            self._podman("network", "create", "--internal", "--disable-dns",
-                         "--subnet", vendor.subnet, vendor.network)
-        source = Path(__file__).with_name("proxy.py").read_bytes()
-        config = hashlib.sha256(source + " ".join(vendor.allowed).encode()).hexdigest()[:16]
-        inspect = self._podman(
-            "container", "inspect", "--format",
-            '{{.State.Running}} {{index .Config.Labels "factory.proxy"}}',
-            vendor.proxy_container, check=False)
-        if inspect.returncode == 0 and inspect.stdout.split() == ["true", config]:
-            return
-        script = cache_dir() / "proxy" / config / "proxy.py"
-        script.parent.mkdir(parents=True, exist_ok=True)
-        script.write_bytes(source)
-        self._podman(
-            "run", "--detach", "--replace", "--name", vendor.proxy_container,
-            "--label", f"factory.proxy={config}", "--stop-timeout", "1",
-            "--network", f"{vendor.network}:ip={vendor.proxy_ip}", "--network", "podman",
-            "--security-opt", "no-new-privileges", "--read-only", "--memory", "256m",
-            "--volume", f"{script}:/proxy.py:ro", PROXY_IMAGE,
-            "python", "/proxy.py", "--port", str(PROXY_PORT), *vendor.allowed)
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            if '"listening"' in self._podman("logs", vendor.proxy_container, check=False).stdout:
+        proxy_path = Path(__file__).with_name("proxy.py")
+        mtime = proxy_path.stat().st_mtime_ns
+        with self._proxy_lock:
+            if self._proxy_src_cache is not None and self._proxy_src_cache[0] == mtime:
+                source = self._proxy_src_cache[1]
+            else:
+                source = proxy_path.read_bytes()
+                self._proxy_src_cache = (mtime, source)
+            config = hashlib.sha256(source + " ".join(vendor.allowed).encode()).hexdigest()[:16]
+            cached = self._proxy_ok.get(vendor.name)
+            if cached and cached[1] == config and (time.monotonic() - cached[0]) < 60.0:
                 return
-            time.sleep(0.3)
-        raise RuntimeError(f"the {vendor.name} proxy did not start")
+            lock = self._proxy_locks.setdefault(vendor.name, threading.Lock())
+        with lock:
+            with self._proxy_lock:
+                cached = self._proxy_ok.get(vendor.name)
+                if cached and cached[1] == config and (time.monotonic() - cached[0]) < 60.0:
+                    return
+            if self._podman("network", "exists", vendor.network, check=False).returncode != 0:
+                self._podman("network", "create", "--internal", "--disable-dns",
+                             "--subnet", vendor.subnet, vendor.network)
+            inspect = self._podman(
+                "container", "inspect", "--format",
+                '{{.State.Running}} {{index .Config.Labels "factory.proxy"}}',
+                vendor.proxy_container, check=False)
+            if inspect.returncode == 0 and inspect.stdout.split() == ["true", config]:
+                with self._proxy_lock:
+                    self._proxy_ok[vendor.name] = (time.monotonic(), config)
+                return
+            script = cache_dir() / "proxy" / config / "proxy.py"
+            script.parent.mkdir(parents=True, exist_ok=True)
+            script.write_bytes(source)
+            self._podman(
+                "run", "--detach", "--replace", "--name", vendor.proxy_container,
+                "--label", f"factory.proxy={config}", "--stop-timeout", "1",
+                "--network", f"{vendor.network}:ip={vendor.proxy_ip}", "--network", "podman",
+                "--security-opt", "no-new-privileges", "--read-only", "--memory", "256m",
+                "--volume", f"{script}:/proxy.py:ro", PROXY_IMAGE,
+                "python", "/proxy.py", "--port", str(PROXY_PORT), *vendor.allowed)
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                logs = self._podman("logs", vendor.proxy_container, check=False).stdout
+                if '"listening"' in logs:
+                    with self._proxy_lock:
+                        self._proxy_ok[vendor.name] = (time.monotonic(), config)
+                    return
+                time.sleep(0.3)
+            raise RuntimeError(f"the {vendor.name} proxy did not start")
 
     def proxy_log(self, vendor: Vendor, since: float | None = None) -> list[str]:
         args = ["logs"]
@@ -260,7 +285,8 @@ class Sandbox:
                 process.wait()
             finally:
                 timer.cancel()
-                kill()
+                if process.poll() is None or state["timed_out"] or state["stopped"]:
+                    kill()
         stderr = stderr_path.read_text(encoding="utf-8", errors="replace")
         stderr_path.unlink(missing_ok=True)
         return Completed(process.returncode, "".join(lines), stderr,
@@ -269,8 +295,10 @@ class Sandbox:
 
     def remove_tree(self, path: Path) -> None:
         """Delete a directory an agent container wrote into."""
-        subprocess.run([self.podman, "unshare", "rm", "-rf", str(path)], capture_output=True)
         shutil.rmtree(path, ignore_errors=True)
+        if path.exists():
+            subprocess.run([self.podman, "unshare", "rm", "-rf", str(path)], capture_output=True)
+            shutil.rmtree(path, ignore_errors=True)
 
     def reset_proxies(self) -> int:
         """Remove every vendor's proxy, so that the next agent run starts a new one.
@@ -278,6 +306,8 @@ class Sandbox:
         A daemon does this when it starts. A proxy the last daemon started may have
         lost the process that keeps its container when that daemon was stopped with
         everything it had started; such a proxy still shows as running."""
+        with self._proxy_lock:
+            self._proxy_ok.clear()
         listed = self._podman("ps", "--all", "--quiet", "--filter", "label=factory.proxy",
                               check=False)
         containers = listed.stdout.split()
