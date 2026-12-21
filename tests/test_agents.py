@@ -5,10 +5,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import shutil
 
 import pytest
 
+from factory import credentials
 from factory.agents import (
+    MAX_PROMPT_ARGUMENT,
+    Agents,
     ClaudeStream,
     interpret_agy,
     interpret_claude,
@@ -41,6 +45,38 @@ WINDOWS = {"type": "rate_limit_event", "rate_limit_info": {
     "status": "allowed", "rateLimitType": "five_hour", "resetsAt": 1797475200,
     "unifiedWindows": {"five_hour": {"utilization": 0.35, "resetsAt": 1797475200},
                        "seven_day": {"utilization": 0.21, "resetsAt": 1797771600}}}}
+
+
+class Podman:
+    """Stands in for the sandbox: keeps the call and prints what the test gives it."""
+
+    def __init__(self, stdout: str, during=lambda mounts: None) -> None:
+        self.stdout, self.during = stdout, during
+
+    def run(self, vendor, image, argv, **kw):
+        self.vendor, self.image, self.argv, self.kw = vendor.name, image, argv, kw
+        self.mounts = {mount.target: mount for mount in kw["mounts"]}
+        self.during(self.mounts)
+        for line in self.stdout.splitlines():
+            if kw.get("on_line"):
+                kw["on_line"](line)
+        return done(self.stdout)
+
+    def tool_mounts(self):
+        return []
+
+    def remove_tree(self, path):
+        shutil.rmtree(path)
+
+
+@pytest.fixture
+def login(tmp_path, monkeypatch):
+    folder = tmp_path / "login"
+    folder.mkdir()
+    (folder / credentials.AGY_LOGIN_FILES[0]).write_text(
+        json.dumps({"token": {"access_token": "first-" + "a" * 30}}))
+    monkeypatch.setenv("FACTORY_AGY_LOGIN_DIR", str(folder))
+    return folder
 
 
 # -- Claude Code -----------------------------------------------------------------------
@@ -159,6 +195,65 @@ def test_a_simulated_soft_denial_is_detected_although_agy_exits_zero():
 ], ids=["quota", "error", "not-json", "no-structure"])
 def test_reviews_that_did_not_finish_are_failures(stdout, code, failure):
     assert interpret_agy(done(stdout, exit_code=code), "m", CHANGED).failure == failure
+
+
+BUILT = json.dumps({"status": "SUCCESS", "response": "ok", "structured_output": {
+    "outcome": "done", "summary": "Added the rule."}}) + "\n"
+
+
+def test_a_gemini_build_is_told_the_repositorys_rules(login, tmp_path):
+    rules = tmp_path / "CLAUDE.md"
+    rules.write_text("Use tabs.\n")
+    podman = Podman(BUILT)
+    result = Agents(podman, None).build(
+        harness="agy", image="checks", worktree=tmp_path, model="gemini-helium-high",
+        prompt="Build it.", system_file=rules)
+    assert result.ok and (result.harness, result.outcome) == ("agy", "done")
+    assert (podman.vendor, podman.image) == ("agy", "checks") and podman.mounts["/work"].writable
+    prompt = podman.argv[podman.argv.index("-p") + 1]
+    assert "Use tabs." in prompt and prompt.endswith("Build it.")
+    odd = Podman(BUILT.replace("done", "shipped"))
+    assert Agents(odd, None).build(harness="agy", image="i", worktree=tmp_path, model="m",
+                                   prompt="p").failure == "no_result"
+
+
+def test_a_prompt_too_long_for_one_argument_is_handed_over_in_a_file(login, tmp_path):
+    seen = {}
+    podman = Podman(BUILT, lambda mounts: seen.update(
+        text=(mounts["/task"].source / "task.md").read_text(encoding="utf-8")))
+    prompt = "é" * MAX_PROMPT_ARGUMENT
+    assert Agents(podman, None).build(harness="agy", image="i", worktree=tmp_path, model="m",
+                                      prompt=prompt).ok
+    assert seen["text"] == prompt and not podman.mounts["/task"].writable
+    assert max(len(argument.encode()) for argument in podman.argv) < MAX_PROMPT_ARGUMENT
+    assert not podman.mounts["/task"].source.exists()
+
+
+def test_a_login_token_renewed_during_a_run_is_searched_for(login, tmp_path):
+    renewed = "second-" + "b" * 30
+
+    def renew(mounts):
+        home = mounts["/home/agent"].source / ".gemini" / "antigravity-cli"
+        (home / credentials.AGY_LOGIN_FILES[0]).write_text(
+            json.dumps({"token": {"access_token": renewed}}))
+
+    scanner = Scanner({})
+    Agents(Podman(BUILT, renew), None, scanner.learn).build(
+        harness="agy", image="i", worktree=tmp_path, model="m", prompt="p")
+    assert scanner.scan("first-" + "a" * 30, "a file") and scanner.scan(renewed, "a file")
+
+
+def test_claude_reviews_from_read_only_mounts_without_a_shell(tmp_path):
+    finding = {"findings": [FINDING, {**FINDING, "ground": "style"}], "summary": "Read it."}
+    podman = Podman(json.dumps({**RESULT, "structured_output": finding}))
+    result = Agents(podman, TOKEN).review(
+        harness="claude", tree=tmp_path, review_dir=tmp_path, model="claude-opus-5-6",
+        prompt="Review it.", changed=CHANGED)
+    assert result.ok and (result.harness, result.outcome) == ("claude", "block")
+    assert len(result.detail["findings"]) == 1 and len(result.detail["dropped"]) == 1
+    assert not podman.mounts["/work"].writable and not podman.mounts["/review"].writable
+    assert podman.argv[podman.argv.index("--allowedTools") + 1] == "Read Glob Grep"
+    assert podman.vendor == "claude" and podman.kw["stdin"] == "Review it."
 
 
 def test_agy_quota_is_read_for_the_gemini_models():

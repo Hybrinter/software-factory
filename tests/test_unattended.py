@@ -425,7 +425,7 @@ def test_the_report_counts_what_merged_what_it_cost_and_how_the_daemon_ran(world
     body = world.hub.comments[-1][1]
     assert body.startswith(f"## Week {week_of(time.time())} so far")
     assert "No feature landed." in body  # a component merged; no request was accepted
-    assert "| opus | 1 | 0% | 2.0 |" in body  # refused once, then merged on the retry
+    assert "| claude-opus-5-6 | 1 | 0% | 2.0 |" in body  # refused once, then merged on the retry
     assert "Reviews: 1." in body
     assert "Spot checks at Gate 2: 1 looked at, 0 marked as a problem" in body
     assert "The daemon started 1 time(s)" in body and "by hand to move work on: 1." in body

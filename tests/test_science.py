@@ -607,7 +607,7 @@ def test_an_exploration_answers_on_the_issue_and_merges_nothing(world):
     assert world.hub.issues[9]["state"] == "closed"
     assert world.store.touches("fix", slug) == [] and "decision-needed" not in said
     call = world.agents.calls("explore")[0]
-    assert call["model"] == "opus" and "Edit" in call["tools"] and "Do they?" in call["prompt"]
+    assert call["model"] == "gemini-helium-high" and "Do they?" in call["prompt"]
     assert f"`work/{slug}/explore`" in call["prompt"] and call["data"][0].target == "/work/data/ref"
     assert not world.agents.build_calls and not world.agents.calls("plan")
     # The week's report counts it apart from what landed.

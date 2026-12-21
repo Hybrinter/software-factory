@@ -58,28 +58,67 @@ class Route:
         return self.models[min(attempt, len(self.models)) - 1]
 
 
-# Design section 2.6.4. A builder never comes from the vendor that wrote the
-# acceptance checks, so there is no Gemini builder.
+# Design section 2.6.4. A component's checks are written before it is built and stay the
+# same for every attempt, so all of a class's builders come from one vendor, and its
+# checks and reviews from another. `check_independence` holds the table to that.
 DEFAULT_ROUTES = {
-    "build.routine": Route("claude", ("sonnet", "opus", "claude-opus-5-6")),
-    "build.core": Route("claude", ("opus", "opus", "claude-opus-5-6")),
+    "build.routine": Route("claude", ("sonnet", "claude-opus-5-6")),
+    "build.core": Route("agy", ("gemini-helium-high", "gemini-helium-high",
+                                "gemini-4-carbon-high")),
+    # The jobs that judge a builder's work. The plain name is for what Claude builds,
+    # and `<job>.<harness>` for what that harness builds.
     "review": Route("agy", ("gemini-4-neon-high",)),
-    # The planner and everything it writes: the brief, what each check asserts, whether
-    # that matches the row, and decisions.
-    "plan": Route("claude", ("claude-opus-5-6",)),
+    "review.agy": Route("claude", ("claude-opus-5-6",)),
+    "acceptance": Route("agy", ("gemini-4-neon-high",)),
+    "acceptance.agy": Route("claude", ("claude-opus-5-6",)),
+    # Says what a check asserts, and never comes from the vendor that wrote the check.
     "translate": Route("claude", ("claude-opus-5-6",)),
+    "translate.agy": Route("agy", ("gemini-4-neon-high",)),
+    # The planner writes the brief, compares each row with what its check asserts, and
+    # writes decisions.
+    "plan": Route("claude", ("claude-opus-5-6",)),
     "compare": Route("claude", ("claude-opus-5-6",)),
     "decide": Route("claude", ("claude-opus-5-6",)),
-    # The acceptance author is never a model from the builders' vendor.
-    "acceptance": Route("agy", ("gemini-4-neon-high",)),
-    "acceptance.core": Route("agy", ("gemini-4-carbon-high",)),
     # Shortening a failed check's long output for the builder's next attempt.
     "condense": Route("agy", ("gemini-4-hydrogen-low",)),
     # An `explore` request: one agent on a scratch branch that never merges.
-    "explore": Route("claude", ("opus",)),
+    "explore": Route("agy", ("gemini-helium-high",)),
     # `factory init`: one agent reads a repository and proposes its contract.
     "onboard": Route("claude", ("claude-opus-5-6",)),
 }
+HARNESSES = ("claude", "agy")
+
+
+def judge_job(job: str, builder: str) -> str:
+    """The route of a job that judges what `builder` builds: `review`, `acceptance` or
+    `translate`."""
+    return job if builder == "claude" else f"{job}.{builder}"
+
+
+def check_independence(routes: dict[str, Route]) -> None:
+    """Refuse a table in which a vendor would judge its own work."""
+    problems = [f"{job}: unknown harness '{route.harness}'" for job, route in routes.items()
+                if route.harness not in HARNESSES]
+    for job, route in routes.items():
+        if not job.startswith("build."):
+            continue
+        # `agy` also serves Claude models. They would be judged as Gemini's work.
+        problems += [f"{job}: {model} is not a Gemini model" for model in route.models
+                     if route.harness == "agy" and not model.startswith("gemini-")]
+        for judge in ("acceptance", "review"):
+            name = judge_job(judge, route.harness)
+            if name not in routes:
+                problems.append(f"{job} is built by {route.harness}, which needs a `{name}` route")
+            elif routes[name].harness == route.harness:
+                problems.append(f"{job} and {name} are both {route.harness}: a builder's vendor "
+                                "cannot write its checks or review it")
+        author, reader = (routes.get(judge_job(j, route.harness))
+                          for j in ("acceptance", "translate"))
+        if reader is None or author and author.harness == reader.harness:
+            problems.append(f"{judge_job('translate', route.harness)} must be a route to another "
+                            "vendor than the one that writes the checks")
+    if problems:
+        raise ValueError("routing: " + "; ".join(dict.fromkeys(problems)))
 
 
 @dataclass(frozen=True)
@@ -142,6 +181,7 @@ def load_config(path: Path | None = None) -> Config:
     routes = dict(DEFAULT_ROUTES)
     for job, item in (raw.get("routing") or {}).items():
         routes[job] = Route(item["harness"], tuple(item["models"]))
+    check_independence(routes)
     unattended = raw.get("unattended") or {}
     return Config(
         targets, routes, int(raw.get("max_attempts", 3)),

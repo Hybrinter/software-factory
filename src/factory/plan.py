@@ -136,18 +136,23 @@ class Plan:
         return matches_any(path, self.changed_tests)
 
     def component_class(self, name: str, contract: Contract) -> str:
-        """`core` or `routine`, which picks the builder model (design section 2.6.4).
-
-        A component is core when the planner says so, or when one of its rows is a
-        numerical claim or is judged by a proof check."""
+        """`core` or `routine`, which picks the builder (design section 2.6.4)."""
         component = self.component(name)
-        if component is not None and component.declared_class:
-            return component.declared_class
-        for acceptance in self.promoted_by(name):
-            judge = contract.check(acceptance.check)
-            if acceptance.kind in CORE_ROW_KINDS or (judge is not None and judge.kind == "proof"):
-                return "core"
-        return "routine"
+        return class_of(component.declared_class if component else None,
+                        ((a.kind, a.check) for a in self.promoted_by(name)), contract)
+
+
+def class_of(declared: str | None, rows, contract: Contract) -> str:
+    """The class of a component whose rows are `rows`, each a kind and the check that
+    judges it: `core` when the planner says so, or when a row is a numerical claim or is
+    judged by a proof check."""
+    if declared:
+        return declared
+    for kind, check in rows:
+        judge = contract.check(check)
+        if kind in CORE_ROW_KINDS or (judge is not None and judge.kind == "proof"):
+            return "core"
+    return "routine"
 
 
 def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:

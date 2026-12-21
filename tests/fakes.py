@@ -181,11 +181,12 @@ class FakeAgents:
         script = self.builds.pop(0)
         result = script(kw["worktree"]) if callable(script) else script
         if result is None:
-            result = AgentResult("claude", kw["model"], ok=True, outcome="done",
+            result = AgentResult(kw["harness"], kw["model"], ok=True, outcome="done",
                                  summary="Built it.", text="Built it.")
-        result.model = kw["model"]
-        result.quota_before = {"seven_day": {"used": self.claude_used}}
-        self.claude_used += 0.01
+        result.harness, result.model = kw["harness"], kw["model"]
+        if kw["harness"] == "claude":
+            result.quota_before = {"seven_day": {"used": self.claude_used}}
+            self.claude_used += 0.01
         return result
 
     def claude_quota(self):
@@ -196,7 +197,8 @@ class FakeAgents:
         findings = self.reviews.pop(0) if self.reviews else []
         if isinstance(findings, AgentResult):
             return findings
-        return AgentResult("agy", kw["model"], ok=True, outcome="block" if findings else "pass",
+        return AgentResult(kw["harness"], kw["model"], ok=True,
+                           outcome="block" if findings else "pass",
                            detail={"findings": findings, "summary": "Read the change."},
                            summary="Read the change.", text="Read the change.")
 
@@ -208,40 +210,38 @@ class FakeAgents:
         return [call for call in self.task_calls if call["job"].split(".")[0] == job]
 
     def claude_task(self, **kw):
-        self.task_calls.append(kw)
-        queue = self.tasks.get(kw["job"]) or []
+        result = self._task("claude", kw)
+        self.claude_used += 0.01 if result.ok else 0
+        return result
+
+    def agy_task(self, **kw):
+        return self._task("agy", kw)
+
+    def _task(self, harness: str, kw: dict) -> AgentResult:
+        self.task_calls.append({**kw, "harness": harness})
+        job = kw["job"].split(".")[0]
+        queue = self.tasks.get(kw["job"], self.tasks.get(job)) or []
         if queue:
             script = queue.pop(0)
-            detail = script(kw) if callable(script) else script
-        elif kw["job"] == "translate":  # by default, a reader who says something for each
+            # An acceptance author's script writes files; the others see the whole call.
+            seen = kw["worktree"] if job == "acceptance" else kw
+            detail = script(seen) if callable(script) else script
+            if detail is None:
+                detail = {"outcome": "written", "summary": "Wrote the checks."}
+        elif job == "translate":  # by default, a reader who says something for each
             detail = {"rows": [{"row": row, "asserts": f"what {row}'s code asserts"}
                                for row in re.findall(r"^### (\w+): ", kw["prompt"], re.M)]}
-        elif kw["job"] == "compare":  # by default, every check says what its row says
+        elif job == "compare":  # by default, every check says what its row says
             detail = {"rows": [{"row": row, "same": True, "difference": ""}
                                for row in re.findall(r"^### (\w+)$", kw["prompt"], re.M)]}
         else:
-            return AgentResult("claude", kw["model"], failure="no_result",
+            return AgentResult(harness, kw["model"], failure="no_result",
                                summary="nothing was scripted for this run")
         if isinstance(detail, AgentResult):
             return detail
-        self.claude_used += 0.01
-        return AgentResult("claude", kw["model"], ok=True,
+        return AgentResult(harness, kw["model"], ok=True,
                            outcome=detail.get("outcome"), detail=detail,
                            summary=str(detail.get("summary", "")), text=json.dumps(detail))
-
-    def agy_task(self, **kw):
-        self.task_calls.append(kw)
-        queue = self.tasks.get(kw["job"], self.tasks.get("acceptance")) or []
-        if not queue:
-            return AgentResult("agy", kw["model"], failure="no_result",
-                               summary="nothing was scripted for this run")
-        script = queue.pop(0)
-        detail = script(kw["worktree"]) if callable(script) else script
-        if isinstance(detail, AgentResult):
-            return detail
-        detail = detail or {"outcome": "written", "summary": "Wrote the checks."}
-        return AgentResult("agy", kw["model"], ok=True, outcome=detail["outcome"], detail=detail,
-                           summary=detail["summary"], text=json.dumps(detail))
 
 
 def write(files: dict[str, str]):

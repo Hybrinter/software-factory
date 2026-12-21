@@ -525,21 +525,24 @@ def test_author_step_splits_routine_and_core_runs_concurrently_and_keeps_partial
     world.hub.file(7, "Add cube", FORM.format(kind="feature"))
     row_core = {
         **ROW_C1, "id": "C2", "statement": "cube 2 is 8", "kind": "tolerance",
+        "component": "twice",
         "final": "tests/acceptance/test_c2.sh",
     }
-    world.agents.tasks = {"plan": [{**PLAN, "rows": [ROW_C1, row_core]}]}
+    world.agents.tasks = {"plan": [{**PLAN, "rows": [ROW_C1, row_core], "components": [
+        *PLAN["components"], {"name": "twice", "purpose": "Another", "paths": ["src/calc/t.sh"],
+                              "depends_on": ["cube"]}]}]}
 
     barrier = threading.Barrier(2, timeout=5)
     lock = threading.Lock()
     seen_stages: list[str] = []
     core_failed_once = False
 
-    def custom_agy_task(**kw):
+    def author(**kw):
         nonlocal core_failed_once
         wt: Path = kw["worktree"]
         with lock:
             seen_stages.append(kw["job"])
-            first_core = kw["job"] == "acceptance.core" and not core_failed_once
+            first_core = kw["job"] == "acceptance.agy" and not core_failed_once
             if first_core:
                 core_failed_once = True
         if kw["job"] == "acceptance":
@@ -547,25 +550,83 @@ def test_author_step_splits_routine_and_core_runs_concurrently_and_keeps_partial
             path = wt / C1_PATH
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(C1, encoding="utf-8")
-            return AgentResult("agy", kw["model"], ok=True, outcome="done",
+            return AgentResult("any", kw["model"], ok=True, outcome="done",
                                detail={"outcome": "done"}, summary="ok", text="ok")
         if first_core:
             barrier.wait()
-            return AgentResult("agy", kw["model"], ok=False, failure="error", summary="core err")
+            return AgentResult("any", kw["model"], ok=False, failure="error", summary="core err")
         path = wt / row_core["final"]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(C2, encoding="utf-8")
-        return AgentResult("agy", kw["model"], ok=True, outcome="done",
+        return AgentResult("any", kw["model"], ok=True, outcome="done",
                            detail={"outcome": "done"}, summary="ok", text="ok")
 
-    world.agents.agy_task = custom_agy_task
+    usual = world.agents._task
+    world.agents._task = lambda harness, kw: author(**kw) \
+        if kw["job"].startswith("acceptance") else usual(harness, kw)
     world.agents.builds = [GOOD]
     world.run()
     # Routine and core ran concurrently first; C1 was kept so retry authored only core.
     assert seen_stages.count("acceptance") == 1
-    assert seen_stages.count("acceptance.core") == 2
-    assert set(seen_stages[:2]) == {"acceptance", "acceptance.core"}
-    assert seen_stages[2] == "acceptance.core"
+    assert seen_stages.count("acceptance.agy") == 2
+    assert set(seen_stages[:2]) == {"acceptance", "acceptance.agy"}
+    assert seen_stages[2] == "acceptance.agy"
     assert request(world).state == st.R_BRIEF
     assert world.read(f"work/{SLUG}/brief", f"specs/{SLUG}/acceptance/test_c1.sh.staged") == C1
     assert world.read(f"work/{SLUG}/brief", f"specs/{SLUG}/acceptance/test_c2.sh.staged") == C2
+
+
+# -- who judges what Gemini builds -------------------------------------------------------
+
+CORE_PLAN = {**PLAN, "components": [{**PLAN["components"][0], "class": "core"}]}
+
+
+def test_what_gemini_builds_is_judged_by_claude(world):
+    world.agents.tasks["plan"] = [CORE_PLAN]
+    world.agents.builds = [GOOD]
+    world.approve(to_brief(world))
+    world.run()
+    assert request(world).state == st.R_ACCEPTANCE
+    ran = {call["job"]: (call["harness"], call["model"]) for call in world.agents.task_calls}
+    assert ran["acceptance.agy"] == ("claude", "claude-opus-5-6")
+    assert ran["translate.agy"] == ("agy", "gemini-4-neon-high")  # not the author's vendor
+    assert "Write" in world.agents.calls("acceptance")[0]["tools"]
+    [build], [review] = world.agents.build_calls, world.agents.review_calls
+    assert (build["harness"], build["model"]) == ("agy", "gemini-helium-high")
+    assert (review["harness"], review["model"]) == ("claude", "claude-opus-5-6")
+
+
+def test_a_component_given_to_another_builder_has_its_checks_written_again(world):
+    world.agents.tasks["plan"] = [PLAN, CORE_PLAN]
+    world.agents.tasks["acceptance"] = [write({C1_PATH: C1}), write({C1_PATH: C1 + "# new\n"})]
+    brief = to_brief(world)
+    world.hub.say(brief, "Treat this as core.")
+    world.run()
+    assert request(world).state == st.R_BRIEF
+    # The row did not change, but Gemini wrote its check and Gemini would now build to it.
+    assert [call["harness"] for call in world.agents.calls("acceptance")] == ["agy", "claude"]
+    staged = world.read(f"work/{SLUG}/brief", f"specs/{SLUG}/acceptance/test_c1.sh.staged")
+    assert staged == C1 + "# new\n"
+
+
+def test_googles_limit_stops_a_gemini_build_and_not_claudes_work(world):
+    world.agents.tasks["plan"] = [CORE_PLAN]
+
+    def half(worktree):
+        write({"src/calc/cube.sh": "# half written\n"})(worktree)
+        return AgentResult("agy", "gemini-helium-high", failure="usage_limit", summary="quota")
+
+    def finish(worktree):
+        assert (worktree / "src/calc/cube.sh").read_text() == "# half written\n"
+        GOOD(worktree)
+
+    world.agents.builds = [half, finish]
+    world.approve(to_brief(world))
+    world.run()
+    state = world.state("cube", SLUG)
+    assert (state.state, state.attempts) == (st.READY, 0) and state.head
+    assert world.store.parked("agy") and not world.store.parked("claude")
+    assert len(world.agents.build_calls) == 1
+    world.store.park("agy", time.time() - 1, "the window reset")
+    world.run()
+    assert world.state("cube", SLUG).state == st.MERGED

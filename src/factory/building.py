@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from factory import store as st
+from factory.config import judge_job
 from factory.globs import matches_any
 from factory.plan import holds_output
 from factory.prompts import (
@@ -86,8 +87,6 @@ class BuildSteps:
 
     def build(self, feature: Feature, state: st.ComponentState) -> bool:
         attempt = state.attempts + 1
-        if self.store.parked("claude"):
-            return False
         if attempt > self.config.max_attempts:
             self.decide(feature, state, "exhausted",
                         f"{self.config.max_attempts} attempts did not pass the gate. The last "
@@ -99,6 +98,9 @@ class BuildSteps:
         klass = plan.component_class(component.name, contract)
         route = self.config.routes[f"build.{klass}"]
         model = route.model(attempt)
+        ready, before = self.agent_ready(route.harness)
+        if not ready:
+            return False
 
         start, restart_note = self.start_tree(feature, state)
         feedback = "\n\n".join(x for x in (restart_note, state.feedback) if x) or None
@@ -126,14 +128,11 @@ class BuildSteps:
         self.say(f"build attempt {attempt} with {model} ({klass})", state)
         try:
             result = self.agents.build(
-                image=image, worktree=worktree, model=model, prompt=prompt,
+                harness=route.harness, image=image, worktree=worktree, model=model, prompt=prompt,
                 system_file=system_file, env=env, cpus=contract.environment.cpus,
                 memory_gb=contract.environment.memory_gb + 2, log=log,
                 **({"data": mounts} if mounts else {}))
-            if self.config.measure_quota and result.failure != "usage_limit" \
-                    and result.quota_after is None:
-                result.quota_after = self.agents.claude_quota() or result.quota_after
-            self._finish(run_id, result)
+            self.settle(run_id, route.harness, before, result)
             return self.after_build(feature, state, attempt, result, worktree, start)
         finally:
             self.discard(scratch)
@@ -144,10 +143,6 @@ class BuildSteps:
         repo, plan = workshop.repo, feature.plan
         component = plan.component(state.component)
         if result.failure == "usage_limit":
-            until = result.resets_at or time.time() + DEFAULT_PARK_SECONDS
-            self.store.park("claude", until, result.summary or "usage limit")
-            self.say(f"Claude's usage limit is reached; parked until "
-                     f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(until))}", state)
             self.keep_partial(feature, state, worktree, start)
             return True  # the attempt is not counted; it resumes after the reset
         state.attempts = attempt
@@ -307,7 +302,7 @@ class BuildSteps:
 
     def check_output(self, state: st.ComponentState, check: dict) -> str:
         """What a failed check printed, for the builder's next attempt. Long output is
-        condensed first by a small Gemini model; the end of the raw output is always
+        condensed first by a small model; the end of the raw output is always
         kept (design section 2.6.4)."""
         raw = f"Output of `{check['id']}`:\n\n```\n{check['tail']}\n```"
         full = check["tail"]
@@ -328,9 +323,10 @@ class BuildSteps:
     def condense(self, state: st.ComponentState, check_id: str, output: str) -> str | None:
         scratch = Path(tempfile.mkdtemp(prefix="factory-condense-"))
         try:
-            result = self.run_agy(state.target, state.slug, state.component, "condense",
-                                  prompt=condense_prompt(check_id, output),
-                                  schema=CONDENSE_SCHEMA, worktree=scratch, image=PROXY_IMAGE)
+            result = self.run_agent(state.target, state.slug, state.component, "condense",
+                                    prompt=condense_prompt(check_id, output),
+                                    schema=CONDENSE_SCHEMA, worktree=scratch,
+                                    image=PROXY_IMAGE)
         finally:
             self.discard(scratch)
         if result is None or not result.ok:
@@ -378,12 +374,14 @@ class BuildSteps:
             state.state, state.note = st.GATE, "the reviewer's result was already posted"
             self.store.save(state)
             return True
-        # The reviewer is a Gemini model, so that it is not from the builder's vendor.
-        ready, before = self.agy_ready()
+        # The reviewer is never from the builder's vendor.
+        klass = plan.component_class(state.component, feature.contract)
+        builder = self.config.routes[f"build.{klass}"].harness
+        route = self.config.routes[judge_job("review", builder)]
+        ready, before = self.agent_ready(route.harness)
         if not ready:
-            return False  # parked: wait for Google's window
+            return False  # parked: wait for the vendor's window
 
-        route = self.config.routes["review"]
         model = route.model(1)
         entries = repo.diff(feature.tip, state.head)
         changed = {entry.path for entry in entries}
@@ -412,20 +410,14 @@ class BuildSteps:
                 f"{run_id:05d}-review-{state.slug}-{state.component}.log"
             log.parent.mkdir(parents=True, exist_ok=True)
             self.say(f"review with {model}", state)
-            result = self.agents.review(tree=tree_dir, review_dir=review_dir, model=model,
-                                        prompt=prompt, changed=changed, log=log)
-            result.quota_before = before
-            if result.failure == "usage_limit":
-                with self._agy_quota_lock:
-                    self._agy_quota_cache = None
-            elif self.config.measure_quota:
-                result.quota_after = self._cached_agy_quota(fresh=True)
-            self._finish(run_id, result)
+            result = self.agents.review(harness=route.harness, tree=tree_dir,
+                                        review_dir=review_dir, model=model, prompt=prompt,
+                                        changed=changed, log=log)
+            within_limit = self.settle(run_id, route.harness, before, result)
         finally:
             self.discard(scratch)
 
-        if result.failure == "usage_limit":
-            self.park_agy(before, result)
+        if not within_limit:
             return True
         if not result.ok:
             state.review_failures += 1

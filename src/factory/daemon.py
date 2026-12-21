@@ -59,6 +59,7 @@ from factory.sandbox import Mount
 from factory.sides import Feature, Hub, Workshop, bot_identity
 from factory.upkeep import UpkeepSteps
 
+VENDORS = {"claude": "Claude", "agy": "Google"}
 LOW_QUOTA = 0.02  # park a vendor when less than this share of a window is left
 AGY_QUOTA_CACHE_SECONDS = 30.0
 OUTBOX_TRIES = 20  # times a message is tried before it is given up
@@ -307,36 +308,68 @@ class Daemon(RequestSteps, CheckSteps, BuildSteps, DecisionSteps, LandingSteps, 
             usage=result.usage, quota_before=result.quota_before,
             quota_after=result.quota_after, log=result.log)
 
-    def run_claude(self, target: str, slug: str, component: str, stage: str, *, prompt: str,
-                   schema: dict, outcomes=None, worktree: Path | None = None,
-                   image: str | None = None, attempt: int = 1, **extra):
-        """One Claude run that answers in a schema, recorded like any other run. None
-        when Claude's queue is parked, or this run met the usage limit and parked it.
-        `extra` goes to the run as it is: tools, limits, data mounts."""
+    def agent_ready(self, harness: str) -> tuple[bool, dict | None]:
+        """Whether a run on this vendor may start, and the usage windows as they stand
+        when the vendor tells them beforehand."""
+        if harness == "agy":
+            return self.agy_ready()
+        return self.store.parked(harness) is None, None
+
+    def settle(self, run_id: int, harness: str, before: dict | None, result) -> bool:
+        """Record a finished run and what it used. False when it met the vendor's usage
+        limit, which parks that vendor's queue."""
+        limited = result.failure == "usage_limit"
+        if harness == "agy":
+            result.quota_before = before
+            if limited:
+                with self._agy_quota_lock:
+                    self._agy_quota_cache = None
+            elif self.config.measure_quota:
+                result.quota_after = self._cached_agy_quota(fresh=True)
+        elif self.config.measure_quota and not limited and result.quota_after is None:
+            result.quota_after = self.agents.claude_quota()
+        self._finish(run_id, result)
+        if limited:
+            until = result.resets_at or time.time() + DEFAULT_PARK_SECONDS
+            if harness == "agy":
+                until = ((before or {}).get("five_hour") or {}).get("resets_at") or until
+            self.store.park(harness, until, result.summary or "usage limit")
+            self._log(f"{VENDORS[harness]}'s usage limit is reached; parked until "
+                      f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(until))}")
+        return not limited
+
+    def run_agent(self, target: str, slug: str, component: str, stage: str, *, prompt: str,
+                  schema: dict, outcomes=None, worktree: Path | None = None,
+                  tools: str | None = None, attempt: int = 1, **extra):
+        """One run that answers in a schema, on whichever vendor the stage is routed to,
+        recorded like any other run. None when that vendor's queue is parked, or this run
+        met the usage limit and parked it. `worktree` is a copy the agent may read and,
+        with the tools for it, change. `extra` goes to the run as it is: image, limits,
+        environment, data mounts."""
         route = self.config.routes[stage]
-        if self.store.parked("claude"):
+        ready, before = self.agent_ready(route.harness)
+        if not ready:
             return None
         model = route.model(attempt)
         run_id = self.store.start_run(target, slug, component, stage, attempt, route.harness,
                                       model)
-        log = self.state_root / "runs" / f"{run_id:05d}-{stage}-{slug}.jsonl"
+        suffix = "jsonl" if route.harness == "claude" else "log"
+        log = self.state_root / "runs" / f"{run_id:05d}-{stage}-{slug}.{suffix}"
         log.parent.mkdir(parents=True, exist_ok=True)
         self._log(f"{time.strftime('%H:%M:%S')} {target}/{slug}: {stage} with {model}")
-        result = self.agents.claude_task(
-            job=stage, model=model, prompt=prompt, schema=schema, outcomes=outcomes,
-            worktree=worktree, log=log, **({"image": image} if image else {}),
-            **extra)
-        if self.config.measure_quota and result.failure != "usage_limit" \
-                and result.quota_after is None:
-            result.quota_after = self.agents.claude_quota() or result.quota_after
-        self._finish(run_id, result)
-        if result.failure == "usage_limit":
-            until = result.resets_at or time.time() + DEFAULT_PARK_SECONDS
-            self.store.park("claude", until, result.summary or "usage limit")
-            self._log(f"Claude's usage limit is reached; parked until "
-                      f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(until))}")
-            return None
-        return result
+        asked = dict(job=stage, model=model, prompt=prompt, schema=schema, outcomes=outcomes,
+                     log=log, **extra)
+        if route.harness == "claude":
+            result = self.agents.claude_task(worktree=worktree, **asked,
+                                             **({"tools": tools} if tools else {}))
+        else:
+            empty = None if worktree else Path(tempfile.mkdtemp(prefix="factory-empty-"))
+            try:
+                result = self.agents.agy_task(worktree=worktree or empty, **asked)
+            finally:
+                if empty:
+                    self.discard(empty)
+        return result if self.settle(run_id, route.harness, before, result) else None
 
     def _cached_agy_quota(self, *, fresh: bool = False) -> dict | None:
         fn = self.agents.agy_quota
@@ -368,44 +401,6 @@ class Daemon(RequestSteps, CheckSteps, BuildSteps, DecisionSteps, LandingSteps, 
             self._log("Google's usage window is used up; Gemini runs are parked")
             return False, before
         return True, before
-
-    def park_agy(self, before: dict | None, result) -> None:
-        window = (before or {}).get("five_hour") or {}
-        until = window.get("resets_at") or time.time() + DEFAULT_PARK_SECONDS
-        self.store.park("agy", until, result.summary or "usage limit")
-        self._log("Google's usage limit is reached; Gemini runs are parked")
-
-    def run_agy(self, target: str, slug: str, component: str, stage: str, *, prompt: str,
-                schema: dict, worktree: Path, image: str, env: dict | None = None,
-                cpus: float = 2, memory_gb: float = 4, attempt: int = 1, data=()):
-        """One Gemini run that answers in a schema and may write in `worktree`. None
-        when Google's queue is parked."""
-        ready, before = self.agy_ready()
-        if not ready:
-            return None
-        route = self.config.routes[stage]
-        model = route.model(attempt)
-        run_id = self.store.start_run(target, slug, component, stage, attempt, route.harness,
-                                      model)
-        log = self.state_root / "runs" / f"{run_id:05d}-{stage}-{slug}.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        self._log(f"{time.strftime('%H:%M:%S')} {target}/{slug}: {stage} with {model}")
-        result = self.agents.agy_task(
-            job=stage, model=model, prompt=prompt, schema=schema, worktree=worktree,
-            image=image, env=env or {}, cpus=cpus, memory_gb=memory_gb, log=log,
-            **({"data": data} if data else {}))
-        result.quota_before = before
-        if result.failure == "usage_limit":
-            with self._agy_quota_lock:
-                self._agy_quota_cache = None
-            self._finish(run_id, result)
-            self.park_agy(before, result)
-            return None
-        result.quota_after = (
-            self._cached_agy_quota(fresh=True) if self.config.measure_quota else None
-        )
-        self._finish(run_id, result)
-        return result
 
     # -- the loop --------------------------------------------------------------------
     def refresh_target(self, target: RepoConfig, *, force: bool = False) -> None:
@@ -723,11 +718,12 @@ def make_daemon(config: Config, log=print, session: str = SESSION) -> Daemon:
     identity = bot_identity(app.record["slug"])
     state = state_dir()
     secrets = load_secrets()
+    scanner = Scanner(secrets)
     sandbox = Sandbox()
     return Daemon(
         config, st.Store(state / "factory.db"),
-        Agents(sandbox, secrets.get("CLAUDE_CODE_OAUTH_TOKEN")),
-        scanner=Scanner(secrets), state_root=state, log=log,
+        Agents(sandbox, secrets.get("CLAUDE_CODE_OAUTH_TOKEN"), scanner.learn),
+        scanner=scanner, state_root=state, log=log,
         housekeeping=lambda: sandbox.clear_session(session, scratch) + sandbox.reset_proxies(),
         hubs=lambda target: Hub(target, Client(target.repo, app.token)),
         workshops=lambda target: Workshop(

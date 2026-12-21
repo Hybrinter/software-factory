@@ -24,25 +24,31 @@ repositories:
     work_prefix: work/
     owners: [Hybrinter]
 
-# Which model does each job, by attempt (design section 2.6.4). Builders are always
-# Claude models, because Gemini writes the acceptance checks and reviews.
+# Which model does each job, by attempt (design section 2.6.4). All of a class's builders
+# come from one vendor, and its acceptance checks and reviews from the other; the factory
+# does not start on a table that breaks this. Move a class to another vendor only while no
+# feature is being built: the checks of one in progress are already written.
 routing:
-  build.routine: {harness: claude, models: [sonnet, opus, claude-opus-5-6]}
-  build.core: {harness: claude, models: [opus, opus, claude-opus-5-6]}
-  review: {harness: agy, models: [gemini-4-neon-high]}
-  # The planner writes the brief, says what each check asserts, compares that with the
-  # row, and writes decisions. The acceptance author is never from the builders' vendor.
-  plan: {harness: claude, models: [claude-opus-5-6]}
+  build.routine: {harness: claude, models: [sonnet, claude-opus-5-6]}
+  build.core: {harness: agy, models: [gemini-helium-high, gemini-helium-high, gemini-4-carbon-high]}
+  # For what Claude builds, and with `.agy` for what Gemini builds. `translate` says what
+  # each check asserts, and is never from the vendor that wrote it.
+  acceptance: {harness: agy, models: [gemini-4-neon-high]}
+  acceptance.agy: {harness: claude, models: [claude-opus-5-6]}
   translate: {harness: claude, models: [claude-opus-5-6]}
+  translate.agy: {harness: agy, models: [gemini-4-neon-high]}
+  review: {harness: agy, models: [gemini-4-neon-high]}
+  review.agy: {harness: claude, models: [claude-opus-5-6]}
+  # The planner writes the brief, compares each row with what its check asserts, and
+  # writes decisions.
+  plan: {harness: claude, models: [claude-opus-5-6]}
   compare: {harness: claude, models: [claude-opus-5-6]}
   decide: {harness: claude, models: [claude-opus-5-6]}
-  acceptance: {harness: agy, models: [gemini-4-neon-high]}
-  acceptance.core: {harness: agy, models: [gemini-4-carbon-high]}
   # Shortens a failed check's long output for the builder's next attempt.
   condense: {harness: agy, models: [gemini-4-hydrogen-low]}
   # An exploration is one agent with no gate behind it. Onboarding is one agent whose
   # proposal the factory audits and the owner approves.
-  explore: {harness: claude, models: [opus]}
+  explore: {harness: agy, models: [gemini-helium-high]}
   onboard: {harness: claude, models: [claude-opus-5-6]}
 max_attempts: 3
 concurrency: 2                 # pieces of work going at once; more uses the plans' windows faster

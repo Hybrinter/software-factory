@@ -86,10 +86,11 @@ the shared part.
 2. **Ask and draft together.** It writes up to five questions, each with options and a default,
    into the brief, and drafts the brief on those defaults. If it cannot choose a default without
    guessing the purpose of the request, it posts the questions alone and waits.
-3. **Acceptance checks.** Gemini 4 Neon writes one executable check per acceptance row, in the
-   repository's own test framework, working from the table and not from any code.
+3. **Acceptance checks.** A model from the vendor that will not build the component writes one
+   executable check per acceptance row, in the repository's own test framework, working from
+   the table and not from any code.
 4. **Back-translation, then comparison.** First, in a fresh session that sees the check files
-   and their row IDs but not the row text or any implementation code, the planner writes one
+   and their row IDs but not the row text or any implementation code, the other vendor writes one
    line per row saying what the check actually asserts. Withholding the row keeps that line from
    echoing it. Second, a separate step gives the planner each approved row beside its
    back-translation and asks whether they say the same thing. A mismatch sends the check back to
@@ -132,8 +133,8 @@ as an ordinary component.
 **Agents write new checks for every feature, and you approve them at Gate 1.** Without them the
 repository's suite protects only old behaviour.
 
-- **Who writes them.** A model from the other vendor than the builder. Acceptance checks come
-  from Gemini, so builders are always Claude models.
+- **Who writes them.** A model from the other vendor than the builder. Which vendor builds a
+  component follows from its class (2.6.4), so it is known before its checks are written.
 - **What they are.** Ordinary tests, properties, reference comparisons or proof obligations in
   the framework the repository already uses, each tagged with its acceptance ID.
 - **How they join the repository's checks: staged, then promoted.** At Gate 1 they merge under
@@ -513,8 +514,9 @@ limit resumes in a fresh session.
     variable, never as a file. Phase 2 confirms that `CLAUDE_CODE_OAUTH_TOKEN` is among the
     variables removed; the docs list `ANTHROPIC_API_KEY` by name but not the OAuth token.
   - **`agy` documents no such scrub, and its login is a file,** so a Gemini run's shell can read
-    it. Gemini runs only write checks and review, and their container reaches only Google's
-    endpoint, so the login can leave only through the run's output.
+    it. This holds for Gemini builders too. Their container reaches only Google's endpoint, so
+    the login can leave only through the run's output, which is searched. `agy` can renew its
+    access token during a run; the daemon reads the renewed one and searches for it as well.
   - **The daemon refuses output that holds a secret.** It knows every credential value, so before
     it pushes a commit or posts any agent text it searches for each one, raw and base64-encoded.
     A match stops the run, nothing is pushed, and you get a `decision-needed`.
@@ -549,23 +551,31 @@ overages stay off); or act outside allowlisted repositories.
 **Changed in December 2026.** The owner moved from Max to Claude Pro. Pro has no API credits, and it
 refuses Fable. Opus 5.6 took over every job Fable had, and nothing runs on an API key any more. The
 estimate below was made for Max and has not been redone. Two streams run at once by default
-(`concurrency`), not one.
+(`concurrency`), not one. Gemini Helium took over Opus 5.5's jobs, so there is now a Gemini
+builder, and Opus 5.6 writes the checks for what it builds and reviews it.
 
 **Who does what.** Routing is a table in the factory's configuration. Defaults:
 
 | Job | Default model | If that fails or runs out |
 | --- | --- | --- |
 | Planning, brief, back-translation, decisions | Claude Opus 5.6 | Planning waits; building continues |
-| Acceptance checks | Gemini 4 Neon; Carbon for hard numerical rows | Waits for Google's window |
-| Building a `routine` component (**the default**) | Claude Sonnet 5.5 | Second attempt Opus 5.5, third Opus 5.6 |
-| Building a `core` component | Claude Opus 5.5 | Second attempt Opus 5.5, third Opus 5.6 |
-| Review | Gemini 4 Neon | Waits for Google's window |
+| Building a `routine` component (**the default**) | Claude Sonnet 5.5 | Second and third attempts Opus 5.6 |
+| Its acceptance checks and its review | Gemini 4 Neon | Waits for Google's window |
+| Building a `core` component | Gemini Helium | Second attempt Helium, third Gemini 4 Carbon |
+| Its acceptance checks and its review | Claude Opus 5.6 | Waits for Claude's window |
+| Back-translating the checks Opus wrote | Gemini 4 Neon | Waits for Google's window |
+| Explorations | Gemini Helium | Waits for Google's window |
 | Condensing check logs for a retry | Gemini 4 Hydrogen | The builder gets the end of the raw output |
 
 A component is `core` when any of its rows is a `tolerance`, `convergence`, `invariant` or
 `statistical` row or is judged by a proof check; the planner may also mark one by hand.
-Everything else is `routine`. A builder never comes from the vendor that wrote the acceptance
-checks, so there is no Gemini builder.
+Everything else is `routine`.
+
+**No vendor judges its own work.** A component's checks are written and approved before it is
+built, and stay the same for every attempt. So every attempt at a class goes to one vendor, and
+the other writes its checks and reviews it. The factory does not start on a routing table that
+breaks this. If a revised brief moves a component to the other class, its checks are written
+again by the right vendor.
 
 **Estimate (inferred).** The only public figures are Anthropic's from July 2025 for the same
 $100 tier: 140 to 280 hours of Sonnet 4 and 15 to 35 hours of Opus 4 a week. Models and limits

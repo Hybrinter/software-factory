@@ -246,11 +246,11 @@ class DecisionSteps:
         prompt = decision_prompt(
             plan, state.component, feature.brief, CAUSES[decision.cause], decision.detail,
             checks, reply=decision.reply, previous=earlier or None, problems=problems)
-        result = self.run_claude(state.target, state.slug, state.component, "decide",
-                                 prompt=prompt, schema=DECISION_SCHEMA,
-                                 attempt=decision.failures + 1)
+        result = self.run_agent(state.target, state.slug, state.component, "decide",
+                                prompt=prompt, schema=DECISION_SCHEMA,
+                                attempt=decision.failures + 1)
         if result is None:
-            return False  # Claude's queue is parked
+            return False  # the vendor's queue is parked
         if not result.ok:
             return self.fail_decision(feature, state, decision, "The planner gave no decision "
                                       f"({result.failure}): {result.summary}")
