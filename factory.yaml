@@ -60,6 +60,7 @@ routing:
   explore: {harness: claude, models: [opus]}
   onboard: {harness: claude, models: [claude-opus-5-6]}
 max_attempts: 3
+concurrency: 2                 # pieces of work going at once; more uses the plans' windows faster
 
 # Running with nobody watching (design sections 2.4.1 and 2.9).
 unattended:

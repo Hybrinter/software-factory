@@ -137,12 +137,12 @@ def test_an_error_on_one_feature_is_recorded_and_the_owner_hears_after_three(wor
     def broken(*_args):
         raise RuntimeError("the plan could not be read")
 
-    world.daemon.feature_step = broken
+    world.daemon.build = broken
     for _ in range(3):
         world.daemon._held = {key: (count, 0.0) for key, (count, _t) in
                               world.daemon._held.items()}  # the wait is over
         world.daemon.step()
-    assert world.daemon._held["fix/cube"][0] == 3
+    assert world.daemon._held["fix/cube/cube"][0] == 3
     world.daemon.step()  # held back: nothing is tried, and nothing more is said
     errors = [i for i in world.store.incidents() if i["kind"] == "error"]
     assert len(errors) == 3 and "the plan could not be read" in errors[0]["detail"]
@@ -156,7 +156,7 @@ def test_an_outage_is_not_blamed_on_the_request(world):
     def away(*_args):
         raise TimeoutError("timed out")
 
-    world.daemon.feature_step = away
+    world.daemon.build = away
     with pytest.raises(TimeoutError):
         world.daemon.step()
     assert not world.daemon._held and not world.store.incidents()
@@ -181,6 +181,28 @@ def test_work_unfinished_at_a_usage_limit_is_there_for_the_next_session(world):
     world.run()
     assert world.state().state == st.MERGED and world.state().attempts == 1
     assert "cut off when the usage window closed" in world.agents.build_calls[1]["prompt"]
+
+
+@pytest.mark.parametrize("how", ["step", "run"])
+def test_a_retired_target_waits_and_does_not_stop_the_others(world, how):
+    """Its features, requests and messages stay in the records when it leaves
+    `factory.yaml`; everything else goes on."""
+    world.store.add_feature("gone", "old")  # a feature filed by hand, with no request
+    world.store.save_request(st.RequestState("gone", 3, "busy", "feature", st.R_BUILDING))
+    world.store.add_feature("gone", "busy")
+    world.store.save_request(st.RequestState("gone", 4, "new", "feature", st.R_NEW))
+    world.store.queue("gone", "comment", 3, "still to say")
+    world.agents.builds = [GOOD]
+    if how == "run":
+        world.run()
+        [told] = [i for i in world.store.incidents() if i["kind"] == "error"]
+        assert "gone is not in factory.yaml" in told["detail"] and "busy" in told["detail"]
+    else:
+        while world.daemon.step():
+            pass
+    assert world.state().state == st.MERGED
+    assert [item.target for item in world.store.outgoing()] == ["gone"]
+    assert world.store.request("gone", 4).state == st.R_NEW
 
 
 # -- without a model to hand ----------------------------------------------------------------

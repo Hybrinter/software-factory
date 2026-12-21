@@ -412,7 +412,7 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
     def __init__(self, config: Config, store: st.Store, agents, *, scanner: Scanner,
                  state_root: Path, hubs=None, workshops=None, gate=None, images=None,
                  runners=None, nightly=None, housekeeping=None, log=print,
-                 concurrency: int = 1, fetch_interval: float = 0.0) -> None:
+                 concurrency: int = 2, fetch_interval: float = 0.0) -> None:
         """`hubs(target)` and `workshops(target)` build the GitHub and git sides for a
         target; `gate(target, pr)` returns the gate's decision as a dict; `images(repo,
         contract, trusted)` names the container image an agent runs in; `runners(repo,
@@ -501,6 +501,8 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
         """Do on GitHub what has been saved as still to do, oldest first. Whatever
         cannot be done now is tried again on the next step."""
         for item in self.store.outgoing():
+            if item.target not in self.config.targets:
+                continue  # a retired target; it goes out if the target comes back
             hub = self.sides(self.config.target(item.target))[1]
             try:
                 result = self.deliver(hub, item)
@@ -555,6 +557,20 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
         self.store.incident("start", json.dumps({
             "interrupted": [f"{r['stage']}:{r['slug']}:{r['component']}" for r in cut],
             "cleared": cleared, "revision": os.environ.get("FACTORY_REVISION", "")}))
+        for name, what in self.retired().items():
+            detail = f"{name} is not in factory.yaml, so its unfinished work waits: {what}"
+            self.store.incident("error", detail)
+            self._log(detail)
+
+    def retired(self) -> dict[str, str]:
+        """Unfinished work of targets that are no longer in `factory.yaml`, by target."""
+        work = [(r.target, r.slug) for r in self.store.requests(st.R_ACTIVE)]
+        work += [(i.target, f"a message for #{i.number}") for i in self.store.outgoing()]
+        found: dict[str, list[str]] = {}
+        for target, what in work:
+            if target not in self.config.targets and what not in found.setdefault(target, []):
+                found[target].append(what)
+        return {target: ", ".join(what)[:300] for target, what in found.items()}
 
     def guarded(self, key: str, action, issue: tuple[str, int] | None = None) -> bool:
         """Run one piece of work's step. If it raises, the error is recorded and that
@@ -741,6 +757,7 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
         """Fetch every repository that has work in progress, once."""
         names = {request.target for request in self.store.requests(st.R_ACTIVE)}
         names |= {target for target, _slug in self.store.features()}
+        names &= set(self.config.targets)  # a retired target's records stay
         fetched: set[str] = set()
         for name in sorted(names):
             target = self.config.target(name)
@@ -749,85 +766,38 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
                 fetched.add(target.repo)
 
     def step(self) -> bool:
-        """Do one thing for the first piece of work that can move. False when nothing
-        can: everything is finished, parked, or waiting for the owner."""
+        """Do one thing for the first piece of work that can move, here and now. False
+        when nothing can: everything is finished, parked, or waiting for the owner."""
         self.flush()
-        moved = self.work()
+        moved = self.discover() or self._first_that_moves()
         self.flush()
         return moved
 
-    def work(self) -> bool:
-        if self.discover():
-            return True
+    def _first_that_moves(self) -> bool:
         self.refresh()
-        steps = {st.R_NEW: self.plan_step, st.R_QUESTIONS: self.plan_step,
-                 st.R_DRAFTING: self.draft_step, st.R_BRIEF: self.brief_step,
-                 st.R_SYNC: self.sync_step, st.R_ACCEPTANCE: self.acceptance_step}
-        for request in self.store.requests(st.R_ACTIVE):
-            # An exploration has one step and no gates.
-            step = self.explore_step if request.kind == "explore" else steps.get(request.state)
-            if step is not None and self.guarded(
-                    f"{request.target}/{request.slug}",
-                    lambda request=request, step=step: step(request),
-                    (request.target, request.issue)):
-                return True
-        for target_name, slug in self.store.features():
-            request = self.store.request_for(target_name, slug)
-            if request is not None and request.state != st.R_BUILDING:
-                continue  # landed, stopped, or past building
-            if self.guarded(f"{target_name}/{slug}",
-                            lambda t=target_name, s=slug, r=request: self.feature_step(t, s, r),
-                            (target_name, request.issue) if request else None):
-                return True
-        return self.upkeep()
-
-    def feature_step(self, target_name: str, slug: str, request: st.RequestState | None) -> bool:
-        """Move one component of a feature whose brief has merged, or bring the finished
-        feature to the owner."""
-        target = self.config.target(target_name)
-        feature = self.load_feature(target, slug)
-        if feature is None:
-            return False
-        merged = set()
-        states = {}
-        for component in feature.plan.components:
-            state = self.store.component(target.name, slug, component.name)
-            if state.state != st.MERGED and self.promoted(feature, component.name):
-                # Merged while the daemon was not looking, or just before it stopped.
-                self.sides(target)[0].delete(target.work_branch(slug, component.name))
-                state.state, state.note = st.MERGED, "merged on GitHub"
-                self.store.save(state)
-            states[component.name] = state
-            if state.state == st.MERGED:
-                merged.add(component.name)
-        for component in feature.plan.components:
-            state = states[component.name]
-            if state.state == st.MERGED:
-                continue
-            if state.state == st.DECISION:
-                decision = self.store.active_decision(target.name, slug, component.name)
-                if decision is not None and self.decision_step(feature, state, decision):
+        tried: dict[str, float] = {}
+        while tasks := self._tasks(set(), tried, interval=0, until_idle=True):
+            for work_key, _locks, action in tasks:
+                if action():
                     return True
-                continue
-            if not set(component.depends_on) <= merged:
-                continue
-            handler = {st.READY: self.build, st.GATE: self.gate_step,
-                       st.REVIEW: self.review_step}[state.state]
-            if handler(feature, state):
-                return True
-        return request is not None and len(merged) == len(feature.plan.components) \
-            and self.land(request, feature)
+                tried[work_key] = time.monotonic()
+        return False
+
+    def _request_step(self, request: st.RequestState):
+        """The step a request is due, or None while it is being built."""
+        if request.kind == "explore":  # one step and no gates
+            return self.explore_step
+        return {st.R_NEW: self.plan_step, st.R_QUESTIONS: self.plan_step,
+                st.R_DRAFTING: self.draft_step, st.R_BRIEF: self.brief_step,
+                st.R_SYNC: self.sync_step, st.R_ACCEPTANCE: self.acceptance_step
+                }.get(request.state)
 
     def _request_task(self, request: st.RequestState) -> bool:
-        steps = {st.R_NEW: self.plan_step, st.R_QUESTIONS: self.plan_step,
-                 st.R_DRAFTING: self.draft_step, st.R_BRIEF: self.brief_step,
-                 st.R_SYNC: self.sync_step, st.R_ACCEPTANCE: self.acceptance_step}
-
         def _act() -> bool:
             cur = self.store.request(request.target, request.issue)
             if cur is None or cur.state not in st.R_ACTIVE:
                 return False
-            step = self.explore_step if cur.kind == "explore" else steps.get(cur.state)
+            step = self._request_step(cur)
             return step(cur) if step is not None else False
 
         return self.guarded(f"{request.target}/{request.slug}", _act,
@@ -864,12 +834,12 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
 
         return self.guarded(f"{target_name}/{slug}", _act, (request.target, request.issue))
 
-    def _concurrent_tasks(self, active_locks: set[str], no_progress: dict[str, float],
-                          interval: int, until_idle: bool) -> list[tuple[str, set[str], object]]:
+    def _tasks(self, active_locks: set[str], no_progress: dict[str, float],
+               interval: int, until_idle: bool) -> list[tuple[str, set[str], object]]:
+        """Everything that could be done now, as (key, locks, action), in the order to
+        start it. Two pieces of work that share a lock never run at the same time.
+        `no_progress` holds what was tried and did not move, which waits `interval`."""
         tasks: list[tuple[str, set[str], object]] = []
-        steps = {st.R_NEW: self.plan_step, st.R_QUESTIONS: self.plan_step,
-                 st.R_DRAFTING: self.draft_step, st.R_BRIEF: self.brief_step,
-                 st.R_SYNC: self.sync_step, st.R_ACCEPTANCE: self.acceptance_step}
 
         def eligible(work_key: str, locks: set[str]) -> bool:
             if locks & active_locks:
@@ -880,8 +850,7 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
             return True
 
         for req in self.store.requests(st.R_ACTIVE):
-            step = self.explore_step if req.kind == "explore" else steps.get(req.state)
-            if step is None:
+            if req.target not in self.config.targets or self._request_step(req) is None:
                 continue
             work_key = f"req:{req.target}/{req.slug}"
             locks = {work_key}
@@ -891,9 +860,11 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
                 tasks.append((work_key, locks, lambda r=req: self._request_task(r)))
 
         for target_name, slug in self.store.features():
+            if target_name not in self.config.targets:
+                continue
             req = self.store.request_for(target_name, slug)
             if req is not None and req.state != st.R_BUILDING:
-                continue
+                continue  # landed, stopped, or past building
             if f"req:{target_name}/{slug}" in active_locks:
                 continue
             target = self.config.target(target_name)
@@ -907,6 +878,7 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
                 comp_key = f"comp:{target.name}/{slug}/{component.name}"
                 if state.state != st.MERGED and comp_key not in active_locks \
                         and self.promoted(feature, component.name):
+                    # Merged while the daemon was not looking, or just before it stopped.
                     self.sides(target)[0].delete(target.work_branch(slug, component.name))
                     state.state, state.note = st.MERGED, "merged on GitHub"
                     self.store.save(state)
@@ -964,7 +936,9 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
                                   lambda gk=guard_key, f=fn: self.guarded(gk, f)))
         return tasks
 
-    def _run_concurrent(self, until_idle: bool, interval: int, max_steps: int | None) -> None:
+    def run(self, until_idle: bool = False, interval: int = 60, max_steps: int | None = None
+            ) -> None:
+        """Keep up to `concurrency` pieces of work going, starting the next as each ends."""
         self.recover()
         steps = failures = 0
         last = None
@@ -989,7 +963,7 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
                             no_progress.pop(k, None)
                     if max_steps is None or steps + len(in_flight) < max_steps:
                         self.refresh()
-                        for work_key, locks, fn in self._concurrent_tasks(
+                        for work_key, locks, fn in self._tasks(
                                 active_locks, no_progress, interval, until_idle):
                             if len(in_flight) >= self.concurrency:
                                 break
@@ -1002,6 +976,8 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
                 except Exception as err:
                     if self.strict or until_idle:
                         raise
+                    # GitHub or the network is away, or something outside any one piece
+                    # of work failed. Nothing is lost: wait, longer each time, and go on.
                     failures += 1
                     detail = f"{type(err).__name__}: {err}"[:600]
                     if detail != last:
@@ -1054,39 +1030,6 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
                 self.store.set_mark("daemon:alive", str(int(time.time())))
                 no_progress.clear()
                 time.sleep(interval)
-
-    def run(self, until_idle: bool = False, interval: int = 60, max_steps: int | None = None
-            ) -> None:
-        if self.concurrency > 1:
-            self._run_concurrent(until_idle, interval, max_steps)
-            return
-        self.recover()
-        steps = failures = 0
-        last = None
-        while max_steps is None or steps < max_steps:
-            try:
-                moved = self.step()
-            except Exception as err:
-                if self.strict or until_idle:
-                    raise
-                # GitHub or the network is away, or a step outside any one request
-                # failed. Nothing is lost: wait, longer each time, and go on.
-                failures += 1
-                detail = f"{type(err).__name__}: {err}"[:600]
-                if detail != last:
-                    self.store.incident("unreachable" if transient(err) else "error", detail)
-                    self._log(f"{time.strftime('%H:%M:%S')} {detail}; waiting")
-                last = detail
-                time.sleep(min(interval * failures, 900))
-                continue
-            failures, last = 0, None
-            if moved:
-                steps += 1
-                continue
-            if until_idle:
-                return
-            self.store.set_mark("daemon:alive", str(int(time.time())))
-            time.sleep(interval)
 
     # -- build -----------------------------------------------------------------------
     def start_tree(self, feature: Feature, state: st.ComponentState) -> tuple[str, str | None]:
@@ -1291,6 +1234,14 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
             self.store.save(state)
             self.say("the pull request was closed without merging; back to the builder", state)
             return True
+        tip = workshop.tip(feature.target.work_branch(state.slug, state.component))
+        if tip is not None and tip != state.head:
+            # The daemon stopped between pushing an update and saving that it had, or
+            # someone else pushed. The gate judges what the branch holds, so that is what
+            # has to be reviewed; with the old commit here the two would never agree.
+            state.head = tip
+            self.store.save(state)
+            self.say(f"the branch is at {tip[:10]}; going on from there", state)
         verdict = self._gate(feature.target, state.pr)
         outcome = verdict.get("state")
         reasons = [str(r) for r in verdict.get("reasons") or []]

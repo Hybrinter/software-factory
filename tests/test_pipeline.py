@@ -522,7 +522,6 @@ def test_author_step_splits_routine_and_core_runs_concurrently_and_keeps_partial
     fx, tmp_path
 ):
     world = World(fx, tmp_path, feature=False)
-    world.daemon.concurrency = 4
     world.hub.file(7, "Add cube", FORM.format(kind="feature"))
     row_core = {
         **ROW_C1, "id": "C2", "statement": "cube 2 is 8", "kind": "tolerance",

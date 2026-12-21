@@ -21,6 +21,8 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
+import time
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -31,7 +33,7 @@ from conftest import Fixture
 from factory import planning
 from factory import store as st
 from factory.daemon import Workshop
-from fakes import FakeAgents, FakeHub, World, write
+from fakes import FakeAgents, FakeHub, World, two_at_once, write
 from test_pipeline import AMEND, C1, C1_PATH, C1_WRONG, FORM, GOOD, OBJECTION, PLAN, SLUG
 
 HUB_CALLS = ("ensure_pr", "update_pr", "post_review", "comment", "label", "unlabel",
@@ -48,6 +50,16 @@ _WORKER_HOOKED = False
 _WORKER_FUSE: Fuse | None = None
 
 
+_nesting = threading.local()
+
+
+def _enter() -> bool:
+    """Whether this thread is entering its outermost `atomic()` block. The store's own
+    depth counts every thread's."""
+    _nesting.depth = getattr(_nesting, "depth", 0) + 1
+    return _nesting.depth == 1
+
+
 class Crash(BaseException):
     """The daemon's process is gone. Not an Exception: nothing in the daemon may catch it."""
 
@@ -61,19 +73,24 @@ class Fuse:
         self.plan: list[int] = []
         self.labels: list[str] = []
         self.recorder: Recorder | None = None
+        self.dead = False  # stopped, and no new daemon has started yet
+        self.lock = threading.RLock()
 
     def set(self, *plan: int) -> None:
-        self.count, self.plan, self.labels = 0, list(plan), []
+        self.count, self.plan, self.labels, self.dead = 0, list(plan), [], False
 
     def hit(self, label: str) -> None:
-        self.count += 1
-        self.labels.append(label)
-        if self.recorder is not None:
-            self.recorder.capture(self.count)
-        if self.plan and self.count == self.plan[0]:
-            self.plan.pop(0)
-            self.count = 0
-            raise Crash(label)
+        with self.lock:
+            if self.dead:  # the other threads of a stopped daemon do nothing more either
+                raise Crash(label)
+            self.count += 1
+            self.labels.append(label)
+            if self.recorder is not None:
+                self.recorder.capture(self.count)
+            if self.plan and self.count == self.plan[0]:
+                self.plan.pop(0)
+                self.count, self.dead = 0, True
+                raise Crash(label)
 
 
 def _dir_fingerprint(path: Path) -> bytes | None:
@@ -188,13 +205,16 @@ def fuse(monkeypatch) -> Fuse:
 
     @contextmanager
     def atomic(store):
-        outer = not store._depth
+        outer = _enter()
         if outer and fuse.recorder is not None:
             fuse.recorder.committed_db = store.db.serialize()
-        with saved(store):
-            yield
-            if outer:
-                fuse.hit("before commit")  # stopped here, nothing of the step is saved
+        try:
+            with saved(store):
+                yield
+                if outer:
+                    fuse.hit("before commit")  # stopped here, nothing of the step is saved
+        finally:
+            _nesting.depth -= 1
         if outer:
             if fuse.recorder is not None:
                 fuse.recorder.committed_db = store.db.serialize()
@@ -223,7 +243,7 @@ def new_world(tmp: Path, fuse: Fuse, wrong_check: bool = False, kind: str = "fea
     for name in AGENT_CALLS:
         setattr(world.agents, name, around(fuse, getattr(world.agents, name), name))
     world.gate = around(fuse, world.gate, "gate")
-    world.moves = 0
+    world.moves, world.fuse = 0, fuse
     world.daemon = world.start()
     return world
 
@@ -259,6 +279,8 @@ def drive(world: World, trunk_moves: bool = False) -> int:
             world.run()
         except Crash:
             stops += 1
+            if world.fuse is not None:
+                world.fuse.dead = False
             world.daemon = world.start()
             continue
         if not owner(world, trunk_moves):
@@ -324,11 +346,14 @@ def _install_worker_hooks() -> None:
 
     @contextmanager
     def atomic(store):
-        outer = not store._depth
-        with saved(store):
-            yield
-            if outer and _WORKER_FUSE is not None:
-                _WORKER_FUSE.hit("before commit")
+        outer = _enter()
+        try:
+            with saved(store):
+                yield
+                if outer and _WORKER_FUSE is not None:
+                    _WORKER_FUSE.hit("before commit")
+        finally:
+            _nesting.depth -= 1
         if outer and _WORKER_FUSE is not None:
             _WORKER_FUSE.hit("after commit")
 
@@ -369,7 +394,7 @@ def _restore_world(ckpt: dict, stop_dir: Path, wrong_check: bool,
     world.gate_calls = 0
     world.records = pickle.loads(ckpt["records"])
     world.nightly_results = []
-    world.moves = ckpt["moves"]
+    world.moves, world.fuse = ckpt["moves"], second_fuse
 
     if second_fuse is not None:
         for name in HUB_CALLS:
@@ -563,3 +588,67 @@ def test_live_fuse_stop_and_restart_without_checkpoint(tmp_path, fuse):
         assert differences(picture(world), wanted) == []
         _close_world_repos(world)
     _close_world_repos(whole)
+
+
+def test_a_stop_with_two_components_in_flight_loses_and_repeats_nothing(tmp_path, fuse):
+    """Two builders run at the same time and the daemon stops at a boundary of either.
+    Threads interleave differently in each run, so every boundary is a valid place to
+    stop and the ends are compared by what they hold, not by the order it came in."""
+    def run(name: str, stop_at: int | None) -> tuple[int, int, dict, list[str]]:
+        fuse.set()
+        started: set[str] = set()
+
+        def together(component: str) -> None:
+            """Hold the first builds until both have started, so that they overlap."""
+            started.add(component)
+            while len(started) < 2 and not fuse.dead and not stops:
+                time.sleep(0.005)
+
+        stops = in_flight = 0
+        world = two_at_once(Fixture(tmp_path / name / "repo"), tmp_path / name, together)
+        for call in HUB_CALLS:
+            setattr(world.hub, call, around(fuse, getattr(world.hub, call), call))
+        for call in ("build", "review"):
+            setattr(world.agents, call, around(fuse, getattr(world.agents, call), call))
+        world.gate = around(fuse, world.gate, "gate")
+        world.daemon = world.start()
+        fuse.set(*([stop_at] if stop_at else []))
+        while True:
+            try:
+                world.run()
+                break
+            except Crash:
+                stops += 1
+                in_flight = len(world.store.unfinished_runs())
+                fuse.dead = False
+                world.daemon = world.start()
+        labels = list(fuse.labels)
+        hub, repo = world.hub, world.fx.repo
+        assert len(hub.reviews) == len({(n, sha) for n, sha, _body in hub.reviews})
+        assert all(run["finished_at"] for run in world.store.runs())
+        branches = repo.run("for-each-ref", "--format=%(refname:short)", "refs/heads").stdout
+        end = {
+            "components": sorted((c.component, c.state, c.attempts, c.blocks)
+                                 for c in world.store.components("fix", "par")),
+            "pulls": sorted((*pair, n in hub.merged) for n, pair in hub.pulls.items()),
+            "branches": sorted(branches.split()),
+            "tree": repo.run("rev-parse", "refs/heads/feat/par^{tree}").stdout.strip(),
+            "unsent": len(world.store.outgoing())}
+        _close_world_repos(world)
+        return stops, in_flight, end, labels
+
+    _none, _zero, wanted, labels = run("whole", None)
+    assert [c[1:] for c in wanted["components"]] == [(st.MERGED, 1, 0)] * 2
+    assert len(wanted["pulls"]) == 2 and all(p[2] for p in wanted["pulls"])
+    overlapped, failed = 0, []
+    # Neither first build returns before both have started, so in every run the second
+    # "before build" is the same boundary, and both builds are going there and just after.
+    both = max(n for n, label in enumerate(labels, 1) if label == "before build")
+    spread = set(range(1, len(labels) + 1, 1 if FULL else max(1, len(labels) // 12)))
+    for n in sorted(spread | {both, both + 1}):
+        stops, in_flight, end, _labels = run(f"stop-{n}", n)
+        overlapped += in_flight == 2
+        if stops > 1 or differences(end, wanted):
+            failed.append(f"stopped at {n} ({stops} stop(s)): {differences(end, wanted)}")
+    assert not failed, "\n".join(failed)
+    assert overlapped  # some of the stops did cut off both

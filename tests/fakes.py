@@ -3,12 +3,14 @@ the gate's real rules run in-process on the fixture repository."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import threading
 import time
 from pathlib import Path
 
-from conftest import Fixture
+from conftest import A1_CHECK, CUBE, Fixture
 from factory import evidence
 from factory import store as st
 from factory.agents import AgentResult
@@ -285,7 +287,7 @@ class World:
             runners=lambda repo, contract, trusted, data_root=None: UnsafeLocalRunner(
                 repo, contract.environment.seed_env, contract, data_root),
             nightly=lambda target, slugs: self.nightly_results.pop(0),
-            log=lambda _: None)
+            log=lambda _: None, concurrency=4)
         daemon.poll_seconds = 0
         daemon.strict = True
         daemon.now = self.hub.tick
@@ -376,3 +378,58 @@ class World:
     def read(self, branch: str, path: str) -> str | None:
         raw = self.fx.repo.read(branch, path)
         return raw.decode() if raw is not None else None
+
+
+def two_at_once(fx: Fixture, tmp: Path, building) -> World:
+    """A world with one feature of two components that do not depend on each other, and
+    whose GitHub and gate can be used from several threads. `building(component)` is
+    called inside each build."""
+    dbl = '. src/calc/dbl.sh\n[ "$(dbl 4)" = 8 ]\n'
+    digest = {name: hashlib.sha256(text.encode()).hexdigest()
+              for name, text in (("a1", A1_CHECK), ("a2", dbl))}
+    plan = f"""\
+version: 1
+slug: par
+kind: feature
+components:
+  - {{name: cube, paths: ["src/calc/cube.sh"], rows: [A1]}}
+  - {{name: dbl, paths: ["src/calc/dbl.sh"], rows: [A2]}}
+acceptance:
+  - {{row: A1, staged: specs/par/acceptance/test_a1.sh.staged, sha256: {digest['a1']},
+     final: tests/acceptance/test_a1.sh, component: cube, check: tests}}
+  - {{row: A2, staged: specs/par/acceptance/test_a2.sh.staged, sha256: {digest['a2']},
+     final: tests/acceptance/test_a2.sh, component: dbl, check: tests}}
+"""
+    fx.commit("feat/par", "trunk", {
+        "specs/par/brief.md": "# Parallel\n", "specs/par/plan.yaml": plan,
+        "specs/par/acceptance/test_a1.sh.staged": A1_CHECK,
+        "specs/par/acceptance/test_a2.sh.staged": dbl}, "brief")
+    fx._git("checkout", "-q", "--detach")
+
+    world = World(fx, tmp, feature=False)
+    lock = threading.RLock()
+
+    def one_at_a_time(call):
+        def wrapped(*args, **kw):
+            with lock:
+                return call(*args, **kw)
+        return wrapped
+
+    for name in ("tick", "ensure_pr", "pull", "post_review", "review_on", "comment",
+                 "approved", "open_pulls", "review_for", "update_pr", "issue_text"):
+        setattr(world.hub, name, one_at_a_time(getattr(world.hub, name)))
+    world.gate = one_at_a_time(world.gate)
+
+    def build(**kw):
+        component = "cube" if "src/calc/cube.sh" in kw["prompt"] else "dbl"
+        building(component)
+        write({"src/calc/cube.sh": CUBE} if component == "cube" else
+              {"src/calc/dbl.sh": "dbl() { echo $(( $1 * 2 )); }\n"})(kw["worktree"])
+        return AgentResult(
+            "claude", kw["model"], ok=True, outcome="done", summary="Built.", text="Built.",
+            quota_before={"seven_day": {"used": 0.2}}, quota_after={"seven_day": {"used": 0.2}})
+
+    world.agents.build = build
+    world.store.add_feature("fix", "par")
+    world.daemon = world.start()
+    return world
