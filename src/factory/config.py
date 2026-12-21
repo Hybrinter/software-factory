@@ -61,28 +61,24 @@ class Route:
 # Design section 2.6.4. A builder never comes from the vendor that wrote the
 # acceptance checks, so there is no Gemini builder.
 DEFAULT_ROUTES = {
-    "build.routine": Route("claude", ("sonnet", "opus", "fable")),
-    "build.core": Route("claude", ("opus", "opus", "fable")),
+    "build.routine": Route("claude", ("sonnet", "opus", "claude-opus-5-6")),
+    "build.core": Route("claude", ("opus", "opus", "claude-opus-5-6")),
     "review": Route("agy", ("gemini-4-neon-high",)),
     # The planner and everything it writes: the brief, what each check asserts, whether
     # that matches the row, and decisions.
-    "plan": Route("claude", ("fable",)),
-    "translate": Route("claude", ("fable",)),
-    "compare": Route("claude", ("fable",)),
-    "decide": Route("claude", ("fable",)),
+    "plan": Route("claude", ("claude-opus-5-6",)),
+    "translate": Route("claude", ("claude-opus-5-6",)),
+    "compare": Route("claude", ("claude-opus-5-6",)),
+    "decide": Route("claude", ("claude-opus-5-6",)),
     # The acceptance author is never a model from the builders' vendor.
     "acceptance": Route("agy", ("gemini-4-neon-high",)),
     "acceptance.core": Route("agy", ("gemini-4-carbon-high",)),
-    # On the monthly API credit, which the `claude-api` harness draws on: the review
-    # when Google's window is used up, and condensing a failed check's long output.
-    "review.fallback": Route("claude-api", ("sonnet",)),
-    "build.credit": Route("claude-api", ("sonnet",)),
-    "condense": Route("claude-api", ("haiku",)),
-    "condense.fallback": Route("agy", ("gemini-4-hydrogen-low",)),
+    # Shortening a failed check's long output for the builder's next attempt.
+    "condense": Route("agy", ("gemini-4-hydrogen-low",)),
     # An `explore` request: one agent on a scratch branch that never merges.
     "explore": Route("claude", ("opus",)),
     # `factory init`: one agent reads a repository and proposes its contract.
-    "onboard": Route("claude", ("fable",)),
+    "onboard": Route("claude", ("claude-opus-5-6",)),
 }
 
 
@@ -95,13 +91,6 @@ class Config:
     # extra request, so quota per merged component can be measured.
     measure_quota: bool = True
     path: Path | None = None
-    # The API credit (design section 2.6.4). The limit is the factory's own count of
-    # what its runs on the credit cost this calendar month; it stops well short of $100.
-    credit_monthly_usd: float = 50.0
-    review_fallback: bool = True
-    fallback_after_minutes: int = 30  # wait this long for Google before falling back
-    condense_logs: bool = True
-    credit_builds_in_last_week: bool = False
     # Unattended work (design sections 2.6.2 and 2.9).
     nightly_hour: int = 2  # local hour from which the nightly stage may start
     report_label: str = "factory-report"
@@ -153,16 +142,10 @@ def load_config(path: Path | None = None) -> Config:
     routes = dict(DEFAULT_ROUTES)
     for job, item in (raw.get("routing") or {}).items():
         routes[job] = Route(item["harness"], tuple(item["models"]))
-    credit = raw.get("api_credit") or {}
     unattended = raw.get("unattended") or {}
     return Config(
         targets, routes, int(raw.get("max_attempts", 3)),
         bool(raw.get("measure_quota", True)), path.resolve(),
-        credit_monthly_usd=float(credit.get("monthly_usd", 50.0)),
-        review_fallback=bool(credit.get("review_fallback", True)),
-        fallback_after_minutes=int(credit.get("fallback_after_minutes", 30)),
-        condense_logs=bool(credit.get("condense_logs", True)),
-        credit_builds_in_last_week=bool(credit.get("builds_in_last_week", False)),
         nightly_hour=int(unattended.get("nightly_hour", 2)),
         report_label=str(unattended.get("report_label", "factory-report")),
         concurrency=max(1, int(raw.get("concurrency", 4))),

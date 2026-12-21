@@ -702,7 +702,7 @@ def test_a_repository_is_onboarded_by_one_pull_request(bare):
     assert world.hub.pulls[100] == ("work/owner-contract", "trunk")
     assert world.hub.titles[100] == "Factory contract for fix"
     first, second = world.agents.calls("onboard")
-    assert first["model"] == "fable" and "Edit" in first["tools"]
+    assert first["model"] == "claude-opus-5-6" and "Edit" in first["tools"]
     assert f"`data/ref/`: 1 file(s), 8 bytes, sha256 `{digest}`" in first["prompt"]
     assert first["data"][0].target == "/work/data/ref"
     assert "## Your last attempt" in second["prompt"]

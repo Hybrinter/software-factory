@@ -116,11 +116,11 @@ def test_the_factory_is_a_target_with_its_own_trunk_and_rulesets():
     assert (ROOT / "CODEOWNERS").read_text().split() == ["*", f"@{target.owners[0]}"]
 
 
-def test_the_credit_and_the_unattended_settings_are_read():
+def test_the_routes_and_the_unattended_settings_are_read():
     config = load_config(ROOT / "factory.yaml")
-    assert config.routes["review.fallback"].harness == "claude-api"
-    assert config.routes["condense"].harness == "claude-api"
-    assert config.routes["condense.fallback"].harness == "agy"
+    assert {route.harness for route in config.routes.values()} == {"claude", "agy"}
+    # The Pro plan does not include Fable.
+    assert not any("fable" in model for route in config.routes.values()
+                   for model in route.models)
     assert config.routes["review"].harness == "agy"  # the usual reviewer is not Claude
-    assert 0 < config.credit_monthly_usd <= 100 and config.review_fallback
     assert 0 <= config.nightly_hour < 24 and config.report_label == "factory-report"

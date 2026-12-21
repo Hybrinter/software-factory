@@ -454,15 +454,6 @@ class Store:
                 "seconds = ? - started_at WHERE finished_at IS NULL", (now, now))
         return cut
 
-    def credit_spent(self, since: float) -> float:
-        """What runs on the API credit have cost since `since`, by the CLI's own count."""
-        with self._lock:
-            row = self.db.execute(
-                "SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM runs "
-                "WHERE harness = 'claude-api' AND started_at >= ?", (since,)
-            ).fetchone()
-        return float(row["spent"])
-
     # -- parking -------------------------------------------------------------------
     def park(self, vendor: str, until: float, reason: str) -> None:
         with self.atomic():

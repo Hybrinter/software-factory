@@ -42,36 +42,24 @@ repositories:
 # Which model does each job, by attempt (design section 2.6.4). Builders are always
 # Claude models, because Gemini writes the acceptance checks and reviews.
 routing:
-  build.routine: {harness: claude, models: [sonnet, opus, fable]}
-  build.core: {harness: claude, models: [opus, opus, fable]}
+  build.routine: {harness: claude, models: [sonnet, opus, claude-opus-5-6]}
+  build.core: {harness: claude, models: [opus, opus, claude-opus-5-6]}
   review: {harness: agy, models: [gemini-4-neon-high]}
   # The planner writes the brief, says what each check asserts, compares that with the
   # row, and writes decisions. The acceptance author is never from the builders' vendor.
-  plan: {harness: claude, models: [fable]}
-  translate: {harness: claude, models: [fable]}
-  compare: {harness: claude, models: [fable]}
-  decide: {harness: claude, models: [fable]}
+  plan: {harness: claude, models: [claude-opus-5-6]}
+  translate: {harness: claude, models: [claude-opus-5-6]}
+  compare: {harness: claude, models: [claude-opus-5-6]}
+  decide: {harness: claude, models: [claude-opus-5-6]}
   acceptance: {harness: agy, models: [gemini-4-neon-high]}
   acceptance.core: {harness: agy, models: [gemini-4-carbon-high]}
-  # On the monthly API credit (`claude-api`), never on the subscription: the review when
-  # Google's window is used up, and condensing a failed check's long output. Without a
-  # key, or once the credit is spent, a small Gemini model condenses and reviews wait.
-  review.fallback: {harness: claude-api, models: [sonnet]}
-  condense: {harness: claude-api, models: [haiku]}
-  condense.fallback: {harness: agy, models: [gemini-4-hydrogen-low]}
+  # Shortens a failed check's long output for the builder's next attempt.
+  condense: {harness: agy, models: [gemini-4-hydrogen-low]}
   # An exploration is one agent with no gate behind it. Onboarding is one agent whose
   # proposal the factory audits and the owner approves.
   explore: {harness: claude, models: [opus]}
-  onboard: {harness: claude, models: [fable]}
+  onboard: {harness: claude, models: [claude-opus-5-6]}
 max_attempts: 3
-
-# The API credit (design section 2.6.4). `monthly_usd` is a limit the factory keeps by
-# its own count of what each run cost; set it at or below the credit that is linked.
-api_credit:
-  monthly_usd: 50
-  review_fallback: true        # false: reviews always wait for Google's window
-  fallback_after_minutes: 30   # how long Google must still be away before falling back
-  condense_logs: true
 
 # Running with nobody watching (design sections 2.4.1 and 2.9).
 unattended:

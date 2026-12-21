@@ -64,7 +64,7 @@ def test_three_refusals_become_a_decision(world):
     world.run()
     state = world.state()
     assert state.state == st.DECISION and state.attempts == 3
-    assert [c["model"] for c in world.agents.build_calls] == ["sonnet", "opus", "fable"]
+    assert [c["model"] for c in world.agents.build_calls] == ["sonnet", "opus", "claude-opus-5-6"]
     assert world.hub.labels == [(100, "decision-needed")]
     assert not world.agents.review_calls
 

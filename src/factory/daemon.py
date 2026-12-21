@@ -42,7 +42,6 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 
-from factory import credit
 from factory import store as st
 from factory.config import Config, RepoConfig
 from factory.contract import Contract, ContractError
@@ -67,7 +66,7 @@ from factory.prompts import (
 )
 from factory.runner import PodmanRunner, data_problem
 from factory.sandbox import PROXY_IMAGE, Mount
-from factory.service import REVIEW_BLOCK, REVIEW_PASS, REVIEW_SAME_VENDOR
+from factory.service import REVIEW_BLOCK, REVIEW_PASS
 from factory.upkeep import UpkeepSteps
 
 RUN_MARKER = "<!-- factory:run target={target} slug={slug} component={component} -->"
@@ -624,33 +623,6 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
             usage=result.usage, quota_before=result.quota_before,
             quota_after=result.quota_after, log=result.log)
 
-    def credit_ready(self) -> bool:
-        """Whether a run may be charged to the monthly API credit (design section 2.6.4):
-        there is a key, the credit is not known to be spent, and this month's runs have
-        cost less than the limit in `factory.yaml`."""
-        if not getattr(self.agents, "has_credit", False) or self.store.parked("claude-api"):
-            return False
-        month = time.mktime(time.strptime(time.strftime("%Y-%m-01"), "%Y-%m-%d"))
-        return self.store.credit_spent(month) < self.config.credit_monthly_usd
-
-    def credit_build_ready(self, klass: str, attempt: int) -> bool:
-        """Whether this build may run on the API credit (leftover credit, last week)."""
-        if not getattr(self.agents, "has_credit", False) or self.store.parked("claude-api"):
-            return False
-        month = time.mktime(time.strptime(time.strftime("%Y-%m-01"), "%Y-%m-%d"))
-        return credit.build_on_credit(
-            enabled=self.config.credit_builds_in_last_week, day=self.today(), klass=klass,
-            attempt=attempt, spent_usd=self.store.credit_spent(month),
-            monthly_usd=self.config.credit_monthly_usd)
-
-    def park_credit(self, why: str) -> None:
-        """The credit is spent: nothing more is charged to it until next month."""
-        now = time.localtime()
-        year, month = (now.tm_year + 1, 1) if now.tm_mon == 12 else (now.tm_year, now.tm_mon + 1)
-        until = time.mktime((year, month, 1, 0, 0, 0, 0, 0, -1))
-        self.store.park("claude-api", until, why[:300])
-        self._log("The API credit is spent; nothing more is charged to it this month")
-
     def run_claude(self, target: str, slug: str, component: str, stage: str, *, prompt: str,
                    schema: dict, outcomes=None, worktree: Path | None = None,
                    image: str | None = None, attempt: int = 1, **extra):
@@ -658,8 +630,7 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
         when Claude's queue is parked, or this run met the usage limit and parked it.
         `extra` goes to the run as it is: tools, limits, data mounts."""
         route = self.config.routes[stage]
-        credit = route.harness == "claude-api"
-        if self.store.parked("claude-api" if credit else "claude"):
+        if self.store.parked("claude"):
             return None
         model = route.model(attempt)
         run_id = self.store.start_run(target, slug, component, stage, attempt, route.harness,
@@ -670,14 +641,11 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
         result = self.agents.claude_task(
             job=stage, model=model, prompt=prompt, schema=schema, outcomes=outcomes,
             worktree=worktree, log=log, **({"image": image} if image else {}),
-            **({"credit": True} if credit else {}), **extra)
-        if not credit and self.config.measure_quota and result.failure != "usage_limit" \
+            **extra)
+        if self.config.measure_quota and result.failure != "usage_limit" \
                 and result.quota_after is None:
             result.quota_after = self.agents.claude_quota() or result.quota_after
         self._finish(run_id, result)
-        if credit and result.failure in ("usage_limit", "credit"):
-            self.park_credit(result.summary or "the API credit is spent")
-            return None
         if result.failure == "usage_limit":
             until = result.resets_at or time.time() + DEFAULT_PARK_SECONDS
             self.store.park("claude", until, result.summary or "usage limit")
@@ -1168,9 +1136,7 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
 
     def build(self, feature: Feature, state: st.ComponentState) -> bool:
         attempt = state.attempts + 1
-        on_credit = self.credit_build_ready(
-            feature.plan.component_class(state.component, feature.contract), attempt)
-        if not on_credit and self.store.parked("claude"):
+        if self.store.parked("claude"):
             return False
         if attempt > self.config.max_attempts:
             self.decide(feature, state, "exhausted",
@@ -1181,8 +1147,8 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
         repo, contract, plan = workshop.repo, feature.contract, feature.plan
         component = plan.component(state.component)
         klass = plan.component_class(component.name, contract)
-        route = self.config.routes["build.credit" if on_credit else f"build.{klass}"]
-        model = route.model(1 if on_credit else attempt)
+        route = self.config.routes[f"build.{klass}"]
+        model = route.model(attempt)
 
         start, restart_note = self.start_tree(feature, state)
         feedback = "\n\n".join(x for x in (restart_note, state.feedback) if x) or None
@@ -1207,22 +1173,13 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
                                       attempt, route.harness, model)
         log = self.state_root / "runs" / f"{run_id:05d}-build-{state.slug}-{state.component}.jsonl"
         log.parent.mkdir(parents=True, exist_ok=True)
-        self.say(f"build attempt {attempt} with {model} ({klass})"
-                 + (" on the API credit" if on_credit else ""), state)
+        self.say(f"build attempt {attempt} with {model} ({klass})", state)
         try:
             result = self.agents.build(
                 image=image, worktree=worktree, model=model, prompt=prompt,
                 system_file=system_file, env=env, cpus=contract.environment.cpus,
                 memory_gb=contract.environment.memory_gb + 2, log=log,
-                **({"data": mounts} if mounts else {}),
-                **({"credit": True} if on_credit else {}))
-            if on_credit:
-                self._finish(run_id, result)
-                if result.failure in ("usage_limit", "credit"):
-                    self.park_credit(result.summary or "the API credit is spent")
-                    self.keep_partial(feature, state, worktree, start)
-                    return True
-                return self.after_build(feature, state, attempt, result, worktree, start)
+                **({"data": mounts} if mounts else {}))
             if self.config.measure_quota and result.failure != "usage_limit" \
                     and result.quota_after is None:
                 result.quota_after = self.agents.claude_quota() or result.quota_after
@@ -1392,8 +1349,8 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
 
     def check_output(self, state: st.ComponentState, check: dict) -> str:
         """What a failed check printed, for the builder's next attempt. Long output is
-        condensed first by a small model on the API credit, or failing that by a small
-        Gemini model; the end of the raw output is always kept (design section 2.6.4)."""
+        condensed first by a small Gemini model; the end of the raw output is always
+        kept (design section 2.6.4)."""
         raw = f"Output of `{check['id']}`:\n\n```\n{check['tail']}\n```"
         full = check["tail"]
         path = check.get("log")
@@ -1401,7 +1358,7 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
             with Path(path).open("rb") as handle:
                 handle.seek(max(0, Path(path).stat().st_size - CONDENSE_MAX_BYTES))
                 full = handle.read().decode("utf-8", "replace")
-        if len(full.encode()) <= CONDENSE_FROM_BYTES or not self.config.condense_logs:
+        if len(full.encode()) <= CONDENSE_FROM_BYTES:
             return raw
         short = self.condense(state, check["id"], full)
         if not short:
@@ -1411,20 +1368,13 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
                 f"{check['tail'][-1500:]}\n```")
 
     def condense(self, state: st.ComponentState, check_id: str, output: str) -> str | None:
-        prompt = condense_prompt(check_id, output)
-        result = None
-        if self.credit_ready():
-            result = self.run_claude(state.target, state.slug, state.component, "condense",
-                                     prompt=prompt, schema=CONDENSE_SCHEMA)
-        if (result is None or not result.ok) and "condense.fallback" in self.config.routes:
-            scratch = Path(tempfile.mkdtemp(prefix="factory-condense-"))
-            try:
-                result = self.run_agy(state.target, state.slug, state.component,
-                                      "condense.fallback", prompt=prompt,
-                                      schema=CONDENSE_SCHEMA, worktree=scratch,
-                                      image=PROXY_IMAGE)
-            finally:
-                self.discard(scratch)
+        scratch = Path(tempfile.mkdtemp(prefix="factory-condense-"))
+        try:
+            result = self.run_agy(state.target, state.slug, state.component, "condense",
+                                  prompt=condense_prompt(check_id, output),
+                                  schema=CONDENSE_SCHEMA, worktree=scratch, image=PROXY_IMAGE)
+        finally:
+            self.discard(scratch)
         if result is None or not result.ok:
             return None
         short = str(result.detail.get("summary", "")).strip()[:3000]
@@ -1459,27 +1409,6 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
         return True
 
     # -- review ------------------------------------------------------------------------
-    def review_route(self, feature: Feature) -> tuple[str | None, dict | None]:
-        """Which route reviews now: `review`, the fallback on the API credit, or None to
-        wait. Also the Google usage windows, when they were read.
-
-        The reviewer is a Gemini model, so that it is not from the builder's vendor.
-        When Google's window is used up, a Claude model on the API credit reviews
-        instead and the result is marked as a same-vendor review, unless the repository
-        asks for `strict_cross_vendor`, in which case the review waits."""
-        parked = self.store.parked("agy")
-        before = None
-        if not parked:
-            ready, before = self.agy_ready()
-            if ready:
-                return "review", before
-            parked = self.store.parked("agy")
-        wait = (parked[0] - time.time()) if parked else 0
-        if feature.contract.strict_cross_vendor or not self.config.review_fallback \
-                or wait < self.config.fallback_after_minutes * 60 or not self.credit_ready():
-            return None, before
-        return "review.fallback", before
-
     def review_step(self, feature: Feature, state: st.ComponentState) -> bool:
         workshop, hub = self.sides(feature.target)
         repo, plan = workshop.repo, feature.plan
@@ -1491,12 +1420,12 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
             state.state, state.note = st.GATE, "the reviewer's result was already posted"
             self.store.save(state)
             return True
-        stage, before = self.review_route(feature)
-        if stage is None:
+        # The reviewer is a Gemini model, so that it is not from the builder's vendor.
+        ready, before = self.agy_ready()
+        if not ready:
             return False  # parked: wait for Google's window
 
-        route = self.config.routes[stage]
-        credit = route.harness == "claude-api"
+        route = self.config.routes["review"]
         model = route.model(1)
         entries = repo.diff(feature.tip, state.head)
         changed = {entry.path for entry in entries}
@@ -1524,29 +1453,19 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
             log = self.state_root / "runs" / \
                 f"{run_id:05d}-review-{state.slug}-{state.component}.log"
             log.parent.mkdir(parents=True, exist_ok=True)
-            if credit:
-                self.say(f"review with {model} on the API credit (same vendor as the "
-                         "builder): Google's window is used up", state)
-                result = self.agents.review_credit(
-                    tree=tree_dir, review_dir=review_dir, model=model, prompt=prompt,
-                    changed=changed, log=log)
-            else:
-                self.say(f"review with {model}", state)
-                result = self.agents.review(tree=tree_dir, review_dir=review_dir, model=model,
-                                            prompt=prompt, changed=changed, log=log)
-                result.quota_before = before
-                if result.failure == "usage_limit":
-                    with self._agy_quota_lock:
-                        self._agy_quota_cache = None
-                elif self.config.measure_quota:
-                    result.quota_after = self._cached_agy_quota(fresh=True)
+            self.say(f"review with {model}", state)
+            result = self.agents.review(tree=tree_dir, review_dir=review_dir, model=model,
+                                        prompt=prompt, changed=changed, log=log)
+            result.quota_before = before
+            if result.failure == "usage_limit":
+                with self._agy_quota_lock:
+                    self._agy_quota_cache = None
+            elif self.config.measure_quota:
+                result.quota_after = self._cached_agy_quota(fresh=True)
             self._finish(run_id, result)
         finally:
             self.discard(scratch)
 
-        if credit and result.failure in ("usage_limit", "credit"):
-            self.park_credit(result.summary or "the API credit is spent")
-            return True
         if result.failure == "usage_limit":
             self.park_agy(before, result)
             return True
@@ -1565,11 +1484,6 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
         lines = [f"- `{f['file']}` line {f['line']}, {f['ground'].replace('_', ' ')} "
                  f"({GROUNDS[f['ground']].split(',')[0]}): {f['explanation']}" for f in findings]
         who = f"Reviewed by {model}. A reviewer can block and cannot approve."
-        if credit:
-            who = (f"**Same-vendor review.** Reviewed by {model} on the API credit, because "
-                   "Google's usage window is used up. The builder was also a Claude model, so "
-                   "this review is weaker than the usual one. A reviewer can block and cannot "
-                   f"approve.\n\n{REVIEW_SAME_VENDOR}")
         if findings:
             body = ("**Reviewer: blocked.** " + result.detail.get("summary", "") + "\n\n"
                     + "\n".join(lines) + f"\n\n{who}\n\n{REVIEW_BLOCK}")
@@ -1616,8 +1530,7 @@ def make_daemon(config: Config, log=print, session: str = SESSION) -> Daemon:
     sandbox = Sandbox()
     return Daemon(
         config, st.Store(state / "factory.db"),
-        Agents(sandbox, secrets.get("CLAUDE_CODE_OAUTH_TOKEN"),
-               api_key=secrets.get("ANTHROPIC_API_KEY")),
+        Agents(sandbox, secrets.get("CLAUDE_CODE_OAUTH_TOKEN")),
         scanner=Scanner(secrets), state_root=state, log=log,
         housekeeping=lambda: sandbox.clear_session(session, scratch) + sandbox.reset_proxies(),
         hubs=lambda target: Hub(target, Client(target.repo, app.token)),

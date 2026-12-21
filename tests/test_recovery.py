@@ -36,7 +36,7 @@ from test_pipeline import AMEND, C1, C1_PATH, C1_WRONG, FORM, GOOD, OBJECTION, P
 
 HUB_CALLS = ("ensure_pr", "update_pr", "post_review", "comment", "label", "unlabel",
              "open_issue", "close_issue", "pin")
-AGENT_CALLS = ("build", "review", "review_credit", "claude_task", "agy_task")
+AGENT_CALLS = ("build", "review", "claude_task", "agy_task")
 HUB_ATTRS = ("pulls", "titles", "bodies", "merged", "closed", "heads", "reviews",
              "comments", "labels", "issues", "approvals", "words", "clock", "pinned")
 # Just after these, something exists on GitHub that the daemon has not written down.

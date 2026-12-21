@@ -44,10 +44,6 @@ BUILD_OUTCOMES = tuple(BUILD_SCHEMA["properties"]["outcome"]["enum"])
 LIMIT_TEXT = re.compile(
     r"(usage limit|session limit|weekly limit|rate limit|hit your limit|quota|"
     r"resource[_ ]exhausted|\b429\b)", re.IGNORECASE)
-# What the API says when the organisation's credit is spent. Such a run is not retried:
-# the daemon stops charging the credit until next month.
-CREDIT_TEXT = re.compile(r"(credit balance|billing|insufficient (credit|funds|balance)|"
-                         r"spend limit|payment)", re.IGNORECASE)
 
 
 def claude_binary() -> Path:
@@ -66,7 +62,7 @@ class AgentResult:
     model: str
     ok: bool = False
     outcome: str | None = None  # builder: done, blocked, check_wrong. reviewer: pass, block
-    # usage_limit, soft_denial, timeout, error, no_result, credit, interrupted
+    # usage_limit, soft_denial, timeout, error, no_result, interrupted
     failure: str | None = None
     summary: str = ""
     detail: dict = field(default_factory=dict)
@@ -160,17 +156,13 @@ def interpret_claude(stream: ClaudeStream, completed, model: str,
         return result
     if not final:
         tail = (completed.stderr or completed.stdout)[-600:].strip()
-        if CREDIT_TEXT.search(tail):
-            result.failure, result.summary = "credit", tail[-300:]
-        elif LIMIT_TEXT.search(tail):
+        if LIMIT_TEXT.search(tail):
             result.failure, result.summary = "usage_limit", tail[-300:]
         else:
             result.failure, result.summary = "no_result", f"The run ended with no result: {tail}"
         return result
     if final.get("is_error") or final.get("subtype") != "success":
-        if CREDIT_TEXT.search(result.text):
-            result.failure, result.summary = "credit", result.text[-300:]
-        elif LIMIT_TEXT.search(result.text):
+        if LIMIT_TEXT.search(result.text):
             result.failure, result.summary = "usage_limit", result.text[-300:]
         else:
             result.failure = "error"
@@ -306,41 +298,26 @@ class Agents:
     """Starts builder and reviewer containers. The daemon talks to this interface, so
     tests can put a scripted stand-in behind it."""
 
-    def __init__(self, sandbox: Sandbox, claude_token: str | None,
-                 api_key: str | None = None) -> None:
+    def __init__(self, sandbox: Sandbox, claude_token: str | None) -> None:
         self.sandbox = sandbox
         self.claude_token = claude_token
-        self.api_key = api_key
-
-    @property
-    def has_credit(self) -> bool:
-        """Whether runs can be charged to the API credit at all."""
-        return bool(self.api_key)
 
     def _claude(self, image: str, model: str, prompt: str, *, worktree: Path | None,
                 system_file: Path | None, schema: dict | None, env: dict[str, str],
                 timeout_s: int, cpus: float, memory_gb: float, log: Path | None,
                 binary: Path | None = None, tools: str = BUILDER_TOOLS,
-                credit: bool = False, writable: bool = True,
-                extra_mounts: tuple[Mount, ...] = (), data: tuple[Mount, ...] = ()):
-        """One `claude -p` run. With `credit`, it runs with `--bare` and the Console API
-        key, so it draws on the monthly API credit and never on the subscription: bare
-        mode reads no OAuth login, no `CLAUDE.md`, no settings and no hooks."""
+                data: tuple[Mount, ...] = ()):
+        """One `claude -p` run, on the subscription."""
         home = Path(tempfile.mkdtemp(prefix="factory-home-"))
         scratch = None
         if worktree is None:
             scratch = worktree = Path(tempfile.mkdtemp(prefix="factory-empty-"))
-        mounts = [Mount(worktree, "/work", writable=writable), Mount(home, "/home/agent", True),
+        mounts = [Mount(worktree, "/work", writable=True), Mount(home, "/home/agent", True),
                   Mount(binary or claude_binary(), "/usr/local/bin/claude"),
-                  *extra_mounts, *data, *self.sandbox.tool_mounts()]
-        argv = ["claude", "-p", "--model", model,
-                *(["--bare"] if credit else ["--setting-sources", "user"]),
+                  *data, *self.sandbox.tool_mounts()]
+        argv = ["claude", "-p", "--model", model, "--setting-sources", "user",
                 "--output-format", "stream-json", "--verbose",
                 "--allowedTools", tools]
-        for mount in extra_mounts:
-            argv += ["--add-dir", mount.target]
-        secret = {"ANTHROPIC_API_KEY": self.api_key or ""} if credit \
-            else {"CLAUDE_CODE_OAUTH_TOKEN": self.claude_token or ""}
         if schema:
             argv += ["--json-schema", json.dumps(schema)]
         if system_file:
@@ -354,7 +331,7 @@ class Agents:
                      "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",
                      "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                      "CLAUDE_CODE_RETRY_WATCHDOG": "1", **env},
-                secret_env=secret,
+                secret_env={"CLAUDE_CODE_OAUTH_TOKEN": self.claude_token or ""},
                 timeout_s=timeout_s, cpus=cpus, memory_gb=memory_gb, on_line=stream.feed,
                 log=log)
         finally:
@@ -367,17 +344,14 @@ class Agents:
               system_file: Path | None = None, env: dict[str, str] | None = None,
               timeout_s: int = 2700, cpus: float = 2, memory_gb: float = 4,
               log: Path | None = None, binary: Path | None = None,
-              data: tuple[Mount, ...] = (), credit: bool = False) -> AgentResult:
+              data: tuple[Mount, ...] = ()) -> AgentResult:
         """One builder run in `worktree`, which it may change. `data` are the
-        repository's data directories, mounted read-only inside it. With `credit` it
-        signs in with the API key in bare mode and is charged to the API credit."""
+        repository's data directories, mounted read-only inside it."""
         stream, completed = self._claude(
             image, model, prompt, worktree=worktree, system_file=system_file,
             schema=BUILD_SCHEMA, env=env or {}, timeout_s=timeout_s, cpus=cpus,
-            memory_gb=memory_gb, log=log, binary=binary, data=data, credit=credit)
+            memory_gb=memory_gb, log=log, binary=binary, data=data)
         result = interpret_claude(stream, completed, model)
-        if credit:
-            result.harness = "claude-api"
         result.log = str(log) if log else None
         return result
 
@@ -386,46 +360,16 @@ class Agents:
                     worktree: Path | None = None, tools: str = READ_TOOLS,
                     timeout_s: int = 1800, cpus: float = 2, memory_gb: float = 4,
                     log: Path | None = None, binary: Path | None = None,
-                    credit: bool = False, env: dict[str, str] | None = None,
+                    env: dict[str, str] | None = None,
                     data: tuple[Mount, ...] = ()) -> AgentResult:
         """One Claude run that answers in `schema`: the planner, the back-translation,
-        the comparison, a decision. `worktree`, when given, is a copy it may read. With
-        `credit` it is charged to the API credit and not to the subscription."""
+        the comparison, a decision. `worktree`, when given, is a copy it may read."""
         stream, completed = self._claude(
             image, model, prompt, worktree=worktree, system_file=None, schema=schema,
             env=env or {}, timeout_s=timeout_s, cpus=cpus, memory_gb=memory_gb, log=log,
-            binary=binary, tools=tools, credit=credit, data=data)
+            binary=binary, tools=tools, data=data)
         result = interpret_claude(stream, completed, model, outcomes)
-        if credit:
-            result.harness = "claude-api"
         result.log = str(log) if log else None
-        return result
-
-    def review_credit(self, *, tree: Path, review_dir: Path, model: str, prompt: str,
-                      changed: set[str], timeout_s: int = 900, log: Path | None = None,
-                      binary: Path | None = None) -> AgentResult:
-        """The review, by a Claude model on the API credit, for when Google's window is
-        used up. As with the usual reviewer, the trusted tree is the working directory
-        and is read-only, so nothing the builder wrote is loaded as configuration."""
-        stream, completed = self._claude(
-            PROXY_IMAGE, model, prompt, worktree=tree, system_file=None, schema=REVIEW_SCHEMA,
-            env={}, timeout_s=timeout_s, cpus=2, memory_gb=4, log=log, binary=binary,
-            tools=READ_TOOLS, credit=True, writable=False,
-            extra_mounts=(Mount(review_dir, "/review"),))
-        result = interpret_claude(stream, completed, model, outcomes=None)
-        result.harness = "claude-api"
-        result.log = str(log) if log else None
-        if not result.ok:
-            return result
-        if not isinstance(result.detail.get("findings"), list):
-            result.ok, result.failure = False, "no_result"
-            result.summary = "The review had no structured result."
-            return result
-        blocking, dropped = validate_findings(result.detail, changed)
-        result.outcome = "block" if blocking else "pass"
-        result.detail = {"findings": blocking, "dropped": dropped,
-                         "summary": str(result.detail.get("summary", ""))[:1000]}
-        result.summary = result.detail["summary"]
         return result
 
     def claude_quota(self, image: str = PROXY_IMAGE) -> dict | None:

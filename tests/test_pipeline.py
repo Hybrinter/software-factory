@@ -286,8 +286,8 @@ def test_a_planner_that_keeps_failing_stops_the_request_and_tells_the_owner(worl
 
 def test_a_usage_limit_while_planning_parks_the_queue_and_costs_nothing(world):
     reset = time.time() + 3600
-    world.agents.tasks["plan"].insert(0, AgentResult("claude", "fable", failure="usage_limit",
-                                                     resets_at=reset, summary="limit"))
+    world.agents.tasks["plan"].insert(0, AgentResult(
+        "claude", "claude-opus-5-6", failure="usage_limit", resets_at=reset, summary="limit"))
     world.run()
     assert request(world).state == st.R_NEW and request(world).failures == 0
     assert world.store.parked("claude")[0] == reset and len(world.agents.calls("plan")) == 1

@@ -135,13 +135,11 @@ def measure(store: st.Store, records: list[dict], targets: list[str], start: flo
         comp_runs = by_component.get(key, ())
         builds = [r for r in comp_runs
                   if r["stage"] == "build"
-                  and r["failure"] not in ("usage_limit", "interrupted", "credit")]
+                  and r["failure"] not in ("usage_limit", "interrupted")]
         if not builds:
             continue
         blocks = sum(1 for r in comp_runs if r["stage"] == "review" and r["outcome"] == "block")
-        label = builds[-1]["model"] + (" (API credit)" if builds[-1]["harness"] == "claude-api"
-                                       else "")
-        row = builders.setdefault(label, {
+        row = builders.setdefault(builds[-1]["model"], {
             "merged": 0, "first_pass": 0, "attempts": 0, "seconds": 0.0, "cost_usd": 0.0,
             "weekly": 0.0})
         row["merged"] += 1
@@ -154,26 +152,20 @@ def measure(store: st.Store, records: list[dict], targets: list[str], start: flo
 
     reviews = [r for r in runs if r["stage"] == "review" and r["finished_at"]
                and r["failure"] != "interrupted"]
-    same_vendor = [r for r in reviews if r["harness"] == "claude-api"]
     stages: dict[str, dict] = {}
     for run in runs:
-        name = run["stage"]
-        if name == "build" and run["harness"] == "claude-api":
-            name = "build (API credit)"
-        row = stages.setdefault(name, {"runs": 0, "seconds": 0.0, "cost_usd": 0.0,
-                                               "claude": 0.0, "google": 0.0, "credit": 0.0})
+        row = stages.setdefault(run["stage"], {"runs": 0, "seconds": 0.0, "cost_usd": 0.0,
+                                               "claude": 0.0, "google": 0.0})
         row["runs"] += 1
         row["seconds"] += run["seconds"] or 0
-        if run["harness"] == "claude-api":
-            row["credit"] += run["cost_usd"] or 0
-        elif run["harness"] == "claude":
+        if run["harness"] == "claude":
             row["cost_usd"] += run["cost_usd"] or 0
             row["claude"] += _delta(run, "seven_day", "used", rising=True)
-        else:
+        elif run["harness"] == "agy":
             row["google"] += _delta(run, "weekly", "remaining", rising=False)
     parked = {vendor: _overlap_hours([p for p in store.parked_between(start, end)
                                       if p["vendor"] == vendor], start, end)
-              for vendor in ("claude", "agy", "claude-api")}
+              for vendor in ("claude", "agy")}
 
     checks: dict[str, dict] = {}
     seen: dict[tuple, set] = {}
@@ -209,7 +201,7 @@ def measure(store: st.Store, records: list[dict], targets: list[str], start: flo
         "explored": len(explored),
         "merged": len(merges), "auto": len(merges) - len(by_owner),
         "review_reasons": review_reasons, "builders": builders,
-        "reviews": len(reviews), "same_vendor": len(same_vendor),
+        "reviews": len(reviews),
         "stages": stages, "parked": parked, "checks": checks,
         "decisions": {cause: sum(d["cause"] == cause for d in decisions)
                       for cause in sorted({d["cause"] for d in decisions})},
@@ -298,20 +290,17 @@ def weekly(store: st.Store, records: list[dict], targets: list[str], start: floa
 
     out += ["", "### Quota", ""]
     if m["stages"]:
-        out += ["| Stage | Runs | Run time | Claude's weekly window | Google's weekly window | "
-                "API credit |", "| --- | --- | --- | --- | --- | --- |"]
+        out += ["| Stage | Runs | Run time | Claude's weekly window | Google's weekly window |",
+                "| --- | --- | --- | --- | --- |"]
         for stage, row in sorted(m["stages"].items()):
             out.append(f"| {stage} | {row['runs']} | {row['seconds'] / 60:.1f} min | "
-                       f"{_points(row['claude'])} points | {_points(row['google'])} points | "
-                       f"${row['credit']:.2f} |")
+                       f"{_points(row['claude'])} points | {_points(row['google'])} points |")
         out += ["", "Claude reports its window in whole points, so small figures read as 0."]
     else:
         out += ["No agent ran."]
     hours = ", ".join(f"{name} {m['parked'][key]:.1f} h" for key, name in
-                      (("claude", "Claude"), ("agy", "Google"), ("claude-api", "API credit")))
-    out += ["", f"Hours parked on a usage limit: {hours}. Reviews by a model from the "
-            f"builder's vendor: {m['same_vendor']} of {m['reviews']} "
-            f"({_share(m['same_vendor'], m['reviews'])})."]
+                      (("claude", "Claude"), ("agy", "Google")))
+    out += ["", f"Hours parked on a usage limit: {hours}. Reviews: {m['reviews']}."]
 
     out += ["", "### Check health", ""]
     if m["checks"]:

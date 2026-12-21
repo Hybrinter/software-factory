@@ -172,8 +172,6 @@ class FakeAgents:
         self.review_calls: list[dict] = []
         self.task_calls: list[dict] = []
         self.claude_used = 0.20
-        self.has_credit = False  # whether there is an API key to fall back on
-        self.credit_reviews: list = []
 
     def build(self, **kw):
         self.build_calls.append(kw)
@@ -196,16 +194,6 @@ class FakeAgents:
         if isinstance(findings, AgentResult):
             return findings
         return AgentResult("agy", kw["model"], ok=True, outcome="block" if findings else "pass",
-                           detail={"findings": findings, "summary": "Read the change."},
-                           summary="Read the change.", text="Read the change.")
-
-    def review_credit(self, **kw):
-        self.review_calls.append({**kw, "credit": True})
-        findings = self.credit_reviews.pop(0) if self.credit_reviews else []
-        if isinstance(findings, AgentResult):
-            return findings
-        return AgentResult("claude-api", kw["model"], ok=True, cost_usd=0.4,
-                           outcome="block" if findings else "pass",
                            detail={"findings": findings, "summary": "Read the change."},
                            summary="Read the change.", text="Read the change.")
 
@@ -234,11 +222,9 @@ class FakeAgents:
         if isinstance(detail, AgentResult):
             return detail
         self.claude_used += 0.01
-        credit = bool(kw.get("credit"))
-        return AgentResult("claude-api" if credit else "claude", kw["model"], ok=True,
+        return AgentResult("claude", kw["model"], ok=True,
                            outcome=detail.get("outcome"), detail=detail,
-                           summary=str(detail.get("summary", "")), text=json.dumps(detail),
-                           cost_usd=0.01 if credit else None)
+                           summary=str(detail.get("summary", "")), text=json.dumps(detail))
 
     def agy_task(self, **kw):
         self.task_calls.append(kw)
