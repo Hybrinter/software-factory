@@ -5,7 +5,8 @@ deliverable. The owner approves what the product must do and reviews only the ch
 warrants it.
 
 The council's merged design is [`docs/council/design.md`](docs/council/design.md), from the
-brief in [`docs/council/brief.md`](docs/council/brief.md).
+brief in [`docs/council/brief.md`](docs/council/brief.md). The debate that led to it, and the exit
+tests, fixtures and recorded results of each build phase, are at the Git tag `archive/phases-0-5`.
 
 ## Status
 
@@ -41,8 +42,8 @@ factory itself:
 | `tools/` | The mutation check the nightly stage runs |
 | `.github/ISSUE_TEMPLATE/` | The form a request is filed with |
 | `factory.yaml` | The targets the factory may act on, and which model does which work |
-| `ops/` | Per-phase setup and exit tests, and the sandbox packages |
-| `docs/council/` | The design and how it was reached |
+| `ops/` | The installer, the GitHub App setup and a live test of the rulesets, with notes on each build phase |
+| `docs/council/` | The design, the brief it answers and the owner's answers |
 
 Nothing in `src/factory/` is an agent. It is deterministic code that runs inside WSL and starts
 the vendors' own command-line tools in containers.

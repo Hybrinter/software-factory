@@ -1,5 +1,9 @@
 # Phase 3: the full loop
 
+> **Finished.** This phase's exit test, scenarios, fixtures and recorded results were removed
+> from the tree once it passed. They are at the Git tag `archive/phases-0-5`; where this page names a
+> script or result that is not here, look there.
+
 The exit test for phase 3 of the build plan (design section 3): a request filed as an issue is
 planned, given acceptance checks, approved once, built, and accepted once, with a decision in
 between when one is needed.

@@ -12,7 +12,7 @@ Date: 2026-12-16. The owner's reply, quoted exactly:
 
 ## Chair's reading, question by question
 
-Questions refer to `round-1-owner-questions.md`.
+Questions refer to `round-1-owner-questions.md`, at the Git tag `archive/phases-0-5`.
 
 | Q | Topic | Answer | Source |
 | --- | --- | --- | --- |

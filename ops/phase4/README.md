@@ -1,5 +1,9 @@
 # Phase 4: unattended operation
 
+> **Finished.** This phase's exit test, scenarios, fixtures and recorded results were removed
+> from the tree once it passed. They are at the Git tag `archive/phases-0-5`; where this page names a
+> script or result that is not here, look there.
+
 Phase 4 of the build plan (design section 3): the daemon runs as a service, picks up where
 it was after being stopped, falls back to the API credit when a usage window is used up,
 runs a nightly stage and posts a weekly report. The exit test is that the daemon is killed
