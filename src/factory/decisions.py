@@ -445,7 +445,7 @@ class DecisionSteps:
         proposal = decision.proposal
         decision.state = st.D_MERGED
         workshop.delete(feature.target.work_branch(state.slug, f"decision-{decision.number}"))
-        workshop.fetch()
+        self.refresh_target(feature.target, force=True)
         with self.store.atomic():
             self.store.save_decision(decision)
             self.store.touch(state.target, state.slug, "decision", f"#{decision.pr}")

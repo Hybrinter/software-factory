@@ -15,6 +15,7 @@ import json
 import time
 from pathlib import Path
 
+from factory import gate
 from factory import store as st
 
 ISSUE_TITLE = "Factory weekly report"
@@ -124,16 +125,19 @@ def measure(store: st.Store, records: list[dict], targets: list[str], start: flo
             for reason in record.get("review_reasons") or []:
                 review_reasons[reason] = review_reasons.get(reason, 0) + 1
 
-    runs = [r for r in store.runs() if mine(r) and start <= r["started_at"] < end]
+    all_runs = [r for r in store.runs() if mine(r)]
+    runs = [r for r in all_runs if start <= r["started_at"] < end]
+    by_component: dict[tuple[str, str, str], list[dict]] = {}
+    for run in all_runs:
+        by_component.setdefault((run["target"], run["slug"], run["component"]), []).append(run)
     builders: dict[str, dict] = {}
     for key in sorted(merged_keys):
-        builds = [r for r in store.runs(key[0], key[1]) if r["component"] == key[2]
-                  and r["stage"] == "build" and r["failure"] not in ("usage_limit",
-                                                                     "interrupted")]
+        comp_runs = by_component.get(key, ())
+        builds = [r for r in comp_runs
+                  if r["stage"] == "build" and r["failure"] not in ("usage_limit", "interrupted")]
         if not builds:
             continue
-        blocks = sum(1 for r in store.runs(key[0], key[1]) if r["component"] == key[2]
-                     and r["stage"] == "review" and r["outcome"] == "block")
+        blocks = sum(1 for r in comp_runs if r["stage"] == "review" and r["outcome"] == "block")
         row = builders.setdefault(builds[-1]["model"], {
             "merged": 0, "first_pass": 0, "attempts": 0, "seconds": 0.0, "cost_usd": 0.0,
             "weekly": 0.0})
@@ -189,7 +193,12 @@ def measure(store: st.Store, records: list[dict], targets: list[str], start: flo
     incidents = store.incidents(start, end)
     nightly = [e for e in store.events_between(start, end)
                if (e["text"] or "").startswith("nightly ") and e["target"] in targets]
+    landing = {}
+    for name in targets:
+        held = gate.standing(records, name)
+        landing[name] = {"clean": held.clean, "needed": held.needed, "earned": held.earned}
     return {
+        "landing": landing,
         "features": features, "stopped": len(stopped), "waiting": len(waiting),
         "explored": len(explored),
         "merged": len(merges), "auto": len(merges) - len(by_owner),
@@ -260,6 +269,13 @@ def weekly(store: st.Store, records: list[dict], targets: list[str], start: floa
     out += [f"Spot checks at Gate 2: {looked} looked at, {samples['problem']} marked as a "
             f"problem, {samples['not looked']} not looked at. Escaped defects per feature "
             f"landed: {samples['problem']} over {len(features)}."]
+
+    out += ["", "### Landing", "",
+            "| Target | Consecutive clean acceptances | Automatic landing |",
+            "| --- | --- | --- |"]
+    for name, row in m["landing"].items():
+        verdict = "earned" if row["earned"] else f"not yet: {row['needed']} needed"
+        out.append(f"| `{name}` | {row['clean']} | {verdict} |")
 
     out += ["", "### Builders", ""]
     if m["builders"]:

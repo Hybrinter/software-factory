@@ -144,3 +144,32 @@ def test_component_class_follows_the_rows_unless_the_planner_says():
     assert load_plan(marked, "cube", contract).component_class("cube", contract) == "core"
     with pytest.raises(PlanError, match="routine or core"):
         load_plan(text.replace("{name: cube,", "{name: cube, class: vital,"), "cube", contract)
+
+
+def test_red_run_parsing_validation_and_for_red():
+    with_red = CONTRACT.replace(
+        "checks:\n",
+        "checks:\n  - {id: fast, kind: test, run: 'pytest -q', "
+        "red_run: 'pytest -x -q', covers: ['src/**'], timeout: 5m}\n",
+    )
+    contract = load_contract(with_red)
+    fast = contract.check("fast")
+    assert fast.red_run == "pytest -x -q"
+    assert fast.for_red().run == "pytest -x -q"
+    assert fast.run == "pytest -q"
+
+    plain = contract.check("tests")
+    assert plain.red_run is None and plain.for_red() == plain
+
+    with pytest.raises(ContractError, match="red_run"):
+        load_contract(CONTRACT.replace(
+            "checks:\n",
+            "checks:\n  - {id: b1, kind: test, run: x, red_run: 123, "
+            "covers: ['src/**'], timeout: 5m}\n",
+        ))
+    with pytest.raises(ContractError, match="red_run"):
+        load_contract(CONTRACT.replace(
+            "checks:\n",
+            "checks:\n  - {id: b2, kind: test, run: x, red_run: '   ', "
+            "covers: ['src/**'], timeout: 5m}\n",
+        ))

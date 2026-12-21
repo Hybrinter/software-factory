@@ -11,8 +11,10 @@ import base64
 import enum
 import json
 import os
+import re
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from factory import audit, evidence
@@ -27,14 +29,16 @@ from factory.gate import (
     evaluate_sync,
     evaluate_trunk,
     failed,
+    lands_without_owner,
     merge_records,
     read_contract,
     read_plan,
     rebuild_report,
+    standing,
 )
 from factory.git import Repo
 from factory.github import App, Client, GitHubError, app_record, state_dir
-from factory.runner import PodmanRunner
+from factory.runner import CheckCache, PodmanRunner, check_workers
 
 CHECK_NAME = "factory/gate"
 # The daemon posts the reviewer's result as a pull request review from the agent App,
@@ -108,20 +112,30 @@ class GateService:
         self.state = state_dir()
         self.mirror_path = self.state / "repos" / f"{config.repo.replace('/', '--')}.git"
         self.mirror = Repo(self.mirror_path)
+        self.check_cache = CheckCache(self.state / "check-cache.json")
         self.runners: list[PodmanRunner] = []  # those made for the decision in hand
 
     # -- local copy of the repository -----------------------------------------
-    def fetch(self) -> None:
+    def fetch(self, refs: tuple[str, ...] | None = None) -> None:
         url = f"https://github.com/{self.config.repo}.git"
         if not self.mirror_path.exists():
             self.mirror_path.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(["git", "init", "-q", "--bare", str(self.mirror_path)], check=True)
+            refs = None
         # The token goes in through the environment, never the command line.
         basic = base64.b64encode(f"x-access-token:{self.app.token()}".encode()).decode()
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_CONFIG_COUNT="2",
                    GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
                    GIT_CONFIG_VALUE_0=f"Authorization: Basic {basic}",
                    GIT_CONFIG_KEY_1="credential.helper", GIT_CONFIG_VALUE_1="")
+        if refs:
+            specs = [f"+refs/heads/{ref}:refs/heads/{ref}" for ref in dict.fromkeys(refs) if ref]
+            if specs:
+                done = subprocess.run(
+                    ["git", "fetch", "-q", "--no-tags", url, *specs],
+                    cwd=self.mirror_path, capture_output=True, text=True, env=env)
+                if done.returncode == 0:
+                    return
         done = subprocess.run(
             ["git", "fetch", "-q", "--prune", "--no-tags", url, "+refs/heads/*:refs/heads/*"],
             cwd=self.mirror_path, capture_output=True, text=True, env=env)
@@ -139,7 +153,8 @@ class GateService:
         """A runner for this target: with its data directories, and keeping every log
         when the repository asks for an audit archive."""
         made = PodmanRunner(self.mirror, contract, trusted, data_root=self.config.data_dir(),
-                            keep_logs=contract.audit_profile == "traceability")
+                            keep_logs=contract.audit_profile == "traceability",
+                            cache=getattr(self, "check_cache", None))
         self.runners.append(made)
         return made
 
@@ -178,7 +193,7 @@ class GateService:
         if target.kind is Kind.UNSUPPORTED:
             return target, failed("Not accepted", [target.why]), head, False
 
-        self.fetch()
+        self.fetch((base_ref, head_ref, self.config.trunk))
         self.runners = []
         base = self.mirror.commit(f"refs/heads/{base_ref}")
         if self.mirror.commit(f"refs/heads/{head_ref}") != head:
@@ -259,6 +274,8 @@ class GateService:
         `audit_profile: traceability`)."""
         where = audit.folder(self.state, self.config.name, target.slug, target.kind.value,
                              number, head)
+        if merged and audit.set_merged(where, merged):
+            return
         runner = self.runners[-1] if self.runners else None
         contract = runner.contract if runner else None
         manifest = {
@@ -285,7 +302,7 @@ class GateService:
         audit.write(where, manifest, documents, verdict.outcomes)
 
     def write_report(self, pull: dict, target: Target, verdict: Verdict, head: str,
-                     archive: str | None = None) -> str | None:
+                     archive: str | None = None, landing: dict | None = None) -> str | None:
         """Put the evidence report in the acceptance pull request's body, and return it."""
         base = self.mirror.commit(f"refs/heads/{pull['base']['ref']}")
         try:
@@ -305,7 +322,7 @@ class GateService:
             self.mirror, base, head, plan, contract, state=verdict.state.value,
             reasons=verdict.reasons, outcomes=verdict.outcomes, rows=verdict.rows,
             seed=verdict.seed, merged=merged, samples=samples, rebuilt=verdict.report,
-            archive=archive)
+            archive=archive, landing=landing)
         body = evidence.carry_ticks(pull.get("body") or "", body)
         if body != (pull.get("body") or ""):
             self.github.request("PATCH", f"/pulls/{pull['number']}", {"body": body})
@@ -343,27 +360,37 @@ class GateService:
         target, verdict, head, approved = self.decide(pull)
         if verdict is None:
             return target, None
-        self.github.report_check(CHECK_NAME, head, CONCLUSIONS[verdict.state],
-                                 f"{verdict.state.value}: {verdict.title}", verdict.markdown())
+        acceptance = target.kind is Kind.ACCEPTANCE and verdict.state is not State.PENDING
+        landing = self.landing_of(pull, target, verdict, head, approved) if acceptance else None
+        hold = landing["hold"] if landing else None
+        if hold:
+            self.github.report_check(CHECK_NAME, head, "action_required", f"review: {hold}",
+                                     f"{hold}\n\n{verdict.markdown()}")
+        else:
+            self.github.report_check(CHECK_NAME, head, CONCLUSIONS[verdict.state],
+                                     f"{verdict.state.value}: {verdict.title}",
+                                     verdict.markdown())
         # An audit archive is kept for every decision the gate reaches on a repository
         # that asks for one. It is written before a merge, so no merge is without it.
         keep = verdict.state is not State.PENDING and self.audited(head)
         body = None
-        if target.kind is Kind.ACCEPTANCE and verdict.state is not State.PENDING:
+        if acceptance:
             where = audit.folder(self.state, self.config.name, target.slug, target.kind.value,
                                  number, head)
             body = self.write_report(pull, target, verdict, head,
-                                     str(where) if keep else None)
+                                     str(where) if keep else None, landing=landing)
         if keep:
             self.archive(number, pull, target, verdict, head, approved, None, body)
         merged = None
-        # A finished feature lands only once the owner has approved it; until then the
-        # gate reports green and leaves the pull request alone.
-        waiting_for_owner = target.kind is Kind.ACCEPTANCE and not approved
+        # A finished feature lands only once the owner has approved it, or the record
+        # is earned under `landing: auto`; until then the gate leaves the pull request alone.
+        waiting_for_owner = target.kind is Kind.ACCEPTANCE and not approved \
+            and not (landing and landing["alone"])
         if verdict.state is State.GREEN and merge and not waiting_for_owner:
             # Written down first: if the gate is stopped between the merge and the record
             # of it, `settle` completes the record from this one.
-            self.record(number, pull, target, verdict, head, None, approved, merging=True)
+            self.record(number, pull, target, verdict, head, None, approved, merging=True,
+                        landing=landing)
             # GitHub computes mergeability a moment after the check is reported.
             for attempt in range(5):
                 merged, message = self.github.merge(number, head)
@@ -373,10 +400,117 @@ class GateService:
             if not merged:
                 verdict.reasons.append(f"GitHub did not merge it: {message}")
         verdict.merged = merged
-        self.record(number, pull, target, verdict, head, merged, approved)
+        self.record(number, pull, target, verdict, head, merged, approved, landing=landing)
         if keep and merged is not None:
             self.archive(number, pull, target, verdict, head, approved, merged, body)
         return target, verdict
+
+    # -- landing: auto -----------------------------------------------------------
+    def landing_of(self, pull: dict, target: Target, verdict: Verdict, head: str,
+                   approved: bool) -> dict:
+        """The landing record for one acceptance decision, and whether the check is held."""
+        error = None
+        try:
+            self.observe()
+        except Exception as err:  # the record could not be read: nothing lands alone
+            error = f"{type(err).__name__}: {err}"[:300]
+        mode = "approve"
+        kind = "analysis"
+        try:
+            contract = read_contract(self.mirror, f"refs/heads/{pull['base']['ref']}")
+            if contract is not None:
+                mode = contract.landing
+        except Exception:
+            mode = "approve"
+        try:
+            head_contract = read_contract(self.mirror, head)
+            plan = read_plan(self.mirror, head, target.slug, head_contract) \
+                if head_contract else None
+            if plan is not None:
+                kind = plan.kind
+        except Exception:
+            kind = "analysis"
+        record = standing(self.records())
+        green = verdict.state is State.GREEN
+        alone = green and error is None and lands_without_owner(mode, kind, record)
+        hold = None
+        if mode == "auto" and green and not approved and not alone:
+            if kind == "analysis":
+                hold = "an analysis never lands automatically; waiting for the owner's approval"
+            elif error is not None:
+                hold = "the landing record could not be read; waiting for the owner's approval"
+            else:
+                hold = (f"{record.clean} clean acceptances out of the {record.needed} needed; "
+                        "waiting for the owner's approval")
+        landing = {"mode": mode, "alone": alone, "clean": record.clean,
+                   "needed": record.needed, "reset": record.reset, "hold": hold}
+        if error is not None:
+            landing["error"] = error
+        return landing
+
+    def observe(self) -> list[dict]:
+        """Write down rejections, reverts, escaped issues and problem ticks not yet
+        recorded. Raises on a GitHub or git error, with nothing appended."""
+        trunk = self.config.trunk
+        now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        known = {(r.get("event"), r.get("ref")) for r in self.records()
+                 if r.get("kind") == "landing"}
+        found: list[dict] = []
+
+        def add(event: str, ref: str, at: str | None, slug: str | None) -> None:
+            if (event, ref) in known:
+                return
+            known.add((event, ref))
+            found.append({"at": at or now, "seen": now, "repo": self.config.repo,
+                          "target": self.config.name, "kind": "landing", "event": event,
+                          "ref": ref, "slug": slug})
+
+        for pull in self.github.pages(f"/pulls?state=closed&base={trunk}"):
+            if (pull.get("base") or {}).get("ref") != trunk:
+                continue
+            slug = self.config.slug_of((pull.get("head") or {}).get("ref") or "")
+            if slug is None:
+                continue
+            if pull.get("merged_at") is None:
+                add("rejected", f"#{pull['number']}", pull.get("closed_at"), slug)
+            else:
+                for sampled, answer in evidence.sample_answers(pull.get("body") or "").items():
+                    if answer == "problem":
+                        add("problem", f"#{pull['number']}:#{sampled}", now, slug)
+
+        mine, others = set(), set()
+        path = self.state / "gate-records.jsonl"
+        if path.exists():
+            for line in path.read_text().splitlines():
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(entry, dict) or entry.get("repo") != self.config.repo \
+                        or not isinstance(entry.get("pr"), int):
+                    continue
+                if entry.get("target", self.config.name) == self.config.name:
+                    mine.add(entry["pr"])
+                else:
+                    others.add(entry["pr"])
+        for issue in self.github.pages("/issues?state=all&labels=escaped"):
+            if "pull_request" in issue:
+                continue
+            named = {int(n) for n in re.findall(
+                r"#(\d+)", f"{issue.get('title') or ''}\n{issue.get('body') or ''}")}
+            if named & mine or not (named & others):
+                add("escaped", f"#{issue['number']}", issue.get("created_at"), None)
+
+        log = self.mirror.run("log", f"refs/heads/{trunk}", "--format=%H%x00%cI%x00%B%x01"
+                              ).stdout.decode("utf-8", "replace")
+        for chunk in log.split("\x01"):
+            parts = chunk.strip("\n").split("\x00", 2)
+            if len(parts) == 3 and re.search(r"This reverts commit [0-9a-fA-F]{7,40}", parts[2]):
+                add("reverted", parts[0].strip(), parts[1], None)
+
+        for entry in found:
+            self.append(entry)
+        return found
 
     def append(self, entry: dict) -> None:
         self.state.mkdir(parents=True, exist_ok=True)
@@ -386,7 +520,8 @@ class GateService:
             os.fsync(handle.fileno())
 
     def record(self, number: int, pull: dict, target: Target, verdict: Verdict, head: str,
-               merged: bool | None, approved: bool = False, merging: bool = False) -> None:
+               merged: bool | None, approved: bool = False, merging: bool = False,
+               landing: dict | None = None) -> None:
         """Append what the gate saw. The evidence report is built from these records."""
         entry = {
             "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "repo": self.config.repo,
@@ -408,6 +543,8 @@ class GateService:
             entry["report"] = {k: v for k, v in verdict.report.items() if k != "paths"}
         if merging:
             entry["merging"] = True
+        if landing is not None:
+            entry["landing"] = landing
         self.append(entry)
 
     # -- the nightly stage -------------------------------------------------------
@@ -439,13 +576,25 @@ class GateService:
             runner = PodmanRunner(self.mirror, contract, commit,
                                   data_root=self.config.data_dir())
             tree = self.mirror.tree(commit)
-            outcomes = [runner.run(check, tree) for check in contract.checks
-                        if check.stage == "nightly" and check.run is not None]
-            # A committed report must still come out of its build: a later change to the
-            # code it rests on would otherwise leave it stale without anyone noticing.
-            if contract.report is not None and any(contract.report.holds(path)
-                                                   for path in self.mirror.files(tree)):
-                outcomes.append(rebuild_report(self.mirror, runner, contract, tree)[0])
+            nightly_checks = [check for check in contract.checks
+                              if check.stage == "nightly" and check.run is not None]
+            has_report = contract.report is not None and any(
+                contract.report.holds(path) for path in self.mirror.files(tree))
+            workers = check_workers(contract, len(nightly_checks) + int(has_report))
+            if workers > 1:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    check_futs = [pool.submit(runner.run, check, tree) for check in nightly_checks]
+                    report_fut = pool.submit(rebuild_report, self.mirror, runner, contract, tree) \
+                        if has_report else None
+                    outcomes = [f.result() for f in check_futs]
+                    if report_fut is not None:
+                        outcomes.append(report_fut.result()[0])
+            else:
+                outcomes = [runner.run(check, tree) for check in nightly_checks]
+                # A committed report must still come out of its build: a later change to the
+                # code it rests on would otherwise leave it stale without anyone noticing.
+                if has_report:
+                    outcomes.append(rebuild_report(self.mirror, runner, contract, tree)[0])
             entry["seed"] = runner.seed
             entry["checks"] = [{"id": o.check_id, "kind": o.kind, "passed": o.passed,
                                 "timed_out": o.timed_out, "seconds": round(o.seconds, 1),

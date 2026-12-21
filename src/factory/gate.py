@@ -10,7 +10,9 @@ from __future__ import annotations
 import enum
 import hashlib
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 
 from factory.brief import brief_path, render_brief
 from factory.contract import CONTRACT_PATH, Contract, ContractError, load_contract
@@ -25,7 +27,17 @@ from factory.plan import (
     plan_path,
 )
 from factory.rebuild import compare
-from factory.runner import EVIDENCE_ENV, Outcome, Runner
+from factory.runner import (
+    EVIDENCE_ENV,
+    REPORT_ID,
+    REPORT_KIND,
+    Outcome,
+    Runner,
+    check_workers,
+    outcome_from_dict,
+    outcome_to_dict,
+    run_red,
+)
 from factory.treebuilder import BuildResult, build
 
 # Only an approved acceptance check may report a measurement. A component that wrote
@@ -136,17 +148,27 @@ def protected_finals(repo: Repo, treeish: str, contract: Contract) -> frozenset[
 
 def run_checks(runner: Runner, contract: Contract, tree: str, stages: tuple[str, ...],
                status_lookup=None) -> list[Outcome]:
+    selected = [check for check in contract.checks if check.stage in stages and check.required]
+    runnable = [check for check in selected if check.status is None]
+    workers = check_workers(contract, len(runnable))
+    ran: dict[str, Outcome] = {}
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {check.id: pool.submit(runner.run, check, tree) for check in runnable}
+            for check_id, future in futures.items():
+                ran[check_id] = future.result()
+    else:
+        for check in runnable:
+            ran[check.id] = runner.run(check, tree)
     outcomes = []
-    for check in contract.checks:
-        if check.stage not in stages or not check.required:
-            continue
+    for check in selected:
         if check.status is not None:
             state = status_lookup(check.status) if status_lookup else None
             outcomes.append(Outcome(check.id, check.kind, tree, 0 if state else 1, 0.0,
                                     error=None if state is not None else
                                     f"status '{check.status}' has not been reported"))
         else:
-            outcomes.append(runner.run(check, tree))
+            outcomes.append(ran[check.id])
     return outcomes
 
 
@@ -156,9 +178,28 @@ def rebuild_report(repo: Repo, runner: Runner, contract: Contract,
     with the copy committed in that tree (design section 2.5.2). The outcome fails if
     the build fails or the two differ; its text says where."""
     report = contract.report
-    outcome, written = runner.rebuild(report, tree)
     shown = {"build": report.build, "output": report.output, "rtol": report.rtol,
              "atol": report.atol, "same": False}
+    cache = getattr(runner, "cache", None)
+    key = None
+    if cache is not None and hasattr(runner, "prepare") and hasattr(runner, "rebuild_cache_key"):
+        image, err = runner.prepare()
+        if err or image is None:
+            return Outcome(REPORT_ID, REPORT_KIND, tree, None, 0.0, error=err), shown
+        key = runner.rebuild_cache_key(report, tree, image)
+        hit = cache.get(key)
+        if hit and isinstance(hit.get("outcome"), dict) and isinstance(hit.get("shown"), dict):
+            cached = outcome_from_dict(hit["outcome"], seconds=0.0)
+            cached_shown = dict(hit["shown"])
+            keep_logs = getattr(runner, "keep_logs", False)
+            if cached.passed and cached_shown.get("same") and (
+                    not keep_logs or (cached.log and Path(cached.log).is_file())):
+                with runner._lock:
+                    if not runner._ran_live and not runner._adopted_seed and hit.get("seed"):
+                        runner.seed = str(hit["seed"])
+                        runner._adopted_seed = True
+                return cached, cached_shown
+    outcome, written = runner.rebuild(report, tree)
     if not outcome.passed:
         return outcome, shown
     committed = {path: repo.blob(sha) for path, (_mode, sha) in repo.files(tree).items()
@@ -168,7 +209,11 @@ def rebuild_report(repo: Repo, runner: Runner, contract: Contract,
                  largest=found.largest, opaque=list(found.opaque),
                  paths=sorted(committed), problems=list(found.problems))
     if found.same:
-        return replace(outcome, tail=found.summary(report.rtol, report.atol)), shown
+        final_outcome = replace(outcome, tail=found.summary(report.rtol, report.atol))
+        if cache is not None and key is not None:
+            cache.put(key, {"seed": runner.seed, "outcome": outcome_to_dict(final_outcome),
+                            "shown": shown})
+        return final_outcome, shown
     text = ("The report's build ran, and what it wrote is not what is committed under "
             f"`{report.output}`. Every number in the committed report must be the one the "
             "build computes.\n\n" + "\n".join(f"- {p}" for p in found.problems))
@@ -261,16 +306,48 @@ def evaluate_component(repo: Repo, base: str, head: str, slug: str, component_na
         verdict.state, verdict.reasons = State.FAILED, bad
         return verdict
 
-    # A change to a report's committed output must be what the report's build writes.
-    if touches_report(contract, [e.path for e in result.applied]):
-        outcome, verdict.report = rebuild_report(repo, runner, contract, result.built_tree)
+    # A change to a report's committed output must be what the report's build writes,
+    # and each promoted acceptance check must fail without the component, tried alone.
+    need_rebuild = touches_report(contract, [e.path for e in result.applied])
+    red_tasks: list[tuple[int, object, object, str]] = []
+    for index, promotion in enumerate(result.promoted):
+        acceptance = promotion.acceptance
+        judge = contract.check(acceptance.check)
+        if judge.status is None and judge.stage == "component":
+            before = repo.build_tree(result.base_tree, [("100644", promotion.blob,
+                                                         acceptance.final)])
+            red_tasks.append((index, promotion, judge, before))
+
+    total_tasks = len(red_tasks) + (1 if need_rebuild else 0)
+    workers = check_workers(contract, total_tasks)
+    red_outcomes: dict[int, Outcome] = {}
+    rebuild_result: tuple[Outcome, dict] | None = None
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            rebuild_fut = pool.submit(rebuild_report, repo, runner, contract, result.built_tree) \
+                if need_rebuild else None
+            red_futs = {index: pool.submit(run_red, runner, judge, before)
+                        for index, _promotion, judge, before in red_tasks}
+            if rebuild_fut is not None:
+                rebuild_result = rebuild_fut.result()
+            for index, fut in red_futs.items():
+                red_outcomes[index] = fut.result()
+    else:
+        if need_rebuild:
+            rebuild_result = rebuild_report(repo, runner, contract, result.built_tree)
+        if rebuild_result is None or rebuild_result[0].passed:
+            for index, _promotion, judge, before in red_tasks:
+                red_outcomes[index] = run_red(runner, judge, before)
+
+    if rebuild_result is not None:
+        outcome, verdict.report = rebuild_result
         verdict.outcomes.append(outcome)
         if not outcome.passed:
             verdict.state, verdict.reasons = State.FAILED, failing([outcome])
             return verdict
 
-    # Each promoted acceptance check must fail without the component, tried alone.
-    for promotion in result.promoted:
+    before_by_index = {index: before for index, _p, _j, before in red_tasks}
+    for index, promotion in enumerate(result.promoted):
         acceptance = promotion.acceptance
         judge = contract.check(acceptance.check)
         if judge.status is not None:
@@ -282,8 +359,8 @@ def evaluate_component(repo: Repo, base: str, head: str, slug: str, component_na
                                           "deferred to the feature stage",
                                           sha256=acceptance.sha256))
             continue
-        before = repo.build_tree(result.base_tree, [("100644", promotion.blob, acceptance.final)])
-        outcome = runner.run(judge, before)
+        before = before_by_index[index]
+        outcome = red_outcomes[index]
         if outcome.failed_cleanly:
             verdict.rows.append(RowRecord(acceptance.row, judge.id, "red", before,
                                           acceptance.sha256))
@@ -583,10 +660,20 @@ def evaluate_trunk(repo: Repo, base: str, head: str, runner_factory, approved: b
     runner = runner_factory(contract, trusted)
     # A row judged by a feature-stage check is proven here: red on the trunk plus the
     # check alone, green on the finished feature (design section 2.5.2).
+    late_trees = []
     for acceptance, judge in late:
         blob = repo.entry_at(head, acceptance.final)[1]
         before = repo.build_tree(repo.tree(base), [("100644", blob, acceptance.final)])
-        outcome = runner.run(judge, before)
+        late_trees.append((acceptance, judge, before))
+    late_workers = check_workers(contract, len(late_trees))
+    if late_workers > 1:
+        with ThreadPoolExecutor(max_workers=late_workers) as pool:
+            late_outcomes = list(pool.map(lambda item: run_red(runner, item[1], item[2]),
+                                          late_trees))
+    else:
+        late_outcomes = [run_red(runner, judge, before)
+                         for _acceptance, judge, before in late_trees]
+    for (acceptance, judge, before), outcome in zip(late_trees, late_outcomes, strict=True):
         if outcome.failed_cleanly:
             rows.append(RowRecord(acceptance.row, judge.id, "red", before, acceptance.sha256))
         elif outcome.passed:
@@ -620,3 +707,70 @@ def evaluate_trunk(repo: Repo, base: str, head: str, runner_factory, approved: b
     else:
         verdict.reasons = ["Every required check passed on this commit."]
     return verdict
+
+
+LANDING_NEEDED = 10
+LANDING_RESETS = ("rejected", "reverted", "escaped", "problem")
+
+
+@dataclass(frozen=True)
+class Standing:
+    clean: int
+    needed: int = LANDING_NEEDED
+    reset: dict | None = None
+
+    @property
+    def earned(self) -> bool:
+        return self.clean >= self.needed
+
+
+def _when(entry: dict) -> float | None:
+    import calendar
+    import time
+
+    text = entry.get("at")
+    if not isinstance(text, str):
+        return None
+    try:
+        return calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%S%z")) - (
+            time.strptime(text, "%Y-%m-%dT%H:%M:%S%z").tm_gmtoff or 0
+        )
+    except (ValueError, OverflowError):
+        return None
+
+
+def standing(records: list[dict], target: str | None = None,
+             needed: int = LANDING_NEEDED) -> Standing:
+    """Count merged acceptances after the newest reset. Never raises."""
+    try:
+        first: dict[object, float] = {}
+        newest: tuple[float, dict] | None = None
+        unreadable: dict | None = None
+        for entry in records:
+            if not isinstance(entry, dict):
+                continue
+            if target is not None and entry.get("target") != target:
+                continue
+            when = _when(entry)
+            kind = entry.get("kind")
+            if kind == "landing" and entry.get("event") in LANDING_RESETS:
+                if when is None:
+                    unreadable = unreadable or entry
+                elif newest is None or when >= newest[0]:
+                    newest = (when, entry)
+            elif (kind == "acceptance" and entry.get("merged") is True
+                  and entry.get("state") == "green" and when is not None):
+                pr = entry.get("pr")
+                if pr not in first or when < first[pr]:
+                    first[pr] = when
+        if unreadable is not None:
+            return Standing(0, needed, unreadable)
+        limit = newest[0] if newest else None
+        clean = sum(1 for w in first.values() if limit is None or w > limit)
+        return Standing(clean, needed, newest[1] if newest else None)
+    except Exception:
+        return Standing(0, needed, None)
+
+
+def lands_without_owner(landing: str, plan_kind: str, record: Standing) -> bool:
+    return landing == "auto" and plan_kind in ("feature", "refactor") and record.earned

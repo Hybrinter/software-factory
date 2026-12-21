@@ -77,7 +77,7 @@ class LandingSteps:
         reasons = "; ".join(str(r) for r in verdict.get("reasons") or [])
         if state == "green" and verdict.get("merged"):
             workshop.delete(target.work_branch(request.slug, "sync"))
-            workshop.fetch()
+            self.refresh_target(target, force=True)
             request.state, request.failures = st.R_BUILDING, 0
             request.note = f"synced with the trunk (#{request.sync_pr})"
             self.store.save_request(request)
@@ -160,8 +160,10 @@ class LandingSteps:
         number = request.acceptance_pr
         # The spot check: what the owner ticked for the sampled pull requests.
         answers = evidence.sample_answers(pull.get("body") or "")
+        approved = hub.approved(number, pull["head"], target.owners)
         with self.store.atomic():
-            self.store.touch(request.target, request.slug, "gate2", f"#{number}")
+            if approved:
+                self.store.touch(request.target, request.slug, "gate2", f"#{number}")
             for sampled, answer in sorted(answers.items()):
                 self.store.sample(request.target, request.slug, sampled, answer)
                 self.note(request, f"spot check of #{sampled}: {answer}")
@@ -178,11 +180,16 @@ class LandingSteps:
             kinds = ", ".join(touch["kind"] for touch in touches)
             request.state, request.note = st.R_DONE, f"landed on {target.trunk} as #{number}"
             self.store.save_request(request)
-            self.tell_owner(request, f"Landed on `{target.trunk}` by #{number}. It took "
-                            f"{len(touches)} action(s) from you: {kinds}.", decision=False)
+            if approved:
+                said = f"Landed on `{target.trunk}` by #{number}."
+            else:
+                said = (f"Landed on `{target.trunk}` by #{number} without your approval "
+                        "(`landing: auto`).")
+            self.tell_owner(request, f"{said} It took {len(touches)} action(s) from you: "
+                            f"{kinds}.", decision=False)
             self.store.queue(request.target, "unlabel", request.issue, DECISION_LABEL)
             self.store.queue(request.target, "close", request.issue)
-        workshop.fetch()
+        self.refresh_target(target, force=True)
         self.note(request, f"Gate 2: accepted and landed (#{number}); {len(touches)} owner "
                   f"touch(es): {kinds}")
         return True
