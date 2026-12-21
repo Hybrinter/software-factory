@@ -5,8 +5,10 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 from factory import rulesets
-from factory.config import load_config
+from factory.config import DEFAULT_ROUTES, Route, check_independence, load_config
 from factory.contract import load_contract
 
 ROOT = Path(__file__).parent.parent
@@ -138,5 +140,29 @@ def test_the_routes_and_the_unattended_settings_are_read():
     # The Pro plan does not include Fable.
     assert not any("fable" in model for route in config.routes.values()
                    for model in route.models)
-    assert config.routes["review"].harness == "agy"  # the usual reviewer is not Claude
+    # The owner's choice: no Carbon, and nothing older than Claude 5.6. A short name such
+    # as `sonnet` means whatever the installed Claude Code says, which is Sonnet 5.5.
+    names = {(route.harness, model) for route in config.routes.values() for model in route.models}
+    assert not any("carbon" in model for _harness, model in names)
+    assert all(model.startswith(("claude-opus-5-6", "claude-sonnet-5-6"))
+               for harness, model in names if harness == "claude")
     assert 0 <= config.nightly_hour < 24 and config.report_label == "factory-report"
+
+
+def test_the_table_in_the_file_and_the_built_in_one_are_the_same():
+    assert load_config(ROOT / "factory.yaml").routes == DEFAULT_ROUTES
+
+
+@pytest.mark.parametrize("changes, told", [
+    ({"review.agy": Route("agy", ("gemini-4-neon-high",))}, "cannot write its checks or review"),
+    ({"acceptance": Route("claude", ("claude-opus-5-6",))}, "cannot write its checks or review"),
+    ({"build.routine": Route("agy", ("gemini-helium-high",)),
+      "review.agy": Route("agy", ("gemini-4-neon-high",))}, "build.routine and review.agy"),
+    ({"translate.agy": Route("claude", ("claude-opus-5-6",))}, "translate.agy must be"),
+    ({"build.core": Route("agy", ("claude-opus-5-5-high",))}, "is not a Gemini model"),
+    ({"build.core": Route("codex", ("gpt",))}, "unknown harness"),
+], ids=["review", "checks", "moved-class", "reader", "claude-through-agy", "harness"])
+def test_a_table_in_which_a_vendor_judges_itself_is_refused(changes, told):
+    check_independence(DEFAULT_ROUTES)
+    with pytest.raises(ValueError, match=told):
+        check_independence({**DEFAULT_ROUTES, **changes})

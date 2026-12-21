@@ -1,12 +1,13 @@
 """Builder and reviewer runs (design sections 2.6.1, 2.6.3 and 2.6.4).
 
-A builder is `claude -p` inside the repository's own check image, signed in with the
-subscription token. A reviewer is `agy -p` in a plain image with the trusted tree
-mounted read-only. This module starts them, reads their output and says what
-happened in terms the daemon can act on: a structured result, a usage limit to park
-on, a soft denial, or a failure.
+Any job can go to either vendor's command-line tool: `claude -p`, signed in with the
+subscription token, or `agy -p`, with a copy of its login. A builder runs inside the
+repository's own check image, a reviewer in a plain image with the trusted tree mounted
+read-only. This module starts them, reads their output and says what happened in terms
+the daemon can act on: a structured result, a usage limit to park on, a soft denial, or
+a failure.
 
-Verified on Claude Code 2.1.348 and Antigravity CLI 1.5.32:
+Verified on Claude Code 2.1.348 and Antigravity CLI 1.6.1:
 
 - With `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, a builder's shell does not see
   `CLAUDE_CODE_OAUTH_TOKEN`, and runs in its own process namespace, so it cannot read
@@ -14,6 +15,9 @@ Verified on Claude Code 2.1.348 and Antigravity CLI 1.5.32:
 - With `--setting-sources user`, the repository's `CLAUDE.md`, rules, settings and
   hooks are not loaded. The trusted `CLAUDE.md` is passed with a flag instead.
 - `agy` honours `HTTPS_PROXY`, needs two login files, and runs with three hosts allowed.
+- `agy` cannot start its own sandbox inside the container and runs shell commands without
+  it. The container is what confines it, and its shell can read its login, so everything
+  it leaves is searched for the login's tokens before it is published.
 """
 
 from __future__ import annotations
@@ -25,15 +29,19 @@ import re
 import shutil
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from factory.credentials import AGY_LOGIN_FILES, agy_login_dir
+from factory.credentials import AGY_LOGIN_FILES, agy_login_dir, login_tokens
 from factory.reviewing import BUILD_SCHEMA, GROUNDS, REVIEW_SCHEMA
 from factory.sandbox import AGY, CLAUDE, PROXY_IMAGE, Mount, Sandbox
 
 BUILDER_TOOLS = "Bash Read Edit Write Glob Grep"
 READ_TOOLS = "Bash Read Glob Grep"
+REVIEW_TOOLS = "Read Glob Grep"
+# Linux allows 128 KiB in one argument, and `agy` takes its prompt as one.
+MAX_PROMPT_ARGUMENT = 100_000
 
 # `agy -p` reports a denied tool call on stderr and still exits 0 (design 2.6.1). A
 # run whose stderr says any of this did not do what it reports, so it counts as failed.
@@ -44,6 +52,17 @@ BUILD_OUTCOMES = tuple(BUILD_SCHEMA["properties"]["outcome"]["enum"])
 LIMIT_TEXT = re.compile(
     r"(usage limit|session limit|weekly limit|rate limit|hit your limit|quota|"
     r"resource[_ ]exhausted|\b429\b)", re.IGNORECASE)
+
+
+EFFORT = re.compile(r"-(low|medium|high|xhigh|max)$")
+
+
+def claude_model(name: str) -> list[str]:
+    """The arguments that choose a Claude model. `agy` has the effort level in its models'
+    names, and routes name Claude's the same way: `claude-sonnet-5-6-medium`."""
+    effort = EFFORT.search(name)
+    return ["--model", name[:effort.start()], "--effort", effort.group(1)] if effort \
+        else ["--model", name]
 
 
 def claude_binary() -> Path:
@@ -275,11 +294,15 @@ def read_agy(completed, model: str) -> tuple[AgentResult, dict | None]:
 
 
 def interpret_agy(completed, model: str, changed: set[str]) -> AgentResult:
-    """Turn a finished review into a result."""
+    """Turn a finished `agy` review into a result."""
     result, structured = read_agy(completed, model)
-    if structured is None:
-        return result
+    return result if structured is None else judge_review(result, structured, changed)
+
+
+def judge_review(result: AgentResult, structured: dict, changed: set[str]) -> AgentResult:
+    """Fill in what a review's structured answer says, whichever vendor wrote it."""
     if not isinstance(structured.get("findings"), list):
+        result.ok = False
         result.failure, result.summary = "no_result", "The review had no structured result."
         return result
     blocking, dropped = validate_findings(structured, changed)
@@ -298,28 +321,33 @@ class Agents:
     """Starts builder and reviewer containers. The daemon talks to this interface, so
     tests can put a scripted stand-in behind it."""
 
-    def __init__(self, sandbox: Sandbox, claude_token: str | None) -> None:
+    def __init__(self, sandbox: Sandbox, claude_token: str | None,
+                 learn: Callable[[dict[str, str]], None] = lambda tokens: None) -> None:
         self.sandbox = sandbox
         self.claude_token = claude_token
+        self.learn = learn  # told every login token a run held, so that it is searched for
 
     def _claude(self, image: str, model: str, prompt: str, *, worktree: Path | None,
                 system_file: Path | None, schema: dict | None, env: dict[str, str],
                 timeout_s: int, cpus: float, memory_gb: float, log: Path | None,
                 binary: Path | None = None, tools: str = BUILDER_TOOLS,
-                data: tuple[Mount, ...] = ()):
+                data: tuple[Mount, ...] = (), writable: bool = True,
+                add_dir: str | None = None):
         """One `claude -p` run, on the subscription."""
         home = Path(tempfile.mkdtemp(prefix="factory-home-"))
         scratch = None
         if worktree is None:
             scratch = worktree = Path(tempfile.mkdtemp(prefix="factory-empty-"))
-        mounts = [Mount(worktree, "/work", writable=True), Mount(home, "/home/agent", True),
+        mounts = [Mount(worktree, "/work", writable), Mount(home, "/home/agent", True),
                   Mount(binary or claude_binary(), "/usr/local/bin/claude"),
                   *data, *self.sandbox.tool_mounts()]
-        argv = ["claude", "-p", "--model", model, "--setting-sources", "user",
+        argv = ["claude", "-p", *claude_model(model), "--setting-sources", "user",
                 "--output-format", "stream-json", "--verbose",
                 "--allowedTools", tools]
         if schema:
             argv += ["--json-schema", json.dumps(schema)]
+        if add_dir:
+            argv += ["--add-dir", add_dir]
         if system_file:
             mounts.append(Mount(system_file, "/opt/trusted/CLAUDE.md"))
             argv += ["--append-system-prompt-file", "/opt/trusted/CLAUDE.md"]
@@ -340,13 +368,23 @@ class Agents:
                 self.sandbox.remove_tree(scratch)
         return stream, completed
 
-    def build(self, *, image: str, worktree: Path, model: str, prompt: str,
+    def build(self, *, harness: str, image: str, worktree: Path, model: str, prompt: str,
               system_file: Path | None = None, env: dict[str, str] | None = None,
               timeout_s: int = 2700, cpus: float = 2, memory_gb: float = 4,
               log: Path | None = None, binary: Path | None = None,
               data: tuple[Mount, ...] = ()) -> AgentResult:
-        """One builder run in `worktree`, which it may change. `data` are the
-        repository's data directories, mounted read-only inside it."""
+        """One builder run in `worktree`, which it may change. `system_file` is the trusted
+        `CLAUDE.md`, and `data` are the repository's data directories, mounted read-only
+        inside the worktree."""
+        if harness == "agy":
+            if system_file:  # `agy` has no flag for it
+                prompt = ("## This repository's own rules\n\n"
+                          + system_file.read_text(encoding="utf-8").strip() + "\n\n" + prompt)
+            return self.agy_task(
+                job="build", model=model, prompt=prompt, schema=BUILD_SCHEMA,
+                outcomes=BUILD_OUTCOMES, worktree=worktree, image=image, env=env,
+                timeout_s=timeout_s, cpus=cpus, memory_gb=memory_gb, log=log, binary=binary,
+                data=data)
         stream, completed = self._claude(
             image, model, prompt, worktree=worktree, system_file=system_file,
             schema=BUILD_SCHEMA, env=env or {}, timeout_s=timeout_s, cpus=cpus,
@@ -381,36 +419,62 @@ class Agents:
         return stream.windows_last
 
     def _agy(self, argv: list[str], *, mounts: list[Mount], timeout_s: int,
-             binary: Path | None = None, image: str = PROXY_IMAGE, cpus: float = 2,
-             memory_gb: float = 4, env: dict[str, str] | None = None):
+             prompt: str | None = None, binary: Path | None = None, image: str = PROXY_IMAGE,
+             cpus: float = 2, memory_gb: float = 4, env: dict[str, str] | None = None):
         home = Path(tempfile.mkdtemp(prefix="factory-home-"))
+        task = None
         try:
+            if prompt is not None and len(prompt.encode()) > MAX_PROMPT_ARGUMENT:
+                task = Path(tempfile.mkdtemp(prefix="factory-prompt-"))
+                (task / "task.md").write_text(prompt, encoding="utf-8")
+                mounts = [*mounts, Mount(task, "/task")]
+                argv = [*argv, "--add-dir", "/task"]
+                prompt = ("Your whole task is in the file `/task/task.md`. Read all of it, to "
+                          "the last line, before you do anything else. Then do it.")
+            if prompt is not None:
+                argv = ["-p", prompt, *argv]
             login = home / ".gemini" / "antigravity-cli"
             login.mkdir(parents=True)
             for name in AGY_LOGIN_FILES:
                 source = agy_login_dir() / name
                 if source.exists():
                     shutil.copy2(source, login / name)
-            return self.sandbox.run(
+            self.learn(login_tokens(login))
+            completed = self.sandbox.run(
                 AGY, image, ["agy", *argv],
                 mounts=[Mount(home, "/home/agent", writable=True),
                         Mount(binary or agy_binary(), "/usr/local/bin/agy"), *mounts],
                 env={"HOME": "/home/agent", "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
                      **(env or {})},
                 timeout_s=timeout_s, cpus=cpus, memory_gb=memory_gb)
+            self.learn(login_tokens(login))  # it may have been renewed during the run
+            return completed
         finally:
             self.sandbox.remove_tree(home)
+            if task:
+                self.sandbox.remove_tree(task)
 
-    def review(self, *, tree: Path, review_dir: Path, model: str, prompt: str,
+    def review(self, *, harness: str, tree: Path, review_dir: Path, model: str, prompt: str,
                changed: set[str], timeout_s: int = 900, log: Path | None = None,
                binary: Path | None = None) -> AgentResult:
         """One reviewer run. `tree` is the trusted branch, mounted read-only as the working
         directory, so nothing the builder wrote is loaded as configuration."""
+        if harness == "claude":
+            stream, completed = self._claude(
+                PROXY_IMAGE, model, prompt, worktree=tree, writable=False, system_file=None,
+                schema=REVIEW_SCHEMA, env={}, timeout_s=timeout_s, cpus=2, memory_gb=4,
+                log=log, binary=binary, tools=REVIEW_TOOLS,
+                data=(Mount(review_dir, "/review"),), add_dir="/review")
+            result = interpret_claude(stream, completed, model, None)
+            if result.ok:
+                result = judge_review(result, result.detail, changed)
+            result.log = str(log) if log else None
+            return result
         completed = self._agy(
-            ["-p", prompt, "--model", model, "--output-format", "json",
+            ["--model", model, "--output-format", "json",
              "--json-schema", json.dumps(REVIEW_SCHEMA), "--add-dir", "/review",
              "--print-timeout", f"{max(60, timeout_s - 30)}s"],
-            mounts=[Mount(tree, "/work"), Mount(review_dir, "/review")],
+            mounts=[Mount(tree, "/work"), Mount(review_dir, "/review")], prompt=prompt,
             timeout_s=timeout_s, binary=binary)
         if log:
             log.write_text(completed.stdout + "\n--- stderr ---\n" + completed.stderr,
@@ -419,25 +483,29 @@ class Agents:
         result.log = str(log) if log else None
         return result
 
-    def agy_task(self, *, job: str, model: str, prompt: str, schema: dict,
-                 worktree: Path, image: str = PROXY_IMAGE, writable: bool = True,
+    def agy_task(self, *, job: str, model: str, prompt: str, schema: dict, worktree: Path,
+                 outcomes: tuple[str, ...] | None = None, image: str = PROXY_IMAGE,
                  env: dict[str, str] | None = None, timeout_s: int = 1800, cpus: float = 2,
                  memory_gb: float = 4, log: Path | None = None,
                  binary: Path | None = None, data: tuple[Mount, ...] = ()) -> AgentResult:
-        """One Gemini run that answers in `schema`: the acceptance author. It works in
-        `worktree`, a copy of the trusted branch, inside the repository's own image so
-        that it can run the repository's formatter and test runner on what it writes."""
+        """One Gemini run that answers in `schema`: a builder, an acceptance author, an
+        explorer. It works in `worktree`, which it may change. `outcomes` lists the values
+        of `outcome` the schema allows; None means it is not checked."""
         completed = self._agy(
-            ["-p", prompt, "--model", model, "--output-format", "json",
+            ["--model", model, "--output-format", "json",
              "--json-schema", json.dumps(schema),
              "--print-timeout", f"{max(60, timeout_s - 30)}s"],
-            mounts=[Mount(worktree, "/work", writable=writable), *data], timeout_s=timeout_s,
-            binary=binary, image=image, cpus=cpus, memory_gb=memory_gb, env=env)
+            mounts=[Mount(worktree, "/work", writable=True), *data], timeout_s=timeout_s,
+            prompt=prompt, binary=binary, image=image, cpus=cpus, memory_gb=memory_gb, env=env)
         if log:
             log.write_text(completed.stdout + "\n--- stderr ---\n" + completed.stderr,
                            encoding="utf-8")
         result, structured = read_agy(completed, model)
-        if structured is not None:
+        if structured is not None and outcomes is not None \
+                and structured.get("outcome") not in outcomes:
+            result.failure = "no_result"
+            result.summary = "The run finished without the structured result."
+        elif structured is not None:
             result.ok, result.detail = True, structured
             result.outcome = structured.get("outcome")
             result.summary = str(structured.get("summary", ""))[:1000]

@@ -175,8 +175,7 @@ class Steady(FakeAgents):
         return super().build(**kw)
 
     def claude_task(self, **kw):
-        answer = {"plan": PLAN, "decide": AMEND, "explore": explored}.get(
-            kw["job"].split(".")[0])
+        answer = {"plan": PLAN, "decide": AMEND}.get(kw["job"])
         if answer is not None:
             self.tasks[kw["job"]] = [answer]
         return super().claude_task(**kw)
@@ -184,6 +183,7 @@ class Steady(FakeAgents):
     def agy_task(self, **kw):
         wrong = self.wrong_check and "Compare with 27." not in kw["prompt"]
         self.tasks["acceptance"] = [write({C1_PATH: C1_WRONG if wrong else C1})]
+        self.tasks["explore"] = [explored]
         return super().agy_task(**kw)
 
 

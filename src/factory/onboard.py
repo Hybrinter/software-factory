@@ -132,7 +132,7 @@ class OnboardSteps:
         try:
             for attempt in range(1, MAX_ROUNDS + 1):
                 say(f"round {attempt}: the agent reads the repository and writes the contract")
-                result = self.run_claude(
+                result = self.run_agent(
                     target.name, "onboard", "-", "onboard",
                     prompt=onboard_prompt(owner, data_found, problems or None,
                                           audit_text or None),
@@ -140,7 +140,7 @@ class OnboardSteps:
                     attempt=attempt, tools=BUILDER_TOOLS, timeout_s=ONBOARD_TIMEOUT_S,
                     **({"data": mounts} if mounts else {}))
                 if result is None:
-                    say("Claude's usage limit is reached; try again after it resets.")
+                    say("The model's usage limit is reached; try again after it resets.")
                     return None
                 if not result.ok:
                     say(f"the agent gave no result ({result.failure}): {result.summary[:300]}")

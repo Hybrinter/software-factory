@@ -95,7 +95,7 @@ class ExploreSteps:
             env = {}
             if contract.environment.seed_env:
                 env[contract.environment.seed_env] = str(int(self.clock()) % 2**31)
-            result = self.run_claude(
+            result = self.run_agent(
                 request.target, request.slug, "-", "explore",
                 prompt=explore_prompt(contract, asked.text(), branch), schema=EXPLORE_SCHEMA,
                 outcomes=EXPLORE_OUTCOMES, worktree=worktree,
@@ -104,7 +104,7 @@ class ExploreSteps:
                 cpus=contract.environment.cpus, memory_gb=contract.environment.memory_gb + 2,
                 data=self.data_mounts(target, contract))
             if result is None:
-                return False  # Claude's queue is parked
+                return False  # the vendor's queue is parked
             if not result.ok:
                 return self.fail_request(request, "The exploration gave no result "
                                          f"({result.failure}): {result.summary}")

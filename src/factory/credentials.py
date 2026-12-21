@@ -55,15 +55,22 @@ def load_secrets() -> dict[str, str]:
                        ("ANTHROPIC_API_KEY", config_dir() / "secrets" / "anthropic-api-key")):
         if path.exists():
             found[name] = path.read_text().strip()
-    login = agy_login_dir() / AGY_LOGIN_FILES[0]
-    if login.exists():
-        try:
-            tokens = _strings(json.loads(login.read_text()).get("token", {}))
-        except (json.JSONDecodeError, AttributeError):
-            tokens = [login.read_text().strip()]
-        for index, token in enumerate(t for t in tokens if len(t) >= MIN_SECRET_LENGTH):
-            found[f"agy login token {index + 1}"] = token
+    found.update(login_tokens(agy_login_dir()))
     return {name: value for name, value in found.items() if len(value) >= MIN_SECRET_LENGTH}
+
+
+def login_tokens(folder: Path) -> dict[str, str]:
+    """The tokens in an Antigravity login directory, by name."""
+    login = folder / AGY_LOGIN_FILES[0]
+    if not login.exists():
+        return {}
+    text = login.read_text()
+    try:
+        tokens = _strings(json.loads(text).get("token", {}))
+    except (json.JSONDecodeError, AttributeError):
+        tokens = [text.strip()]
+    return {f"agy login token {index}": token for index, token in
+            enumerate((t for t in tokens if len(t) >= MIN_SECRET_LENGTH), 1)}
 
 
 def _base64_cores(value: bytes) -> set[bytes]:
@@ -97,10 +104,17 @@ class Leak:
 class Scanner:
     def __init__(self, secrets: dict[str, str]) -> None:
         self.needles: list[tuple[str, str, bytes]] = []
+        self._known: set[bytes] = set()
+        self.learn(secrets)
+
+    def learn(self, secrets: dict[str, str]) -> None:
+        """Search for these too. Antigravity renews its access token while it runs, so a
+        long run can hold one that did not exist when the daemon started."""
         for name, text in secrets.items():
             value = text.encode()
-            if len(value) < MIN_SECRET_LENGTH:
+            if len(value) < MIN_SECRET_LENGTH or value in self._known:
                 continue
+            self._known.add(value)
             self.needles.append((name, "raw", value))
             self.needles += [(name, "base64", core) for core in sorted(_base64_cores(value))]
             self.needles.append((name, "hex", value.hex().encode()))

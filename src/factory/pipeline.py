@@ -24,12 +24,13 @@ from pathlib import Path
 
 from factory import intake
 from factory import store as st
+from factory.agents import BUILDER_TOOLS
 from factory.brief import brief_path, plan_document, render_brief, staged_path
-from factory.config import RepoConfig
+from factory.config import RepoConfig, judge_job
 from factory.contract import Contract
 from factory.gate import read_contract
-from factory.plan import CORE_ROW_KINDS, PlanError, load_plan, plan_path
-from factory.planning import Draft, check_draft, normalise
+from factory.plan import PlanError, load_plan, plan_path
+from factory.planning import Draft, check_draft, draft_class, normalise
 from factory.prompts import (
     AUTHOR_SCHEMA,
     COMPARE_SCHEMA,
@@ -46,6 +47,7 @@ from factory.runner import check_workers, run_red
 MAX_FAILURES = 3  # agent runs in a row that gave nothing usable, before the owner is told
 MAX_AUTHOR_ROUNDS = 2  # times a check goes back to its author
 MAX_CHECK_BYTES = 200_000
+ROWS_PER_AUTHOR = 3  # checks one author run writes when several can run at once
 DECISION_LABEL = "decision-needed"
 BRIEF_FOOTER = ("\n---\n\n**Gate 1.** Approve this pull request to accept the brief; the build "
                 "starts then. To change anything, including a default, reply with a comment "
@@ -85,6 +87,13 @@ class CheckSteps:
         """Do the next thing a draft's rows need. None when every row has a check that
         fails on the base, a back-translation and a comparison."""
         draft, rows = job.draft, job.draft.rows()
+        for row in rows:
+            # A revised plan can hand a component to the vendor that wrote its checks.
+            author = self.config.routes[self.judge(job, row, "acceptance")].harness
+            if draft.authors.get(row["id"], author) != author:
+                draft.forget(row["id"])
+                job.log(f"row {row['id']}: its component has another builder now, so its check "
+                        "is written again")
         missing = [row for row in rows if row["id"] not in draft.checks]
         if missing:
             return self.author_step(job, missing)
@@ -93,11 +102,20 @@ class CheckSteps:
             return self.preflight_step(job, untested)
         untranslated = [row for row in rows if row["id"] not in draft.asserts]
         if untranslated:
-            return self.translate_step(job, untranslated)
+            # One reader at a time; the other vendor's rows are next.
+            stage = self.judge(job, untranslated[0], "translate")
+            return self.translate_step(job, stage, [
+                row for row in untranslated if self.judge(job, row, "translate") == stage])
         uncompared = [row for row in rows if row["id"] not in draft.verdicts]
         if uncompared:
             return self.compare_step(job, uncompared)
         return None
+
+    def judge(self, job: Job, row: dict, what: str) -> str:
+        """The route of `what`, `acceptance` or `translate`, for a row's check. It depends
+        on who will build the row's component."""
+        klass = draft_class(job.draft.plan, row["component"], job.contract)
+        return judge_job(what, self.config.routes[f"build.{klass}"].harness)
 
     def send_back(self, job: Job, row: dict, why: str) -> bool:
         """Return a check to its author. False if it has been back too often already."""
@@ -114,22 +132,13 @@ class CheckSteps:
     def author_step(self, job: Job, rows: list[dict]) -> bool:
         workshop, _hub = self.sides(job.target)
         draft, contract = job.draft, job.contract
-        routine = [r for r in rows if r["kind"] not in CORE_ROW_KINDS]
-        core = [r for r in rows if r["kind"] in CORE_ROW_KINDS]
+        by_stage: dict[str, list[dict]] = {}
+        for row in rows:
+            by_stage.setdefault(self.judge(job, row, "acceptance"), []).append(row)
         concurrency = max(1, getattr(self, "concurrency", 1))
-        if concurrency > 1:
-            batches = [
-                *[("acceptance", routine[i : i + 3]) for i in range(0, len(routine), 3)],
-                *[("acceptance.core", core[i : i + 2]) for i in range(0, len(core), 2)],
-            ]
-        else:
-            batches = []
-            if routine:
-                batches.append(("acceptance", routine))
-            if core:
-                batches.append(("acceptance.core", core))
-        if not batches:
-            return True
+        size = ROWS_PER_AUTHOR if concurrency > 1 else len(rows)
+        batches = [(stage, batch[i : i + size]) for stage, batch in by_stage.items()
+                   for i in range(0, len(batch), size)]
         base_tree = workshop.repo.tree(job.base)
         image = self._images(workshop.repo, contract, job.base)
         data = self.data_mounts(job.target, contract)
@@ -149,10 +158,11 @@ class CheckSteps:
                 env = {}
                 if contract.environment.seed_env:
                     env[contract.environment.seed_env] = str(int(time.time()) % 2**31)
-                result = self.run_agy(
+                result = self.run_agent(
                     job.target.name, job.slug, job.component, stage,
                     prompt=author_prompt(contract, draft.plan, batch, feedback),
-                    schema=AUTHOR_SCHEMA, worktree=worktree, env=env, image=image,
+                    schema=AUTHOR_SCHEMA, tools=BUILDER_TOOLS, worktree=worktree, env=env,
+                    image=image,
                     cpus=contract.environment.cpus, memory_gb=contract.environment.memory_gb + 2,
                     data=data)
                 if result is None:
@@ -192,10 +202,12 @@ class CheckSteps:
             return True
 
         total_written: list[str] = []
-        for _batch, result, written, _absent in outcomes:
+        for batch, result, written, _absent in outcomes:
             if result is not None and result.ok and result.outcome != "cannot" and written:
                 for row, text in written.items():
                     draft.checks[row] = text
+                    draft.authors[row] = self.config.routes[
+                        self.judge(job, batch[0], "acceptance")].harness
                     draft.rejected.pop(row, None)
                     draft.feedback.pop(row, None)
                     total_written.append(row)
@@ -275,11 +287,11 @@ class CheckSteps:
         job.progress("every new check fails before the feature exists, as it must")
         return True
 
-    def translate_step(self, job: Job, rows: list[dict]) -> bool:
+    def translate_step(self, job: Job, stage: str, rows: list[dict]) -> bool:
         draft = job.draft
         files = {row["id"]: (row["final"], draft.checks[row["id"]]) for row in rows}
-        result = self.run_claude(job.target.name, job.slug, job.component, "translate",
-                                 prompt=translate_prompt(files), schema=TRANSLATE_SCHEMA)
+        result = self.run_agent(job.target.name, job.slug, job.component, stage,
+                                prompt=translate_prompt(files), schema=TRANSLATE_SCHEMA)
         if result is None:
             return False
         said = {str(item.get("row")): " ".join(str(item.get("asserts", "")).split())[:600]
@@ -301,8 +313,8 @@ class CheckSteps:
     def compare_step(self, job: Job, rows: list[dict]) -> bool:
         draft = job.draft
         shown = [{**row, "asserts": draft.asserts[row["id"]]} for row in rows]
-        result = self.run_claude(job.target.name, job.slug, job.component, "compare",
-                                 prompt=compare_prompt(shown), schema=COMPARE_SCHEMA)
+        result = self.run_agent(job.target.name, job.slug, job.component, "compare",
+                                prompt=compare_prompt(shown), schema=COMPARE_SCHEMA)
         if result is None:
             return False
         verdicts = {str(item.get("row")): item for item in (result.detail.get("rows") or [])
@@ -472,7 +484,7 @@ class RequestSteps:
         scratch = Path(tempfile.mkdtemp(prefix="factory-plan-"))
         try:
             workshop.repo.export(workshop.repo.tree(tip), scratch / "work")
-            result = self.run_claude(
+            result = self.run_agent(
                 request.target, request.slug, "-", "plan", prompt=prompt, schema=PLAN_SCHEMA,
                 outcomes=PLAN_OUTCOMES, worktree=scratch / "work",
                 image=self._images(workshop.repo, contract, tip),
@@ -481,7 +493,7 @@ class RequestSteps:
         finally:
             self.discard(scratch)
         if result is None:
-            return False  # Claude's queue is parked
+            return False  # the vendor's queue is parked
         if not result.ok:
             return self.fail_request(request, f"The planner gave no plan ({result.failure}): "
                                      f"{result.summary}")

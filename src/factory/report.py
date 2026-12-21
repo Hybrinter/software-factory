@@ -148,7 +148,8 @@ def measure(store: st.Store, records: list[dict], targets: list[str], start: flo
         for run in builds:
             row["seconds"] += run["seconds"] or 0
             row["cost_usd"] += run["cost_usd"] or 0
-            row["weekly"] += _delta(run, "seven_day", "used", rising=True)
+            row["weekly"] += _delta(run, "weekly", "remaining", rising=False) \
+                if run["harness"] == "agy" else _delta(run, "seven_day", "used", rising=True)
 
     reviews = [r for r in runs if r["stage"] == "review" and r["finished_at"]
                and r["failure"] != "interrupted"]
@@ -278,7 +279,8 @@ def weekly(store: st.Store, records: list[dict], targets: list[str], start: floa
     out += ["", "### Builders", ""]
     if m["builders"]:
         out += ["| Model | Merged | Passed first time | Attempts per component | Mean run | "
-                "Claude's weekly window per component |", "| --- | --- | --- | --- | --- | --- |"]
+                "Its vendor's weekly window per component |",
+                "| --- | --- | --- | --- | --- | --- |"]
         for model, row in sorted(m["builders"].items()):
             out.append(
                 f"| {model} | {row['merged']} | {_share(row['first_pass'], row['merged'])} | "

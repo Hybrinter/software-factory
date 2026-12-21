@@ -15,7 +15,14 @@ from pathlib import Path
 
 from factory.contract import Contract
 from factory.globs import GlobError, compile_glob, matches_any
-from factory.plan import COMPONENT_CLASSES, MAX_QUESTIONS, SPECS_DIR, Plan, holds_output
+from factory.plan import (
+    COMPONENT_CLASSES,
+    MAX_QUESTIONS,
+    SPECS_DIR,
+    Plan,
+    class_of,
+    holds_output,
+)
 from factory.prompts import PLANNABLE_ROW_KINDS
 
 MAX_ROWS = 12
@@ -275,6 +282,13 @@ def draft_from_plan(plan: Plan) -> dict:
     }
 
 
+def draft_class(plan: dict, name: str, contract: Contract) -> str:
+    """The class a draft's component will have once its plan is approved."""
+    declared = next((c.get("class") for c in plan["components"] if c["name"] == name), None)
+    return class_of(declared, ((r["kind"], r["check"]) for r in plan["rows"]
+                               if r["component"] == name), contract)
+
+
 def unchanged_rows(old: dict | None, new: dict) -> set[str]:
     """Rows of a revised draft that are the same rows as before."""
     before = {row["id"]: row for row in (old or {}).get("rows", [])}
@@ -288,13 +302,13 @@ class Draft:
     `plan` is the planner's checked draft. While it is being revised, `previous` is the
     draft the owner commented on and `comments` what they said; `attempted` is an answer
     the factory could not use, with the reasons in `problems`. For each row, `checks`
-    holds the text of its
-    acceptance check, `preflight` whether that check fails on the trunk as it must,
-    `asserts` the back-translation and `verdicts` the comparison. A row with a check
-    that was rejected has the old text in `rejected` and the reason in `feedback`."""
+    holds the text of its acceptance check, `authors` the vendor's harness that wrote it,
+    `preflight` whether that check fails on the trunk as it must, `asserts` the
+    back-translation and `verdicts` the comparison. A row with a check that was rejected
+    has the old text in `rejected` and the reason in `feedback`."""
 
     FIELDS = {"plan": None, "previous": None, "comments": None, "problems": [],
-              "attempted": None, "checks": {},
+              "attempted": None, "checks": {}, "authors": {},
               "rejected": {}, "feedback": {}, "rounds": {}, "preflight": {}, "asserts": {},
               "verdicts": {}, "gaps": {}}
 
@@ -321,7 +335,7 @@ class Draft:
         text = self.checks.pop(row, None)
         if keep_text and text is not None:
             self.rejected[row] = text
-        for store in (self.preflight, self.asserts, self.verdicts, self.gaps):
+        for store in (self.authors, self.preflight, self.asserts, self.verdicts, self.gaps):
             store.pop(row, None)
 
     def adopt(self, plan: dict) -> None:
