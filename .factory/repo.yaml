@@ -21,7 +21,8 @@ checks:
      run: "pytest -q -p no:cacheprovider tests/properties --hypothesis-seed=$FACTORY_SEED",
      covers: ["src/factory/globs.py", "src/factory/treebuilder.py",
               "src/factory/credentials.py", "src/factory/store.py",
-              "src/factory/daemon.py", "src/factory/upkeep.py",
+              "src/factory/daemon.py", "src/factory/building.py",
+              "src/factory/sides.py", "src/factory/upkeep.py",
               "src/factory/rebuild.py"], timeout: 10m}
   # Nightly: stop the daemon at every boundary of three whole requests and at pairs of
   # boundaries, and require the same end as a run that was never stopped.
@@ -56,7 +57,8 @@ components: {roots: ["src/*/"], max_changed_lines: 400}
 automerge:
   # The code that decides merges, runs checks, holds credentials, confines agents or
   # talks to GitHub with the gate's identity. A mistake here weakens every other rule,
-  # so each change waits for the owner, whatever the checks say.
+  # so each change waits for the owner, whatever the checks say. `reviewing.py` is what the
+  # reviewer is told.
   - paths: ["src/factory/__init__.py", "src/factory/gate.py", "src/factory/service.py",
             "src/factory/treebuilder.py", "src/factory/runner.py", "src/factory/contract.py",
             "src/factory/globs.py", "src/factory/plan.py", "src/factory/brief.py",
@@ -64,10 +66,11 @@ automerge:
             "src/factory/github.py", "src/factory/rulesets.py", "src/factory/credentials.py",
             "src/factory/sandbox.py", "src/factory/proxy.py", "src/factory/agents.py",
             "src/factory/config.py", "src/factory/cli.py", "src/factory/rebuild.py",
-            "src/factory/data.py", "src/factory/audit.py"]
+            "src/factory/data.py", "src/factory/audit.py", "src/factory/reviewing.py"]
     needs: [owner]
   # The daemon's loop, its records and its upkeep: what unattended running rests on.
-  - paths: ["src/factory/daemon.py", "src/factory/store.py", "src/factory/upkeep.py"]
+  - paths: ["src/factory/daemon.py", "src/factory/building.py", "src/factory/sides.py",
+            "src/factory/store.py", "src/factory/upkeep.py"]
     needs: [static, test, property]
   # The rest of the daemon: planning, decisions, landing, prompts, reports, exploring
   # and onboarding. It cannot merge anything itself; the gate judges whatever it proposes.

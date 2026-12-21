@@ -15,9 +15,9 @@ from conftest import A1_CHECK, CUBE
 from factory import github
 from factory import store as st
 from factory.agents import AgentResult
-from factory.daemon import quota_report, remove_placeholders
+from factory.building import remove_placeholders
 from factory.service import REVIEW_BLOCK, REVIEW_PASS
-from fakes import TOKEN, World, write
+from fakes import TOKEN, World, two_at_once, write
 
 
 @pytest.fixture
@@ -64,7 +64,7 @@ def test_three_refusals_become_a_decision(world):
     world.run()
     state = world.state()
     assert state.state == st.DECISION and state.attempts == 3
-    assert [c["model"] for c in world.agents.build_calls] == ["sonnet", "opus", "fable"]
+    assert [c["model"] for c in world.agents.build_calls] == ["sonnet", "opus", "claude-opus-5-6"]
     assert world.hub.labels == [(100, "decision-needed")]
     assert not world.agents.review_calls
 
@@ -242,11 +242,6 @@ acceptance:
     assert world.state("cube", "two").state == st.MERGED
     assert world.state("quad", "two").state == st.MERGED
     assert [c["model"] for c in world.agents.build_calls] == ["sonnet", "opus"]  # routine, core
-    report = quota_report(world.store)
-    assert report["merged_components"] == 2
-    assert report["builders"]["sonnet"]["merged"] == 1 and report["builders"]["opus"]["merged"] == 1
-    assert report["builders"]["opus"]["weekly_share"] == pytest.approx(0.01)
-    assert report["reviews"]["runs"] == 2
 
 
 def test_store_sql_filters_and_concurrent_threads(tmp_path):
@@ -291,64 +286,8 @@ def test_store_sql_filters_and_concurrent_threads(tmp_path):
 
 
 def test_concurrent_daemon_builds_independent_components_in_parallel(fx, tmp_path):
-    dbl = '. src/calc/dbl.sh\n[ "$(dbl 4)" = 8 ]\n'
-    digest = {name: hashlib.sha256(text.encode()).hexdigest()
-              for name, text in (("a1", A1_CHECK), ("a2", dbl))}
-    plan = f"""\
-version: 1
-slug: par
-kind: feature
-components:
-  - {{name: cube, paths: ["src/calc/cube.sh"], rows: [A1]}}
-  - {{name: dbl, paths: ["src/calc/dbl.sh"], rows: [A2]}}
-acceptance:
-  - {{row: A1, staged: specs/par/acceptance/test_a1.sh.staged, sha256: {digest['a1']},
-     final: tests/acceptance/test_a1.sh, component: cube, check: tests}}
-  - {{row: A2, staged: specs/par/acceptance/test_a2.sh.staged, sha256: {digest['a2']},
-     final: tests/acceptance/test_a2.sh, component: dbl, check: tests}}
-"""
-    fx.commit("feat/par", "trunk", {
-        "specs/par/brief.md": "# Parallel\n", "specs/par/plan.yaml": plan,
-        "specs/par/acceptance/test_a1.sh.staged": A1_CHECK,
-        "specs/par/acceptance/test_a2.sh.staged": dbl}, "brief")
-    fx._git("checkout", "-q", "--detach")
-
-    world = World(fx, tmp_path, feature=False)
-    world.daemon.concurrency = 4
-    hub_lock = threading.RLock()
-    for name in ("tick", "ensure_pr", "pull", "post_review", "review_on", "comment",
-                 "approved", "open_pulls", "review_for", "update_pr", "issue_text"):
-        orig = getattr(world.hub, name)
-
-        def _wrapped(*a, _orig=orig, **kw):
-            with hub_lock:
-                return _orig(*a, **kw)
-
-        setattr(world.hub, name, _wrapped)
-    orig_gate = world.daemon._gate
-
-    def locked_gate(target, number):
-        with hub_lock:
-            return orig_gate(target, number)
-
-    world.daemon._gate = locked_gate
-
     barrier = threading.Barrier(2, timeout=5)
-
-    def parallel_build(**kw):
-        barrier.wait()
-        worktree = kw["worktree"]
-        if "`cube`" in kw["prompt"] or "src/calc/cube.sh" in kw["prompt"]:
-            write({"src/calc/cube.sh": CUBE})(worktree)
-        else:
-            write({"src/calc/dbl.sh": "dbl() { echo $(( $1 * 2 )); }\n"})(worktree)
-        return AgentResult(
-            "claude", kw["model"], ok=True, outcome="done", summary="Built.", text="Built.",
-            quota_before={"seven_day": {"used": 0.2}}, quota_after={"seven_day": {"used": 0.2}},
-        )
-
-    world.agents.build = parallel_build
-    world.store.add_feature("fix", "par")
+    world = two_at_once(fx, tmp_path, lambda _component: barrier.wait())
     world.daemon.run(until_idle=True, max_steps=60)
     assert world.state("cube", "par").state == st.MERGED
     assert world.state("dbl", "par").state == st.MERGED

@@ -9,12 +9,12 @@ repository's `main`, and `sandbox/feature/**` for its `feature/**`.
 | Script | What it does | Needs |
 | --- | --- | --- |
 | `create_apps.py` | Creates and installs the `factory-agent` and `factory-gate` GitHub Apps through a local page at `http://localhost:8765/` | The owner's browser |
-| `apply_rulesets.py` | Creates or updates the `sandbox-main` and `sandbox-feature` rulesets | `GH_OWNER_TOKEN` |
 | `enforcement_test.py` | Acts as both Apps and the owner, and checks that GitHub refuses or allows each step as the design requires | `GH_OWNER_TOKEN` |
 | `ghapp.py` | App authentication and a small REST client, shared by the others | |
-| `boot_check.sh` | Runs one headless task with each model CLI and appends the outcome to `~/.local/state/software-factory/boot-check.jsonl` | Both CLIs signed in |
-| `install_boot_check.sh` | Installs `boot_check.sh` as a systemd user unit that runs once per WSL boot (`remove` uninstalls it) | Lingering enabled |
 | `register_boot_task.ps1` | Registers the Windows task that starts WSL at boot, before anyone logs on | Elevated PowerShell |
+
+`factory rulesets` now creates the rulesets. The script it replaced and the boot check, which was
+uninstalled once the daemon itself ran as a service, are at the Git tag `archive/phases-0-5`.
 
 App records and private keys live in `~/.config/software-factory/apps/` inside WSL. Keys are
 written with mode 0600 and never printed.
@@ -67,8 +67,7 @@ booted, with no terminal opened. The owner signed in 17 seconds after boot, so t
 show a start with nobody logged on. As a substitute, WSL was shut down and started by the
 scheduled task alone (S4U logon, session 0): it came up and both CLIs passed 12 seconds later.
 
-Not yet observed: a start-up where nobody signs in at all. The boot check stays installed until
-a reboot shows that; phase 4 repeats the test with the real daemon.
+Not observed: a start-up where nobody signs in at all.
 
 Two things differ from what the Antigravity documentation says. Its login is cached in a file,
 `~/.gemini/antigravity-cli/antigravity-oauth-token-unified` (mode 0600), as the design assumes,

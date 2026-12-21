@@ -1,6 +1,0 @@
-__pycache__/
-.pytest_cache/
-.ruff_cache/
-.hypothesis/
-# The reference readings are kept outside git.
-data/

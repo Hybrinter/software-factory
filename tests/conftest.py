@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from factory.git import Repo
-from factory.runner import UnsafeLocalRunner
+from local import UnsafeLocalRunner
 
 CONTRACT = """\
 version: 1

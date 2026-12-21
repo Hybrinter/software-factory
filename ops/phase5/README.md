@@ -1,5 +1,9 @@
 # Phase 5: science and reuse
 
+> **Finished.** This phase's exit test, scenarios, fixtures and recorded results were removed
+> from the tree once it passed. They are at the Git tag `archive/phases-0-5`; where this page names a
+> script or result that is not here, look there.
+
 Phase 5 of the build plan (design section 3), the last one: analysis and explore requests,
 data kept outside git, the seed a run can be repeated with, the report rebuild, the audit
 profile, and bringing a new repository into the factory. The exit test has two halves. An
@@ -157,8 +161,7 @@ new pull request with the old description, and closes the old one. The owner app
 new one.
 
 `factory init` works in its own clone and scratch directory and labels its containers
-apart, so it can run beside the daemon. `factory init --owner LOGIN --path DIR` still
-writes the plain template, with no agent.
+apart, so it can run beside the daemon.
 
 ### What leaves the machine
 
@@ -169,7 +172,7 @@ printed the archive's full path in an evidence report (see below).
 ## The exit test
 
 `exit_test.py` was run on 17 December 2026 against the installed service. The record is
-[`results/1217-a.json`](results/1217-a.json). The pull requests and issues named below are
+`results/1217-a.json`, at the tag `archive/phases-0-5`. The pull requests and issues named below are
 in this repository.
 
 ### A third repository is onboarded

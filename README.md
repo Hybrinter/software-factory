@@ -5,7 +5,8 @@ deliverable. The owner approves what the product must do and reviews only the ch
 warrants it.
 
 The council's merged design is [`docs/council/design.md`](docs/council/design.md), from the
-brief in [`docs/council/brief.md`](docs/council/brief.md).
+brief in [`docs/council/brief.md`](docs/council/brief.md). The debate that led to it, and the exit
+tests, fixtures and recorded results of each build phase, are at the Git tag `archive/phases-0-5`.
 
 ## Status
 
@@ -17,32 +18,35 @@ Build progress follows the phases in section 3 of the design.
 | 1. Gate and contract | Passed | [`ops/phase1/`](ops/phase1/README.md) |
 | 2. One dark component | Passed | [`ops/phase2/`](ops/phase2/README.md) |
 | 3. The full loop | Passed | [`ops/phase3/`](ops/phase3/README.md) |
-| 4. Unattended operation | Kill and restart passed; the unattended week is running | [`ops/phase4/`](ops/phase4/README.md) |
+| 4. Unattended operation | Kill and restart passed; the unattended week has not been confirmed | [`ops/phase4/`](ops/phase4/README.md) |
 | 5. Science and reuse | Passed on the sandbox; the hour of onboarding was not timed with a person | [`ops/phase5/`](ops/phase5/README.md) |
 
-The factory is validated on branches of this repository. Three branches stand in for the `main`
-of three target repositories, and none shares history with this one. The fourth target is the
-factory itself:
+The factory acts on the targets listed in `factory.yaml`. The sandbox is a branch of this
+repository that stands in for another repository's `main` and shares no history with this one:
 
 | Target | Trunk | What it holds |
 | --- | --- | --- |
 | `quadlab` | `sandbox/main` | A small numerical package in Python |
-| `rootlab` | `sandbox-rs/main` | A small numerical crate in Rust |
-| `statlab` | `sandbox-st/main` | A small statistics package with a report and data kept outside git, brought in by `factory init` |
 | `factory` | `main` | This repository, under the contract in [`.factory/repo.yaml`](.factory/repo.yaml) |
+| `pact-factory` | `main` of `Hybrinter/PACT-Factory` | Listed, and not yet brought in with `factory init` |
+
+Two more sandboxes, retired from `factory.yaml`, still have their branches: `sandbox-rs/main`, a
+crate in Rust, and `sandbox-st/main`, a statistics package with a report and data kept outside
+git. Listing one again brings it back.
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
-| `src/factory/` | The gate (contract and plan schemas, tree builder, auto-merge rule, check runner, `doctor`, the service that reports `factory/gate`) and the daemon (intake, planner and acceptance author, back-translation, builder and reviewer runs, decisions, sync and acceptance, agent sandbox, credential scan, quota records, recovery after a stop, the API-credit fallback, the nightly stage and the weekly report, explore requests and onboarding). Phase 5 added data mounts, the report rebuild and the audit archive to the gate |
+| `src/factory/` | The gate (contract and plan schemas, tree builder, auto-merge rule, check runner, `doctor`, the service that reports `factory/gate`) and the daemon (intake, planner and acceptance author, back-translation, builder and reviewer runs, decisions, sync and acceptance, agent sandbox, credential scan, quota records, recovery after a stop, the nightly stage and the weekly report, explore requests and onboarding). Phase 5 added data mounts, the report rebuild and the audit archive to the gate |
 | `tests/` | The factory's own tests, on a fixture repository with scripted agents, including a stop at every step of a request (`test_recovery.py`) and property tests (`properties/`) |
 | `.factory/`, `CODEOWNERS` | The factory's own contract, the image its checks run in, and who must approve changes to `main` |
 | `tools/` | The mutation check the nightly stage runs |
 | `.github/ISSUE_TEMPLATE/` | The form a request is filed with |
 | `factory.yaml` | The targets the factory may act on, and which model does which work |
-| `ops/` | Per-phase setup and exit tests, and the sandbox packages |
-| `docs/council/` | The design and how it was reached |
+| `ops/` | The installer, the GitHub App setup and a live test of the rulesets, with notes on each build phase |
+| `specs/` | The approved brief and plan of each feature the factory built here. The gate reads every plan, so they stay |
+| `docs/council/` | The design, the brief it answers and the owner's answers |
 
 Nothing in `src/factory/` is an agent. It is deterministic code that runs inside WSL and starts
 the vendors' own command-line tools in containers.

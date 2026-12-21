@@ -166,10 +166,6 @@ class App:
         self._token: tuple[str, float] | None = None
         self._lock = threading.Lock()
 
-    @property
-    def bot_login(self) -> str:
-        return f"{self.record['slug']}[bot]"
-
     def jwt(self) -> str:
         now = int(time.time())
         header = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())

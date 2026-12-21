@@ -1,5 +1,9 @@
 # Phase 3: the full loop
 
+> **Finished.** This phase's exit test, scenarios, fixtures and recorded results were removed
+> from the tree once it passed. They are at the Git tag `archive/phases-0-5`; where this page names a
+> script or result that is not here, look there.
+
 The exit test for phase 3 of the build plan (design section 3): a request filed as an issue is
 planned, given acceptance checks, approved once, built, and accepted once, with a decision in
 between when one is needed.
@@ -214,7 +218,7 @@ credential in a check.
 
 - **`analysis` and `explore` requests, and `judgement` rows.** The form offers both kinds and
   the daemon declines them with a comment.
-- **The `skip_brief` opt-out** for small work. The contract field is read and not acted on.
+- **The `skip_brief` opt-out** for small work. It is not built.
 - **A sub-issue per component.** Progress is in `factory daemon status` and on the request.
 - **Building the factory's own repository with the factory.** The design asks for this from
   phase 2. This repository has no `repo.yaml` and `main` has no ruleset.

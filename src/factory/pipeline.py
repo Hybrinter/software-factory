@@ -367,9 +367,9 @@ class RequestSteps:
                 if target is None:
                     self.stop_request(state, "The request does not say which target it is for. "
                                       "Name one of: " + ", ".join(t.name for t in targets) + ".")
-                elif request.kind not in intake.BUILT_KINDS:
+                elif request.kind not in intake.KINDS:
                     self.stop_request(state, f"`{request.kind}` is not a kind of request. The "
-                                      "factory takes: " + ", ".join(intake.BUILT_KINDS) + ".")
+                                      "factory takes: " + ", ".join(intake.KINDS) + ".")
                 else:
                     self.store.save_request(state)
                     self.note(state, f"took on request #{request.number} as `{state.slug}` "

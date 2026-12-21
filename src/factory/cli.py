@@ -10,7 +10,6 @@ import sys
 import time
 from pathlib import Path
 
-from factory import scaffold
 from factory.config import load_config, repo_config
 from factory.contract import ContractError, load_contract
 from factory.doctor import audit
@@ -20,34 +19,7 @@ from factory.github import state_dir
 from factory.runner import PodmanRunner
 
 
-def cmd_contract_check(args: argparse.Namespace) -> int:
-    try:
-        contract = load_contract(Path(args.file).read_text())
-    except ContractError as err:
-        print("\n".join(err.problems))
-        return 1
-    print(f"valid: {len(contract.checks)} checks, {len(contract.automerge)} automerge rules")
-    return 0
-
-
 def cmd_init(args: argparse.Namespace) -> int:
-    if args.target:
-        return onboard_target(args)
-    if not args.owner:
-        print("Give --target to have an agent propose a contract for a target in "
-              "factory.yaml, or --owner to write a template into a local clone.")
-        return 1
-    written = scaffold.write(Path(args.path), owner=args.owner)
-    for path in written:
-        print(f"wrote {path}")
-    if not written:
-        print("nothing to do: the contract files already exist")
-    print("\nNext: edit .factory/repo.yaml so it lists this repository's real checks, commit\n"
-          "it through a pull request the owner approves, then run `factory doctor`.")
-    return 0
-
-
-def onboard_target(args: argparse.Namespace) -> int:
     """Have an agent propose a contract for a target, checked and opened as a pull
     request (design section 2.8)."""
     from factory import rulesets
@@ -262,18 +234,6 @@ def cmd_gate_run(args: argparse.Namespace) -> int:
     return 0 if verdict is not None and verdict.state is State.GREEN else 1
 
 
-def cmd_gate_poll(args: argparse.Namespace) -> int:
-    from factory.service import GateService
-
-    service = GateService(repo_config(args.target))
-    while True:
-        for number, target, verdict in service.poll_once(merge=not args.no_merge):
-            _print(number, target, verdict)
-        if args.once:
-            return 0
-        time.sleep(args.interval)
-
-
 def cmd_gate_nightly(args: argparse.Namespace) -> int:
     from factory.service import GateService
 
@@ -313,8 +273,8 @@ def cmd_propose(args: argparse.Namespace) -> int:
     it proposes the same commits again from a new branch and closes the old pull
     request. GitHub goes by the last push that changed the diff, so nothing the App
     pushes on top of the owner's commit, short of changing the content, would do."""
-    from factory.daemon import Hub, Workshop, bot_identity
     from factory.github import App, Client
+    from factory.sides import Hub, Workshop, bot_identity
 
     target = repo_config(args.target)
     app = App("agent")
@@ -401,15 +361,6 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_daemon_add(args: argparse.Namespace) -> int:
-    from factory.store import Store
-
-    target = repo_config(args.target)
-    Store(state_dir() / "factory.db").add_feature(target.name, args.slug)
-    print(f"queued {target.name}/{args.slug} ({target.feature_branch(args.slug)})")
-    return 0
-
-
 def cmd_daemon_run(args: argparse.Namespace) -> int:
     import fcntl
 
@@ -430,13 +381,9 @@ def cmd_daemon_run(args: argparse.Namespace) -> int:
 
 
 def cmd_daemon_status(args: argparse.Namespace) -> int:
-    from factory.daemon import quota_report
     from factory.store import Store
 
     store = Store(state_dir() / "factory.db")
-    if args.report:
-        print(json.dumps(quota_report(store), indent=2))
-        return 0
     for vendor in ("claude", "agy"):
         parked = store.parked(vendor)
         if parked:
@@ -516,13 +463,11 @@ def main(argv: list[str] | None = None) -> int:
 
     init = commands.add_parser(
         "init", help="bring a repository into the factory: propose its contract")
-    init.add_argument("--target", help="a target from factory.yaml: an agent reads the "
-                      "repository and opens a pull request proposing the contract")
+    init.add_argument("--target", required=True,
+                      help="a target from factory.yaml: an agent reads the repository "
+                      "and opens a pull request proposing the contract")
     init.add_argument("--again", action="store_true",
-                      help="with --target: propose again although the trunk has a contract")
-    init.add_argument("--path", default=".", help="without --target: a local clone to write "
-                      "a template contract into")
-    init.add_argument("--owner", help="without --target: GitHub login of the approver")
+                      help="propose again although the trunk has a contract")
     init.set_defaults(run=cmd_init)
 
     data = commands.add_parser("data", help="the data directories a contract names")
@@ -552,12 +497,6 @@ def main(argv: list[str] | None = None) -> int:
                         help="also run feature-stage and nightly checks, which can be slow")
     doctor.set_defaults(run=cmd_doctor)
 
-    contract = commands.add_parser("contract", help="work with a repo.yaml file")
-    contract_commands = contract.add_subparsers(dest="action", required=True)
-    check = contract_commands.add_parser("check", help="validate a contract file")
-    check.add_argument("file")
-    check.set_defaults(run=cmd_contract_check)
-
     rules = commands.add_parser("rulesets", help="create or update a target's rulesets")
     rules.add_argument("--target", required=True)
     rules.set_defaults(run=cmd_rulesets)
@@ -578,12 +517,6 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--seed", help="the seed to run with; default: a new one")
     one.add_argument("--output", action="store_true", help="print the output of a pass too")
     one.set_defaults(run=cmd_gate_check)
-    poll = gate_commands.add_parser("poll", help="evaluate every open pull request")
-    poll.add_argument("--target", required=True)
-    poll.add_argument("--once", action="store_true")
-    poll.add_argument("--interval", type=int, default=60)
-    poll.add_argument("--no-merge", action="store_true")
-    poll.set_defaults(run=cmd_gate_poll)
     nightly = gate_commands.add_parser(
         "nightly", help="run the nightly checks on the trunk and open feature branches")
     nightly.add_argument("--target", required=True)
@@ -609,10 +542,6 @@ def main(argv: list[str] | None = None) -> int:
 
     daemon = commands.add_parser("daemon", help="take requests from intake to the trunk")
     daemon_commands = daemon.add_subparsers(dest="action", required=True)
-    add = daemon_commands.add_parser("add", help="queue a feature whose brief has merged")
-    add.add_argument("--target", required=True)
-    add.add_argument("--slug", required=True)
-    add.set_defaults(run=cmd_daemon_add)
     loop = daemon_commands.add_parser("run", help="work through the queue")
     loop.add_argument("--until-idle", action="store_true",
                       help="stop when nothing can move, instead of polling")
@@ -624,8 +553,6 @@ def main(argv: list[str] | None = None) -> int:
     retry.add_argument("--component", help="a component waiting for a decision")
     retry.set_defaults(run=cmd_daemon_retry)
     status = daemon_commands.add_parser("status", help="where each request and component stands")
-    status.add_argument("--report", action="store_true",
-                        help="quota per merged component, by builder model, as JSON")
     status.set_defaults(run=cmd_daemon_status)
 
     args = parser.parse_args(argv)

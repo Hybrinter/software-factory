@@ -1,5 +1,9 @@
 # Phase 1: gate and contract
 
+> **Finished.** This phase's exit test, scenarios, fixtures and recorded results were removed
+> from the tree once it passed. They are at the Git tag `archive/phases-0-5`; where this page names a
+> script or result that is not here, look there.
+
 The exit test for phase 1 of the build plan (design section 3): the gate, with no agents, on
 pull requests against a small numerical Python package.
 
@@ -58,8 +62,7 @@ the finished feature was reported green and left open for the owner.
   or open a pull request, and proposing a repository's real checks is an agent's job.
 - **The gate runs under the owner's Linux account.** The design gives it its own user; that
   separation matters once agents run on the same machine, in phase 2.
-- **The gate is a command, not a service.** `factory gate poll` exists; nothing starts it at
-  boot yet.
+- **The gate is a command, not a service.** Since phase 4 the daemon runs it.
 - **Data mounts** in a contract are refused, and flaky-check detection is not built (phase 5).
 - A workflow-file tamper is not in the GitHub run, because GitHub itself refuses that push from
   the agent App. The local tests cover it.

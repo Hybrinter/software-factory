@@ -1,5 +1,5 @@
 """Running with nobody watching (design section 3, phase 4): messages that arrive once,
-starting again after a stop, the API-credit fallback, the nightly stage, the weekly
+starting again after a stop, the nightly stage, the weekly
 report and changes the owner makes directly."""
 
 from __future__ import annotations
@@ -13,13 +13,13 @@ from pathlib import Path
 
 import pytest
 
-from conftest import CONTRACT, CUBE
+from conftest import CUBE
 from factory import credentials, proxy, report, service
 from factory import store as st
 from factory.agents import AgentResult
 from factory.gate import State
 from factory.sandbox import Sandbox
-from factory.service import REVIEW_BLOCK, REVIEW_PASS, REVIEW_SAME_VENDOR, GateService
+from factory.service import REVIEW_PASS, REVIEW_SAME_VENDOR, GateService
 from factory.upkeep import NIGHTLY_LABEL, week_bounds, week_of
 from fakes import TARGET, World, write
 
@@ -137,12 +137,12 @@ def test_an_error_on_one_feature_is_recorded_and_the_owner_hears_after_three(wor
     def broken(*_args):
         raise RuntimeError("the plan could not be read")
 
-    world.daemon.feature_step = broken
+    world.daemon.build = broken
     for _ in range(3):
         world.daemon._held = {key: (count, 0.0) for key, (count, _t) in
                               world.daemon._held.items()}  # the wait is over
         world.daemon.step()
-    assert world.daemon._held["fix/cube"][0] == 3
+    assert world.daemon._held["fix/cube/cube"][0] == 3
     world.daemon.step()  # held back: nothing is tried, and nothing more is said
     errors = [i for i in world.store.incidents() if i["kind"] == "error"]
     assert len(errors) == 3 and "the plan could not be read" in errors[0]["detail"]
@@ -156,7 +156,7 @@ def test_an_outage_is_not_blamed_on_the_request(world):
     def away(*_args):
         raise TimeoutError("timed out")
 
-    world.daemon.feature_step = away
+    world.daemon.build = away
     with pytest.raises(TimeoutError):
         world.daemon.step()
     assert not world.daemon._held and not world.store.incidents()
@@ -183,92 +183,50 @@ def test_work_unfinished_at_a_usage_limit_is_there_for_the_next_session(world):
     assert "cut off when the usage window closed" in world.agents.build_calls[1]["prompt"]
 
 
-# -- the API credit ----------------------------------------------------------------------
-
-
-def test_when_googles_window_is_used_up_a_claude_model_reviews_on_the_credit(world):
+@pytest.mark.parametrize("how", ["step", "run"])
+def test_a_retired_target_waits_and_does_not_stop_the_others(world, how):
+    """Its features, requests and messages stay in the records when it leaves
+    `factory.yaml`; everything else goes on."""
+    world.store.add_feature("gone", "old")  # a feature filed by hand, with no request
+    world.store.save_request(st.RequestState("gone", 3, "busy", "feature", st.R_BUILDING))
+    world.store.add_feature("gone", "busy")
+    world.store.save_request(st.RequestState("gone", 4, "new", "feature", st.R_NEW))
+    world.store.queue("gone", "comment", 3, "still to say")
     world.agents.builds = [GOOD]
-    world.agents.has_credit = True
-    world.agents.agy_quota = lambda: USED_UP
-    world.run()
+    if how == "run":
+        world.run()
+        [told] = [i for i in world.store.incidents() if i["kind"] == "error"]
+        assert "gone is not in factory.yaml" in told["detail"] and "busy" in told["detail"]
+    else:
+        while world.daemon.step():
+            pass
     assert world.state().state == st.MERGED
-    [call] = world.agents.review_calls
-    assert call["credit"] and call["model"] == "sonnet"
-    [(_number, _sha, body)] = world.hub.reviews
-    assert "**Same-vendor review.**" in body and REVIEW_SAME_VENDOR in body
-    assert REVIEW_PASS in body
-    assert world.store.credit_spent(0) == pytest.approx(0.4)
-    [run] = [r for r in world.store.runs() if r["stage"] == "review"]
-    assert run["harness"] == "claude-api"
+    assert [item.target for item in world.store.outgoing()] == ["gone"]
+    assert world.store.request("gone", 4).state == st.R_NEW
 
 
-def test_a_same_vendor_reviewer_can_still_block(world):
-    finding = [{"file": "src/calc/cube.sh", "line": 1, "ground": "special_cased_inputs",
-                "explanation": "It answers 3 specially."}]
-    world.agents.builds = [GOOD, write({"src/calc/cube.sh": CUBE + "# again\n"})]
-    world.agents.has_credit = True
-    world.agents.credit_reviews = [finding, []]
-    world.agents.agy_quota = lambda: USED_UP
-    world.run()
-    assert world.state().state == st.MERGED and world.state().blocks == 1
-    assert REVIEW_BLOCK in world.hub.reviews[0][2]
+# -- without a model to hand ----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("why", ["no key", "short wait", "strict", "switched off", "spent"])
-def test_the_review_waits_for_google_when_the_fallback_does_not_apply(world, why):
+def test_the_review_waits_when_googles_window_is_used_up(world):
     world.agents.builds = [GOOD]
-    world.agents.has_credit = why != "no key"
-    quota = json.loads(json.dumps(USED_UP))
-    if why == "short wait":
-        quota["weekly"]["resets_at"] = time.time() + 600
-    if why == "strict":
-        world.commit("feat/cube", {".factory/repo.yaml": CONTRACT + "strict_cross_vendor: true\n"})
-    if why == "switched off":
-        configure(world, review_fallback=False)
-    if why == "spent":
-        configure(world, credit_monthly_usd=0.3)
-        run = world.store.start_run("fix", "other", "x", "review", 1, "claude-api", "sonnet")
-        world.store.finish_run(run, ok=True, outcome="pass", failure=None, summary="", seconds=1,
-                               cost_usd=0.4, usage={}, quota_before=None, quota_after=None,
-                               log=None)
-    world.agents.agy_quota = lambda: quota
+    world.agents.agy_quota = lambda: USED_UP
     world.run()
     assert world.state().state == st.REVIEW and not world.agents.review_calls
     assert world.store.parked("agy")
 
 
-def test_a_spent_credit_is_parked_until_next_month(world):
-    world.agents.builds = [GOOD]
-    world.agents.has_credit = True
-    world.agents.credit_reviews = [AgentResult("claude-api", "sonnet", failure="credit",
-                                               summary="Credit balance is too low")]
-    world.agents.agy_quota = lambda: USED_UP
-    world.run()
-    until, reason = world.store.parked("claude-api")[:2]
-    month_end = time.localtime(until)
-    assert month_end.tm_mday == 1 and until > time.time() and "Credit balance" in reason
-    assert world.state().state == st.REVIEW and world.state().review_failures == 0
-    assert len(world.agents.review_calls) == 1  # it does not try again this month
-
-
-def test_long_check_output_is_condensed_on_the_credit_and_its_end_is_kept(world):
-    world.agents.has_credit = True
-    world.agents.tasks["condense"] = [{"summary": "test_cube fails: cube 3 gives 0, not 27."}]
+def test_long_check_output_is_condensed_and_its_end_is_kept(world):
+    world.agents.tasks["condense"] = [
+        {"outcome": "done", "summary": "test_cube fails: cube 3 gives 0, not 27."}]
     long = "\n".join(f"noise line {n}" for n in range(900)) + "\nFAILED test_cube"
     text = world.daemon.check_output(world.state(), {"id": "tests", "tail": long})
     assert "condensed from" in text and "cube 3 gives 0, not 27." in text
     assert text.rstrip().endswith("FAILED test_cube\n```")
     [call] = world.agents.calls("condense")
-    assert call["credit"] and call["model"] == "haiku" and "noise line 5" in call["prompt"]
+    assert call["model"] == "gemini-4-hydrogen-low" and "noise line 5" in call["prompt"]
     short = world.daemon.check_output(world.state(), {"id": "tests", "tail": "FAILED x"})
     assert "condensed" not in short and len(world.agents.calls("condense")) == 1
-
-
-def test_without_credit_a_small_gemini_model_condenses_and_failing_that_nothing_does(world):
-    long = "x\n" * 3000
-    world.agents.tasks["condense.fallback"] = [{"outcome": "done", "summary": "It fails."}]
-    assert "It fails." in world.daemon.check_output(world.state(), {"id": "tests", "tail": long})
-    assert world.agents.task_calls[-1]["model"] == "gemini-4-hydrogen-low"
     raw = world.daemon.check_output(world.state(), {"id": "tests", "tail": long})
     assert raw.startswith("Output of `tests`:")  # nothing was scripted: the raw output stands
 
@@ -406,7 +364,8 @@ def test_a_nightly_failure_gets_one_issue_which_closes_when_the_check_passes(wor
     night(world)
     assert issue["state"] == "closed"
     assert "`slow` passes again on `trunk`." in world.hub.said(issue["number"])
-    assert not world.store.marks("nightly-issue:")
+    assert not world.store.db.execute(
+        "SELECT key FROM marks WHERE key LIKE 'nightly-issue:%'").fetchall()
 
 
 def test_a_check_that_constrains_nothing_is_reported_by_the_nightly_audit(world):
@@ -450,8 +409,6 @@ def test_last_weeks_report_is_posted_once_on_a_pinned_issue(world):
 
 def test_the_report_counts_what_merged_what_it_cost_and_how_the_daemon_ran(world):
     world.agents.builds = [write({"src/calc/cube.sh": "cube() { echo 0; }\n"}), GOOD]
-    world.agents.has_credit = True
-    world.agents.agy_quota = lambda: USED_UP
     world.run()
     assert world.state().state == st.MERGED
     # The gate's records, as the real gate writes them beside the daemon's state.
@@ -461,7 +418,7 @@ def test_the_report_counts_what_merged_what_it_cost_and_how_the_daemon_ran(world
     world.store.incident("intervention", "daemon retry")
     world.store.sample("fix", "cube", 100, "fine")
     # A review cut off by a stop gave no review, so it is not counted as one.
-    world.store.start_run("fix", "cube", "cube", "review", 1, "claude-api", "sonnet")
+    world.store.start_run("fix", "cube", "cube", "review", 1, "agy", "gemini-4-neon-high")
     world.store.interrupt_runs()
     world.daemon.post_report(week_of(time.time()), until=time.time() + 5)
     world.daemon.flush()
@@ -469,10 +426,10 @@ def test_the_report_counts_what_merged_what_it_cost_and_how_the_daemon_ran(world
     assert body.startswith(f"## Week {week_of(time.time())} so far")
     assert "No feature landed." in body  # a component merged; no request was accepted
     assert "| opus | 1 | 0% | 2.0 |" in body  # refused once, then merged on the retry
-    assert "Reviews by a model from the builder's vendor: 1 of 1 (100%)" in body
+    assert "Reviews: 1." in body
     assert "Spot checks at Gate 2: 1 looked at, 0 marked as a problem" in body
     assert "The daemon started 1 time(s)" in body and "by hand to move work on: 1." in body
-    assert "| review | 2 |" in body and "$0.40 |" in body
+    assert "| review | 2 |" in body
     assert "1 component(s) merged; 1 on the checks and the reviewer alone (100%)" in body
 
 

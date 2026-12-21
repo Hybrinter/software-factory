@@ -42,6 +42,6 @@ body:
     attributes:
       label: Target
       description: Which target in factory.yaml this is for.
-      options: [quadlab, rootlab, statlab, factory]
+      options: [quadlab, factory, pact-factory]
     validations:
       required: true

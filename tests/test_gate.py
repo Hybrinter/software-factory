@@ -14,10 +14,10 @@ import pytest
 
 from conftest import A1_CHECK, A2_CHECK, CONTRACT, CUBE, Fixture, Symlink, plan_yaml
 from factory import audit
-from factory.brief import brief_for
 from factory.contract import load_contract
 from factory.gate import State, evaluate_brief, evaluate_component, evaluate_trunk
 from factory.runner import CheckCache, Outcome, PodmanRunner
+from local import brief_for
 
 
 def judge(fx: Fixture, head: str, *, base: str | None = None, approved: bool = False,

@@ -1,5 +1,0 @@
-# The environment the gate runs this repository's checks in. It is built only from
-# protected files, with the network; the checks themselves run with no network.
-FROM docker.io/library/rust:1.83-slim
-RUN rustup component add clippy rustfmt
-ENV CARGO_TERM_COLOR=never CARGO_TARGET_DIR=/tmp/target CARGO_NET_OFFLINE=true

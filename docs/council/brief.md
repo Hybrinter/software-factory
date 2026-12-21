@@ -11,7 +11,7 @@ Theo Browne's `council` skill (see section 7), adapted from code review to desig
 
 This replaces an earlier council (November 2026) that designed a factory for one product. The
 owner deleted those designs to start over. Do not read them, including from git history. The
-earlier brief is kept at `docs/council/archive/2026-11-23-pact-brief.md` as background on the
+earlier brief is kept at `docs/council/archive/2026-11-23-pact-brief.md` (Git tag `archive/phases-0-5`) as background on the
 owner and on one related project they may use this factory for. Where it conflicts with this
 brief, this brief wins. Do not assume its decisions (model routing, $8k API budget, Python-only,
 flight-grade process) still hold; if one matters to your design, ask about it.
@@ -48,7 +48,7 @@ flight-grade process) still hold; if one matters to your design, ask about it.
 ## 3. What the chair reads as fixed
 
 1. **Base it on OFS, then deviate.** Start from Warp's Open Factory Spec
-   (`docs/council/references/open-factory-spec.md`, then the primary sources it lists). Keep what
+   (`docs/council/references/open-factory-spec.md` at the Git tag `archive/phases-0-5`, then the primary sources it lists). Keep what
    fits, change what does not, and say which is which.
 2. **Small team, large changes.** A handful of engineers. The unit of human intent is a large
    change ("bold feature implementations or changes"), not a ticket. Agents decompose it.

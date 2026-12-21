@@ -1,7 +1,11 @@
 # Phase 4: unattended operation
 
+> **Finished.** This phase's exit test, scenarios, fixtures and recorded results were removed
+> from the tree once it passed. They are at the Git tag `archive/phases-0-5`; where this page names a
+> script or result that is not here, look there.
+
 Phase 4 of the build plan (design section 3): the daemon runs as a service, picks up where
-it was after being stopped, falls back to the API credit when a usage window is used up,
+it was after being stopped,
 runs a nightly stage and posts a weekly report. The exit test is that the daemon is killed
 and the machine restarted in the middle of a feature and the work resumes with no duplicate
 pull request and nothing lost, and that a week then passes with no manual intervention.
@@ -56,24 +60,21 @@ The rest follows from those:
   owner is told on the request. GitHub or the network being away is not blamed on any
   request: the loop waits and tries again.
 
-### The API credit
+### Long check output
 
-A third harness, `claude-api`, runs `claude -p --bare` with the Console API key and never the
-subscription's token. Two things use it, both set in `factory.yaml`:
+When a failed check printed more than 4,000 bytes, a small Gemini model reduces the output to
+what failed before it goes to the builder. The end of the raw output is always attached, and is
+all the builder gets when Google's window is used up. Reviews wait for that window too.
 
-- **Review fallback.** The reviewer is a Gemini model. When Google's queue is parked for at
-  least `fallback_after_minutes` more, a Claude model reviews on the credit instead. The review
-  says in its first line that it is a same-vendor review and carries a hidden marker. A
-  repository whose contract sets `strict_cross_vendor: true` never falls back, and its gate
-  does not count a same-vendor review if one is posted.
-- **Condensing logs.** When a failed check printed more than 4,000 bytes, a small model
-  reduces the output to what failed before it goes to the builder. The end of the raw output
-  is always attached. Without the credit a small Gemini model does this; failing that the
-  builder gets the raw end.
+Until December 2026 both fell back to a monthly API credit that came with the owner's plan. The
+results below are from that time.
 
-`api_credit.monthly_usd` is a limit the daemon keeps by adding up what the CLI reports each
-run cost. When it is reached, or the API says the credit is spent, the `claude-api` queue is
-parked until the first of next month and reviews wait for Google as before.
+### Several things at once
+
+`concurrency` in `factory.yaml` is how many pieces of work go at the same time: components that
+do not depend on each other, or separate requests. More finishes sooner and uses up the plans'
+windows faster. A target taken out of `factory.yaml` keeps its records; its unfinished work
+waits, and is reported once at each start.
 
 ### The nightly stage
 
@@ -97,7 +98,7 @@ the gate's records, with no model. Its sections:
 | What merged without you | Components merged on the checks alone and on your review, and why the others waited |
 | What got past the checks | Spot-check ticks at Gate 2 and escaped defects |
 | Builders | Per model: merged, passed first time, attempts and share of Claude's weekly window per component |
-| Quota | Per stage: runs, time, both vendors' weekly windows, API credit; hours parked; same-vendor reviews |
+| Quota | Per stage: runs, time, both vendors' weekly windows; hours parked |
 | Check health | Per check: runs, failures, time, and "flaky" when one tree gave both results |
 | How the factory ran | Daemon starts, runs cut off, errors, outages, and things done by hand |
 
@@ -181,8 +182,7 @@ agent configuration files).
 
 `CODEOWNERS` names the owner for every path.
 
-**This is not applied yet.** It needs the owner's token, and it should be applied only after
-this phase is on `main`, because the gate reads the contract from `main`. Once it is applied:
+It is applied, so:
 
 - Nothing reaches `main` unless the daemon is running, because only the gate can report the
   required check. If the factory is broken, disable `factory-trunk` in the repository's
@@ -391,9 +391,8 @@ figure to trust; the daemon's count is a lower bound.
 
 - **The week has not run.** The loop has been left running. Whether it needs anyone is what
   the first weekly report says.
-- **The daemon does one thing at a time.** While the nightly stage runs, requests wait. For
-  this repository that is about twenty-five minutes a night.
-- **The credit count is a lower bound**, as above.
+- **Upkeep waits for a quiet moment.** The nightly stage, the weekly report and changes you
+  make yourself are taken up only when no request can move.
 - **A message that cannot be sent is given up after 20 tries** and recorded as an incident.
   The state it reported is still saved.
 - **A stop during a merge is settled from the gate's records.** If the records file is lost as
@@ -409,10 +408,7 @@ figure to trust; the daemon's count is a lower bound.
 
 ## Not in phase 4
 
-- The ruleset on `main` is defined and not applied.
 - The gate still runs as the daemon's Linux user. The design gives the gate its own user, so
   that the daemon cannot read the gate App's key. That is not built.
-- Using the API credit for builds. The design mentions Sonnet builds on leftover credit;
-  only reviews and log condensing use it.
 - Updating the installed copy automatically, by design.
 - Type checking as a check on this repository.

@@ -1,5 +1,9 @@
 # Phase 2: one dark component
 
+> **Finished.** This phase's exit test, scenarios, fixtures and recorded results were removed
+> from the tree once it passed. They are at the Git tag `archive/phases-0-5`; where this page names a
+> script or result that is not here, look there.
+
 The exit test for phase 2 of the build plan (design section 3): builders and a reviewer, run by
 a daemon, on ten hand-planned components in two languages.
 
@@ -59,9 +63,7 @@ anyone.
 Outside the test, the daemon is driven the same way:
 
 ```sh
-uv run factory daemon add --target quadlab --slug <slug>   # a feature whose brief has merged
 uv run factory daemon run --until-idle
-uv run factory daemon status --report
 ```
 
 ## Result on 2026-12-16

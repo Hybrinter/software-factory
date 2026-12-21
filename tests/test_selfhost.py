@@ -17,6 +17,18 @@ def contract():
     return load_contract((ROOT / ".factory/repo.yaml").read_bytes())
 
 
+def loaded_at_start(module: str) -> set[str]:
+    """The factory's modules that `module` imports at its top level."""
+    tree = ast.parse((ROOT / "src/factory" / f"{module}.py").read_text(encoding="utf-8"))
+    names = set()
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module == "factory":
+            names |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("factory."):
+            names.add(node.module.split(".")[1])
+    return names
+
+
 def imported_by(module: str, seen: set[str] | None = None) -> set[str]:
     """Every module of the factory that `module` loads, directly or through another,
     wherever in the file the import is written."""
@@ -44,7 +56,11 @@ def test_everything_the_gate_runs_waits_for_the_owner():
     """The gate decides merges. Its own code, and every module it loads, must never
     merge on the checks alone: a change there could weaken the checks that admit it."""
     rules = contract()
-    kernel = imported_by("service") | imported_by("gate") | {"cli", "sandbox", "agents", "proxy"}
+    # The daemon runs the gate as `python -m factory.cli gate`, so whatever the command
+    # line loads at its start runs with the gate's identity too.
+    kernel = set().union(*(imported_by(m) for m in ("service", "gate", "agents", "proxy")),
+                         *(imported_by(m) for m in loaded_at_start("cli")), {"cli"})
+    assert "reviewing" in kernel  # what the reviewer is told
     for module in sorted(kernel):
         assert rules.review_reason(f"src/factory/{module}.py") == OWNER_ONLY, module
     assert "daemon" not in kernel  # the gate does not depend on the code it judges for
@@ -52,7 +68,7 @@ def test_everything_the_gate_runs_waits_for_the_owner():
 
 def test_the_daemons_own_code_can_merge_on_the_checks():
     rules = contract()
-    for module in ("daemon", "store", "upkeep"):
+    for module in ("daemon", "building", "sides", "store", "upkeep"):
         rule = rules.automerge_rule(f"src/factory/{module}.py")
         assert set(rule.needs) == {"static", "test", "property"}
         assert rules.review_reason(f"src/factory/{module}.py") is None  # `props` covers it
@@ -116,11 +132,11 @@ def test_the_factory_is_a_target_with_its_own_trunk_and_rulesets():
     assert (ROOT / "CODEOWNERS").read_text().split() == ["*", f"@{target.owners[0]}"]
 
 
-def test_the_credit_and_the_unattended_settings_are_read():
+def test_the_routes_and_the_unattended_settings_are_read():
     config = load_config(ROOT / "factory.yaml")
-    assert config.routes["review.fallback"].harness == "claude-api"
-    assert config.routes["condense"].harness == "claude-api"
-    assert config.routes["condense.fallback"].harness == "agy"
+    assert {route.harness for route in config.routes.values()} == {"claude", "agy"}
+    # The Pro plan does not include Fable.
+    assert not any("fable" in model for route in config.routes.values()
+                   for model in route.models)
     assert config.routes["review"].harness == "agy"  # the usual reviewer is not Claude
-    assert 0 < config.credit_monthly_usd <= 100 and config.review_fallback
     assert 0 <= config.nightly_hour < 24 and config.report_label == "factory-report"

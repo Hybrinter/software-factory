@@ -454,15 +454,6 @@ class Store:
                 "seconds = ? - started_at WHERE finished_at IS NULL", (now, now))
         return cut
 
-    def credit_spent(self, since: float) -> float:
-        """What runs on the API credit have cost since `since`, by the CLI's own count."""
-        with self._lock:
-            row = self.db.execute(
-                "SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM runs "
-                "WHERE harness = 'claude-api' AND started_at >= ?", (since,)
-            ).fetchone()
-        return float(row["spent"])
-
     # -- parking -------------------------------------------------------------------
     def park(self, vendor: str, until: float, reason: str) -> None:
         with self.atomic():
@@ -537,13 +528,6 @@ class Store:
             self.db.execute("UPDATE outbox SET done_at = ?, result = ? WHERE id = ?",
                             (time.time(), result, item.id))
 
-    def sent(self, since: float = 0.0) -> list[dict]:
-        with self._lock:
-            rows = self.db.execute(
-                "SELECT * FROM outbox WHERE created_at >= ? ORDER BY id", (since,)
-            ).fetchall()
-        return [dict(r) for r in rows]
-
     def table(self, name: str) -> list[dict]:
         """Every row of one table as it is stored, times included, for the reports."""
         if name not in ("requests", "components", "decisions"):
@@ -565,14 +549,6 @@ class Store:
             else:
                 self.db.execute("INSERT OR REPLACE INTO marks VALUES (?, ?, ?)",
                                 (key, value, time.time()))
-
-    def marks(self, prefix: str) -> dict[str, str]:
-        with self._lock:
-            rows = self.db.execute(
-                "SELECT key, value FROM marks WHERE key LIKE ? ORDER BY key",
-                (prefix.replace("%", "") + "%",),
-            ).fetchall()
-        return {r["key"]: r["value"] for r in rows}
 
     def sample(self, target: str, slug: str, pr: int, answer: str) -> None:
         """What the owner ticked for a sampled pull request at Gate 2."""
