@@ -1,0 +1,418 @@
+version: 1
+slug: make-landing-auto-take-83
+kind: feature
+request: 83
+title: 'Make landing: auto take effect'
+summary: 'The gate will count each target''s consecutive clean acceptances and, when the trunk''s
+  contract says `landing: auto` and the count is at least ten, merge a green feature or refactor acceptance
+  without your approval. In every other case it waits as today: `landing: approve`, an analysis, a
+  count under ten, or a record it could not read. Changed in this revision: under `landing: auto`
+  the gate reports `factory/gate` as success on an acceptance pull request only when it is about to
+  merge it (the record is earned, or an owner approved the head commit). Otherwise it reports `action_required`
+  with the reason in the check''s title, so the relaxed ruleset cannot be used to merge by hand. The
+  evidence report is still written, and the daemon still tells you it is ready; `daemon-landing` needs
+  no code for that, because the gate''s verdict stays green and only the reported check is held. Under
+  `landing: approve` the check is reported exactly as today. The evidence report states which case
+  applied and the count; the weekly report gets a per-target table; `factory rulesets` drops the owner-review
+  rule on the trunk only when the trunk''s contract on GitHub says `auto`, and still needs `GH_OWNER_TOKEN`.
+
+
+  The records needed do not exist yet. Today only a merged acceptance and a `problem` tick are written
+  down; a rejected acceptance, a revert and an owner-filed `escaped` issue are recorded nowhere. Proposal,
+  built here: at every acceptance decision the gate looks at GitHub (closed acceptance pull requests,
+  `escaped` issues, ticked samples) and at the trunk''s history (revert commits), and appends one
+  `kind: landing` entry per new event to its own `gate-records.jsonl`. The count is the number of
+  merged acceptances after the newest such entry. Four of the six component pull requests (`gate.py`,
+  `service.py`, `evidence.py`, `rulesets.py`) are `needs: [owner]` and will wait for your review.
+  Not built: any change to `factory.yaml`, `.factory/`, `CODEOWNERS`, `ops/` or the design document,
+  and no refresh of the record between acceptances. To stay within eight rows, the new row A9 replaces
+  A2 (the truth table of the pure rule); A4 and A9 cover the same cases through the gate itself.
+
+  '
+interfaces: "All times are strings that `time.strptime(text, \"%Y-%m-%dT%H:%M:%S%z\")` reads (the\
+  \ gate's own format, GitHub's `...Z`, git's `%cI`).\n\n### `src/factory/gate.py` (component `track-record`)\n\
+  \n```python\nLANDING_NEEDED = 10\nLANDING_RESETS = (\"rejected\", \"reverted\", \"escaped\", \"\
+  problem\")\n\n@dataclass(frozen=True)\nclass Standing:\n    clean: int                 # merged\
+  \ acceptances after the newest reset\n    needed: int = LANDING_NEEDED\n    reset: dict | None =\
+  \ None  # the newest reset entry, or None\n    @property\n    def earned(self) -> bool   # clean\
+  \ >= needed\n\ndef standing(records: list[dict], target: str | None = None, needed: int = LANDING_NEEDED)\
+  \ -> Standing\ndef lands_without_owner(landing: str, plan_kind: str, record: Standing) -> bool\n\
+  ```\n\n`standing` reads gate-record dictionaries and never raises. With `target` given, only entries\
+  \ whose `\"target\"` equals it are read.\n- An acceptance is an entry with `kind == \"acceptance\"\
+  `, `merged is True`, `state == \"green\"`. Several entries with the same `pr` count once, at the\
+  \ earliest time.\n- A reset is an entry with `kind == \"landing\"` and `event` in `LANDING_RESETS`.\n\
+  - Entries are ordered by `at`. `clean` is the number of acceptances strictly later than the newest\
+  \ reset (all of them if there is none). At equal times the reset is the later one. An acceptance\
+  \ whose `at` is missing or unreadable is not counted; a reset whose `at` is missing or unreadable\
+  \ is the newest, so `clean == 0`.\n\n`lands_without_owner` is True only when `landing == \"auto\"\
+  `, `plan_kind in (\"feature\", \"refactor\")` and `record.earned`.\n\n### Landing entries in `gate-records.jsonl`\n\
+  \n`{\"at\": <when it happened>, \"seen\": <when the gate saw it>, \"repo\": ..., \"target\": ...,\
+  \ \"kind\": \"landing\", \"event\": \"rejected\"|\"reverted\"|\"escaped\"|\"problem\", \"ref\":\
+  \ str, \"slug\": str | None}`\n\n### `src/factory/service.py` (component `gate-landing`)\n\n```python\n\
+  def GateService.observe(self) -> list[dict]\n```\nAppends (with `self.append`) one landing entry\
+  \ for each event below that has no entry with the same `event` and `ref` in `self.records()`, and\
+  \ returns the entries it appended. It reads only `self.github.pages(path)` with exactly the two\
+  \ paths `/pulls?state=closed&base=<trunk>` and `/issues?state=all&labels=escaped`, the git repository\
+  \ `self.mirror`, `self.config` and the records file under `self.state`. A GitHub or git error is\
+  \ raised to the caller, with nothing appended.\n- `rejected`: a listed pull request with `base.ref`\
+  \ equal to the trunk, `self.config.slug_of(head.ref)` not None and `merged_at` None. `ref` is `\"\
+  #<number>\"`, `at` its `closed_at`, `slug` the slug.\n- `problem`: a listed pull request of the\
+  \ same shape with `merged_at` set, for each sample that `evidence.sample_answers(body)` gives as\
+  \ `problem`. `ref` is `\"#<acceptance>:#<sampled>\"`, `at` the time of observation.\n- `escaped`:\
+  \ a listed issue without a `pull_request` key. Let N be every number written `#<digits>` in its\
+  \ title and body. It counts for this target if N holds the `pr` of an entry of this target, or if\
+  \ N holds no `pr` of any entry of this repository under another target. `ref` is `\"#<number>\"\
+  `, `at` its `created_at`, `slug` None.\n- `reverted`: a commit reachable from `refs/heads/<trunk>`\
+  \ in `self.mirror` whose message contains `This reverts commit ` followed by 7 to 40 hex digits.\
+  \ `ref` is the reverting commit's full id, `at` its committer date (`%cI`), `slug` None.\n\n`GateService.handle(number,\
+  \ merge=True)` keeps its signature and its collaborators: `self.github.pull`, `self.decide(pull)\
+  \ -> (target, verdict, head, approved)`, `self.github.report_check(name, sha, conclusion, title,\
+  \ summary)`, `self.write_report`, `self.record`, `self.github.merge(number, head) -> (bool, str)`.\
+  \ For any pull request that is not an acceptance, and for an acceptance whose verdict is pending,\
+  \ nothing changes. For an acceptance pull request whose verdict is not pending it now does this,\
+  \ in this order:\n1. calls `self.observe()`; an exception is caught and kept as text;\n2. reads\
+  \ `landing` from the contract at `refs/heads/<base ref>` in `self.mirror` (`\"approve\"` if missing\
+  \ or invalid) and the plan's kind from the head commit (`\"analysis\"` if unreadable);\n3. builds\
+  \ `{\"mode\": landing, \"alone\": bool, \"clean\": int, \"needed\": int, \"reset\": dict | None,\
+  \ \"hold\": str | None}`, plus `\"error\": str` when step 1 failed. `alone` is True only when the\
+  \ verdict is green, step 1 did not fail and `lands_without_owner(...)` is True on `standing(self.records())`.\
+  \ `hold` is None unless the mode is `auto`, the verdict is green, `approved` is False and `alone`\
+  \ is False; then it is the first of these that applies:\n   - the plan is an analysis: `an analysis\
+  \ never lands automatically; waiting for the owner's approval`\n   - step 1 failed: `the landing\
+  \ record could not be read; waiting for the owner's approval`\n   - otherwise: `{clean} clean acceptances\
+  \ out of the {needed} needed; waiting for the owner's approval`\n4. reports the check once with\
+  \ `self.github.report_check(CHECK_NAME, head, conclusion, title, summary)`. With `hold` None the\
+  \ three arguments are today's: `CONCLUSIONS[verdict.state]`, `f\"{verdict.state.value}: {verdict.title}\"\
+  `, `verdict.markdown()`. With `hold` set, the conclusion is `\"action_required\"`, the title is\
+  \ `f\"review: {hold}\"`, and the summary is `hold`, a blank line, then `verdict.markdown()`. The\
+  \ verdict itself is not changed: `handle` still returns it with `state is State.GREEN`, and the\
+  \ records keep `\"state\": \"green\"`. The daemon reads that state, so it tells the owner the evidence\
+  \ report is ready exactly as today;\n5. writes the evidence report as today, passing the dictionary\
+  \ to `evidence.report(landing=...)` through `write_report`. It is written in every case of step\
+  \ 3, held or not;\n6. merges when the verdict is green, `merge` is True and (`approved` or `alone`);\
+  \ otherwise leaves the pull request open;\n7. writes the dictionary under `\"landing\"` in each\
+  \ record it appends for this pull request.\n\nThe conclusion does not depend on the `merge` argument.\
+  \ Under mode `approve` the check is `success` on a green unapproved acceptance, as today.\n\n###\
+  \ `src/factory/evidence.py` (component `evidence-landing`)\n\n`report(..., archive: str | None =\
+  \ None, landing: dict | None = None) -> str`. With `landing` None or `landing[\"mode\"] != \"auto\"\
+  ` the text is byte-identical to today's. Keys other than those named here are ignored (`hold` may\
+  \ be absent). With mode `auto`, one paragraph follows the opening paragraphs, the first of these\
+  \ that applies:\n- `alone` true: the sentence \"Approving this pull request accepts the ...; the\
+  \ gate then merges it.\" is left out, and the paragraph is ``**Landing.** The gate lands this without\
+  \ your approval: the contract on the trunk says `landing: auto`, and the record is {clean} consecutive\
+  \ clean acceptances ({needed} needed).``\n- `plan.kind == \"analysis\"`: `**Landing.** An analysis\
+  \ never lands automatically; this waits for your approval.`\n- `error` present: `**Landing.** The\
+  \ gate could not read the landing record ({error}), so this waits for your approval.`\n- `clean\
+  \ < needed`: ``**Landing.** The contract on the trunk says `landing: auto`, but the record is {clean}\
+  \ clean acceptances out of the {needed} needed, so this waits for your approval.`` With a `reset`,\
+  \ followed by ` The count last started again at {at}: {event} ({ref}).`\n- otherwise: `**Landing.**\
+  \ The record is {clean} consecutive clean acceptances ({needed} needed), but not every condition\
+  \ for acceptance holds, so nothing lands.`\n\n### `src/factory/rulesets.py` (component `rulesets-landing`)\n\
+  \n```python\ndef definitions(target: RepoConfig, gate_app_id: int, landing: str = \"approve\") ->\
+  \ list[dict]\ndef trunk_landing(target: RepoConfig, client) -> str\ndef apply(target: RepoConfig,\
+  \ owner_token: str) -> list[str]   # signature unchanged\n```\n`definitions` with `landing == \"\
+  auto\"` differs from today's result only in the trunk ruleset's `pull_request` parameters: `required_approving_review_count`\
+  \ 0 and `require_code_owner_review`, `dismiss_stale_reviews_on_push`, `require_last_push_approval`\
+  \ False. Any other value gives today's result.\n`trunk_landing` calls `client.request(\"GET\", \"\
+  /contents/.factory/repo.yaml?ref=<trunk>\")` once and returns `\"auto\"` only when the status is\
+  \ 200, the base64 `content` parses with `load_contract` and its `landing` is `auto`. Every other\
+  \ outcome returns `\"approve\"`; it never raises for a bad answer.\n`apply` reads `trunk_landing`\
+  \ with the owner's client, applies `definitions(..., landing)`, and adds a last line: `landing:\
+  \ auto on <trunk>: the trunk ruleset does not require the owner's review` or `landing: approve on\
+  \ <trunk>: the trunk ruleset requires the owner's review`. `factory rulesets --target T` is unchanged:\
+  \ without `GH_OWNER_TOKEN` it prints why and exits 1.\n\n### `src/factory/report.py` (component\
+  \ `weekly-landing`)\n\n`measure(...)` gains the key `\"landing\"`: `{target: {\"clean\": int, \"\
+  needed\": int, \"earned\": bool}}` for every name in `targets`, from `gate.standing(records, target)`\
+  \ over all the records given, not only the week's. `weekly(...)` gains a section headed `### Landing`\
+  \ with the table header `| Target | Consecutive clean acceptances | Automatic landing |` and one\
+  \ row per target: ``| `fix` | 12 | earned |`` or ``| `fix` | 7 | not yet: 10 needed |``.\n\n###\
+  \ `src/factory/landing.py` (component `daemon-landing`)\n\n`LandingSteps.landed(request, pull)`\
+  \ keeps its signature. It asks `hub.approved(request.acceptance_pr, pull[\"head\"], target.owners)`.\
+  \ If True, nothing changes. If False, it records no `gate2` touch, and the message to the owner\
+  \ is ``Landed on `<trunk>` by #<n> without your approval (`landing: auto`). It took <k> action(s)\
+  \ from you: <kinds>.`` Everything else (samples, closing the request, state `done`) is as today.\
+  \ `acceptance_step` is not changed: a held check comes with a green, unmerged verdict, which it\
+  \ already answers by telling the owner the evidence report is on the pull request.\n\n### For the\
+  \ check author\n\n`tests/conftest.py` gives the `fx` fixture (a git repository with a contract on\
+  \ `trunk`; `fx.commit(branch, parent, files, message)`; `fx.repo` is a `factory.git.Repo`), and\
+  \ `tests/fakes.py` gives `World`, `FakeHub` and `TARGET` (name `fix`, trunk `trunk`, feature prefix\
+  \ `feat/`). A `GateService` can be made without GitHub as `GateService.__new__(GateService)` with\
+  \ `config`, `state` (a directory), `mirror`, `runners = []` and `github` set by hand, and `decide`,\
+  \ `observe` or `write_report` replaced on the instance. `State` and `Verdict` are in `factory.gate`;\
+  \ `CHECK_NAME` and `CONCLUSIONS` in `factory.service`.\n"
+questions:
+- question: Which reverts start the count again?
+  options:
+  - Any commit on the trunk that says 'This reverts commit ...'
+  - Only a revert of an accepted feature's merge commit or head
+  default: Any commit on the trunk that says 'This reverts commit ...'
+- question: Several targets share one GitHub repository. Which target does an `escaped` issue count
+    against?
+  options:
+  - The target whose pull request it names by number; every target on the repository if it names none
+  - Every target on the repository, always
+  default: The target whose pull request it names by number; every target on the repository if it
+    names none
+- question: Does history from before this feature count?
+  options:
+  - 'Yes: past acceptances in the gate''s records count, and past rejections, reverts and escaped
+    issues found on GitHub and in git are placed at their own dates'
+  - 'No: every target starts from 0 when this lands'
+  default: 'Yes: past acceptances in the gate''s records count, and past rejections, reverts and escaped
+    issues found on GitHub and in git are placed at their own dates'
+- question: Does an accepted analysis count as one of the ten?
+  options:
+  - 'Yes: every acceptance you approved counts; past gate records do not say what kind each was'
+  - 'No: only features and refactors, counted from now on'
+  default: 'Yes: every acceptance you approved counts; past gate records do not say what kind each
+    was'
+- question: The plan may hold eight rows and you asked for one more. Which row gives way?
+  options:
+  - Drop A2 (the table of the pure rule lands_without_owner); A4 and A9 test the same cases through
+    the gate
+  - Keep A2 and fold the check's conclusion into A4, rewriting A4's check
+  default: Drop A2 (the table of the pure rule lands_without_owner); A4 and A9 test the same cases
+    through the gate
+assumptions:
+- A rejection is an acceptance pull request closed without merging. A brief sent back for revision,
+  or a gate that fails the finished feature, is not a rejection.
+- A `problem` tick starts the count again from the moment the gate first sees it, not from the date
+  of the pull request it is on. A tick older than this feature therefore restarts the count once.
+- After an automatic landing you can still tick `problem` on the landed pull request; the gate reads
+  it at the next acceptance decision. The daemon opens its `escaped` issue only for ticks present
+  when it sees the merge, as today.
+- The record is refreshed at each acceptance decision only. The weekly report shows the count as of
+  the gate's last look.
+- 'Under `landing: approve` the gate still observes and records events, so the count is ready when
+  you switch. Merging, the check, the evidence report and the messages to you are unchanged.'
+- The `landing` value is read from the trunk (the pull request's base), never from the feature branch.
+- 'The weekly report says `earned` from the record alone; it does not read the contract, so it does
+  not say whether `landing: auto` is switched on.'
+- 'If the gate cannot observe (GitHub unreachable, missing permission), nothing lands without you
+  and, under `landing: auto`, the check is held.'
+- '`factory init` also calls `rulesets.apply`; a repository with no contract on its trunk gets the
+  owner-review rule as today.'
+- 'A held check changes only what is reported to GitHub (conclusion, title, summary). The gate''s
+  verdict and its record stay `green`, so the daemon''s existing message (''the evidence report is
+  on #n: approve it to land'') is sent unchanged and `acceptance_step` needs no code.'
+- 'Under `landing: auto` the check''s conclusion does not depend on `--no-merge`: an approved or earned
+  acceptance is reported as success even when the gate was told not to merge.'
+- 'Under `landing: auto`, your approval of the head commit releases the check for any kind, including
+  an analysis, and the gate then merges as today.'
+- A failed or pending acceptance verdict is reported as today under either mode; only a green one
+  can be held.
+components:
+- name: track-record
+  paths:
+  - src/factory/gate.py
+  rows:
+  - A1
+  purpose: The counting rule and the rule for landing without the owner, as pure functions over gate
+    records.
+  class: routine
+- name: evidence-landing
+  paths:
+  - src/factory/evidence.py
+  rows:
+  - A5
+  purpose: The evidence report says whether the feature lands without the owner and on what record.
+  class: routine
+- name: gate-landing
+  paths:
+  - src/factory/service.py
+  rows:
+  - A3
+  - A4
+  - A9
+  purpose: 'The gate records rejections, reverts, escaped issues and problem ticks, merges an earned
+    acceptance without approval, and under landing: auto holds the factory/gate check on every acceptance
+    it is not about to merge.'
+  depends_on:
+  - track-record
+  - evidence-landing
+  class: routine
+- name: rulesets-landing
+  paths:
+  - src/factory/rulesets.py
+  rows:
+  - A7
+  purpose: 'factory rulesets drops the trunk''s owner-review rule only when the trunk''s contract
+    says landing: auto.'
+  class: routine
+- name: weekly-landing
+  paths:
+  - src/factory/report.py
+  rows:
+  - A6
+  purpose: The weekly report shows each target's clean count and whether it has earned automatic landing.
+  depends_on:
+  - track-record
+  class: routine
+- name: daemon-landing
+  paths:
+  - src/factory/landing.py
+  rows:
+  - A8
+  purpose: The daemon closes a request that landed without approval and does not count it as an owner
+    touch.
+  class: routine
+acceptance:
+- row: A1
+  kind: exact
+  statement: The count of clean acceptances is the number of merged acceptances after the newest rejection,
+    revert, escaped issue or problem sample. Ten with no such event after them is earned; nine is
+    not; each of the four kinds of event, placed after ten acceptances, returns the count to 0; and
+    two more acceptances after it make the count 2.
+  threshold: 'exact: counts 10, 9, 0 and 2; earned at 10 and above only'
+  source: the request (ten; one event starts the count again)
+  asserts: standing() on synthetic acceptance lists gives clean 9/10/11 with earned False/True/True
+    (unmerged entry uncounted), clean 0 after each of four reset events and 2 after two more, unearned;
+    multi-reset case gives clean 2, reset event "escaped"; events equal LANDING_RESETS.
+  staged: specs/make-landing-auto-take-83/acceptance/test_a1_clean_count.py.staged
+  sha256: f455c5ee936a65dfc7dde4a227d445e712390c86fadb575e889bf639aea434d1
+  final: tests/acceptance/test_a1_clean_count.py
+  component: track-record
+  check: tests
+- row: A3
+  kind: exact
+  statement: 'GateService.observe appends exactly one landing entry for each of: an acceptance pull
+    request closed without merging, a revert commit on the trunk, an escaped issue, and a problem
+    tick in a merged acceptance pull request. A second call on the same GitHub and git state appends
+    none. An escaped issue that names only a pull request recorded for another target on the same
+    repository is not counted.'
+  threshold: 'exact: 4 entries on the first call, 0 on the second, 0 for the other target''s issue'
+  source: the request (say what to record); the attribution rule is a default chosen here
+  asserts: 'With stubbed pulls/issues and a revert commit, first observe() adds 4 landing entries,
+    second adds 0; stored keys are rejected #10, problem #11:#42, escaped #20, reverted sha; none
+    for #21; checks repo, target, timestamps, slugs alpha/None.'
+  staged: specs/make-landing-auto-take-83/acceptance/test_a3_observed_events.py.staged
+  sha256: 7ac73d074f2280e5bd1565cc2ce1a7e37cc9d2b80c239c651c6581b70de0295f
+  final: tests/acceptance/test_a3_observed_events.py
+  component: gate-landing
+  check: tests
+- row: A4
+  kind: exact
+  statement: 'On a green, unapproved acceptance of a feature, GateService.handle calls merge once
+    when the trunk''s contract says landing: auto and the records hold 10 clean acceptances. It calls
+    merge 0 times when the records hold 9, when the contract says landing: approve, when the plan
+    is an analysis, and when observe raises. Each record it appends carries the landing dictionary
+    with the count.'
+  threshold: 'exact: 1 merge call in the first case, 0 in each of the other four'
+  source: the request
+  asserts: gate.handle(200) with stubbed green decision calls merge once for auto contract with 10
+    seeded acceptances, zero times for 9, approve, analysis, or observe error; PR records' landing
+    has expected clean, mode, alone, and error case has truthy error.
+  staged: specs/make-landing-auto-take-83/acceptance/test_a4_gate_lands_alone.py.staged
+  sha256: 9b61b7189fbf2d0d70783c0c69ae808eceaae9da2f4d59f66176ab1ff0c30ad8
+  final: tests/acceptance/test_a4_gate_lands_alone.py
+  component: gate-landing
+  check: tests
+- row: A5
+  kind: exact
+  statement: 'The evidence report, given a landing dictionary with mode auto, holds the sentence for
+    its case with the numbers: lands without your approval with ''12 consecutive clean acceptances
+    (10 needed)'', or ''7 clean acceptances out of the 10 needed'' and waits. With mode approve, or
+    no dictionary, the report is byte-identical to the one written without the argument.'
+  threshold: exact text as in Interfaces; byte-identical under approve
+  source: the request (says it landed without me and on what record; n of ten; approve unchanged)
+  asserts: evidence.report output with landing=None or approve mode (clean 12) equals the no-landing
+    baseline; auto alone (12 of 10) contains an exact Landing sentence and lacks the approval phrase;
+    auto waiting (7 of 10) contains its sentence plus approval sentence.
+  staged: specs/make-landing-auto-take-83/acceptance/test_a5_evidence_landing.py.staged
+  sha256: abbc93d46b342d8aad43db1078419bd335ace14d6d6fd2a7f2ae38cf01a67c83
+  final: tests/acceptance/test_a5_evidence_landing.py
+  component: evidence-landing
+  check: tests
+- row: A6
+  kind: exact
+  statement: 'The weekly report has a Landing section with one row per target giving its consecutive
+    clean acceptances and ''earned'' or ''not yet: 10 needed''. For two targets with 12 and 7 clean
+    acceptances, measure gives clean 12, earned True and clean 7, earned False.'
+  threshold: exact rows and numbers
+  source: the request
+  asserts: With 12 alpha and 7 beta merged green acceptances, report.measure's landing equals alpha
+    clean 12 earned True, beta clean 7 earned False, needed 10; weekly text's Landing section has
+    header row and exactly two data rows matching those.
+  staged: specs/make-landing-auto-take-83/acceptance/test_a6_weekly_landing.py.staged
+  sha256: 5c6c7c1513149c6f82e60c13c6a16277ee644497cf0eb2e7b9aa21ac29f7df56
+  final: tests/acceptance/test_a6_weekly_landing.py
+  component: weekly-landing
+  check: tests
+- row: A7
+  kind: exact
+  statement: 'rulesets.definitions with landing auto gives a trunk ruleset with 0 required approvals
+    and no code-owner review, and is otherwise equal to the default: no bypass actor, the same required
+    factory/gate check, the same feature ruleset. With the default or landing approve it equals today''s
+    result. trunk_landing returns auto only when the contract fetched at the trunk ref says so, and
+    approve for a missing file, an invalid contract or a contract that says approve.'
+  threshold: exact
+  source: the request (relaxed only when the trunk's contract says auto)
+  asserts: definitions(TARGET, 42) default and landing="approve" equal DEFAULT_RULESETS; "auto" differs
+    only in trunk pull_request (approvals == 0, code-owner review False); trunk_landing returns "auto"
+    when the trunk-ref contract says auto, "approve" for approve, 404, or version 999.
+  staged: specs/make-landing-auto-take-83/acceptance/test_a7_rulesets_landing.py.staged
+  sha256: 659caaf4bfd6581e7a76c4d8ae8fa71e1857135433ab8b8885c5dfc28d8d79c6
+  final: tests/acceptance/test_a7_rulesets_landing.py
+  component: rulesets-landing
+  check: tests
+- row: A8
+  kind: exact
+  statement: When an acceptance pull request has merged and no owner approved its head commit, the
+    daemon marks the request done, records 0 gate2 touches and tells the owner it landed without approval.
+    When an owner approved that commit, 1 gate2 touch is recorded and the message is today's.
+  threshold: 'exact: 0 gate2 touches unapproved, 1 approved'
+  source: the request (needed for the brief only); existing behaviour for the approved case
+  asserts: daemon.landed on a merged pull for request 7 with PR 105 gives state R_DONE and closed
+    issue both ways; unapproved has 0 gate2 touches and a "without your approval" 1-action message,
+    approved has 1 gate2 touch and 2-action message.
+  staged: specs/make-landing-auto-take-83/acceptance/test_a8_daemon_landed_alone.py.staged
+  sha256: 4cc9461cb9ee3e8298ef3cdf09b4c17dd0bd82f840e2cbe86b4cc324e481ffaa
+  final: tests/acceptance/test_a8_daemon_landed_alone.py
+  component: daemon-landing
+  check: tests
+- row: A9
+  kind: exact
+  statement: 'On a green acceptance pull request, GateService.handle reports factory/gate exactly
+    once, with these conclusions. Trunk contract landing: auto: (1) feature, 10 clean, not approved:
+    success; (2) feature, 9 clean, not approved: action_required, title ''review: 9 clean acceptances
+    out of the 10 needed; waiting for the owner''s approval''; (3) analysis, 10 clean, not approved:
+    action_required, title ''review: an analysis never lands automatically; waiting for the owner''s
+    approval''; (4) observe raises, not approved: action_required, title ''review: the landing record
+    could not be read; waiting for the owner''s approval''; (5) feature with 9 clean, and analysis,
+    each approved on the head commit: success. Trunk contract landing: approve: (6) feature, 9 clean,
+    not approved: success with the title ''green: <the verdict''s title>'', as today. In cases 2,
+    3 and 4 the evidence report is still written once (write_report is called) and the verdict handle
+    returns has state GREEN, which is what makes the daemon tell the owner the report is ready.'
+  threshold: 'exact: success in cases 1, 5 and 6; action_required with the exact title in cases 2,
+    3 and 4; 1 report_check call and 1 write_report call per case'
+  source: the owner's comment on the first draft; the titles are a default chosen here
+  asserts: 'With decide stubbed GREEN, handle(50) reports exactly one check with CHECK_NAME and head
+    sha, one report, GREEN verdict; auto-mode conclusion is success or action_required with specific
+    review titles across six cases; approve-mode with 9 clean gives success, title "green: Acceptance
+    of cube".'
+  staged: specs/make-landing-auto-take-83/acceptance/test_a9_gate_check_conclusion.py.staged
+  sha256: e7ac8a9c6913365e59f470f0808b37e5728182a1fb0cf6da29d5ed7f07b92a5e
+  final: tests/acceptance/test_a9_gate_check_conclusion.py
+  component: gate-landing
+  check: tests
+blast_radius:
+  notes: 'No protected file changes: `factory.yaml`, `.factory/repo.yaml` (stays `landing: approve`),
+    `CODEOWNERS`, `ops/` and `docs/council/` are untouched. `gate.py`, `service.py`, `evidence.py`
+    and `rulesets.py` are `needs: [owner]` in this repository''s contract, so those four component
+    pull requests wait for your review; `report.py` and `landing.py` merge on the checks. `gate-records.jsonl`
+    gains entries of `kind: landing` and a `landing` key on acceptance records; existing readers skip
+    both. The gate App must be able to list closed pull requests and issues; if it cannot, the gate
+    says so in the evidence report, holds the check and waits for approval. A relaxed trunk ruleset
+    removes GitHub''s own owner-review rule for every pull request into the trunk. For acceptance
+    pull requests the `factory/gate` check now stands in for it: under `landing: auto` it is `success`
+    only when the record is earned or an owner approved the head commit, so nobody with write access
+    can merge an analysis or a 7-of-10 feature by hand. Other pull requests into the trunk (owner
+    changes) rest on the gate''s existing rule, which reports `action_required` until you approve
+    the exact commit. Two things remain open. A `success` check stays on a commit: if the gate reports
+    success and GitHub then refuses the merge, the check stays green on that commit, which was earned
+    or approved when it was reported. Row A2 of the first draft (the 12-case table of `lands_without_owner`)
+    is dropped to keep eight rows; its check file `tests/acceptance/test_a2_landing_rule.py`, if already
+    written, should be removed or kept as an ordinary test, and A4 and A9 cover those cases through
+    the gate. If the contract says `auto` but the ruleset is not relaxed, GitHub refuses the merge
+    and the pull request waits for you as today.'
+max_changed_lines: 400

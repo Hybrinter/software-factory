@@ -59,6 +59,30 @@ def _number(value) -> str:
     return f"{value:.4g}"
 
 
+def _landing_paragraph(landing: dict, plan: Plan) -> str:
+    clean, needed = landing.get("clean", 0), landing.get("needed", 0)
+    if landing.get("alone"):
+        return ("**Landing.** The gate lands this without your approval: the contract on the "
+                "trunk says `landing: auto`, and the record is "
+                f"{clean} consecutive clean acceptances ({needed} needed).")
+    if plan.kind == "analysis":
+        return "**Landing.** An analysis never lands automatically; this waits for your approval."
+    if landing.get("error"):
+        return (f"**Landing.** The gate could not read the landing record "
+                f"({landing['error']}), so this waits for your approval.")
+    if clean < needed:
+        text = ("**Landing.** The contract on the trunk says `landing: auto`, but the record is "
+                f"{clean} clean acceptances out of the {needed} needed, so this waits for your "
+                "approval.")
+        reset = landing.get("reset")
+        if reset:
+            text += (f" The count last started again at {reset.get('at')}: "
+                     f"{reset.get('event')} ({reset.get('ref')}).")
+        return text
+    return (f"**Landing.** The record is {clean} consecutive clean acceptances ({needed} "
+            "needed), but not every condition for acceptance holds, so nothing lands.")
+
+
 def measured(row: str, evidence: list[dict]) -> str:
     """The numbers a row's check reported, each beside its limit."""
     parts = []
@@ -213,7 +237,7 @@ def report_section(repo: Repo, head: str, plan: Plan, contract: Contract,
 def report(repo: Repo, base: str, head: str, plan: Plan, contract: Contract, *, state: str,
            reasons: list[str], outcomes: list, rows: list, seed: str | None,
            merged: dict[str, dict], samples: list[Sample], rebuilt: dict | None = None,
-           archive: str | None = None) -> str:
+           archive: str | None = None, landing: dict | None = None) -> str:
     """The body of an acceptance pull request.
 
     `outcomes` and `rows` come from the gate's evaluation of `head`; `merged` is the
@@ -226,13 +250,18 @@ def report(repo: Repo, base: str, head: str, plan: Plan, contract: Contract, *, 
     origin = f"Request #{plan.request}. " if plan.request else ""
     verdict = {"green": "Every condition for acceptance holds.",
                "failed": "**Not ready to accept.**", "pending": "Not ready yet."}.get(state, state)
+    auto = bool(landing) and landing.get("mode") == "auto"
+    alone = auto and bool(landing.get("alone"))
+    approving = ("" if alone else " Approving this pull request accepts the "
+                 + ("analysis and its report" if plan.kind == "analysis" else "feature")
+                 + "; the gate then merges it.")
     lines += [f"{origin}Feature `{plan.slug}` at commit `{head[:10]}`. {verdict}", "",
               "This report is assembled by the gate from its own records and from the checks "
-              "it just ran on this commit. Approving this pull request accepts the "
-              + ("analysis and its report" if plan.kind == "analysis" else "feature")
-              + "; the gate then merges it.", ""]
+              "it just ran on this commit." + approving, ""]
     if state != "green":
         lines += [f"- {reason}" for reason in reasons] + [""]
+    if auto:
+        lines += [_landing_paragraph(landing, plan), ""]
 
     lines += ["## Acceptance rows", ""]
     if plan.acceptance:

@@ -160,8 +160,10 @@ class LandingSteps:
         number = request.acceptance_pr
         # The spot check: what the owner ticked for the sampled pull requests.
         answers = evidence.sample_answers(pull.get("body") or "")
+        approved = hub.approved(number, pull["head"], target.owners)
         with self.store.atomic():
-            self.store.touch(request.target, request.slug, "gate2", f"#{number}")
+            if approved:
+                self.store.touch(request.target, request.slug, "gate2", f"#{number}")
             for sampled, answer in sorted(answers.items()):
                 self.store.sample(request.target, request.slug, sampled, answer)
                 self.note(request, f"spot check of #{sampled}: {answer}")
@@ -178,8 +180,13 @@ class LandingSteps:
             kinds = ", ".join(touch["kind"] for touch in touches)
             request.state, request.note = st.R_DONE, f"landed on {target.trunk} as #{number}"
             self.store.save_request(request)
-            self.tell_owner(request, f"Landed on `{target.trunk}` by #{number}. It took "
-                            f"{len(touches)} action(s) from you: {kinds}.", decision=False)
+            if approved:
+                said = f"Landed on `{target.trunk}` by #{number}."
+            else:
+                said = (f"Landed on `{target.trunk}` by #{number} without your approval "
+                        "(`landing: auto`).")
+            self.tell_owner(request, f"{said} It took {len(touches)} action(s) from you: "
+                            f"{kinds}.", decision=False)
             self.store.queue(request.target, "unlabel", request.issue, DECISION_LABEL)
             self.store.queue(request.target, "close", request.issue)
         self.refresh_target(target, force=True)

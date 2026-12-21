@@ -707,3 +707,70 @@ def evaluate_trunk(repo: Repo, base: str, head: str, runner_factory, approved: b
     else:
         verdict.reasons = ["Every required check passed on this commit."]
     return verdict
+
+
+LANDING_NEEDED = 10
+LANDING_RESETS = ("rejected", "reverted", "escaped", "problem")
+
+
+@dataclass(frozen=True)
+class Standing:
+    clean: int
+    needed: int = LANDING_NEEDED
+    reset: dict | None = None
+
+    @property
+    def earned(self) -> bool:
+        return self.clean >= self.needed
+
+
+def _when(entry: dict) -> float | None:
+    import calendar
+    import time
+
+    text = entry.get("at")
+    if not isinstance(text, str):
+        return None
+    try:
+        return calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%S%z")) - (
+            time.strptime(text, "%Y-%m-%dT%H:%M:%S%z").tm_gmtoff or 0
+        )
+    except (ValueError, OverflowError):
+        return None
+
+
+def standing(records: list[dict], target: str | None = None,
+             needed: int = LANDING_NEEDED) -> Standing:
+    """Count merged acceptances after the newest reset. Never raises."""
+    try:
+        first: dict[object, float] = {}
+        newest: tuple[float, dict] | None = None
+        unreadable: dict | None = None
+        for entry in records:
+            if not isinstance(entry, dict):
+                continue
+            if target is not None and entry.get("target") != target:
+                continue
+            when = _when(entry)
+            kind = entry.get("kind")
+            if kind == "landing" and entry.get("event") in LANDING_RESETS:
+                if when is None:
+                    unreadable = unreadable or entry
+                elif newest is None or when >= newest[0]:
+                    newest = (when, entry)
+            elif (kind == "acceptance" and entry.get("merged") is True
+                  and entry.get("state") == "green" and when is not None):
+                pr = entry.get("pr")
+                if pr not in first or when < first[pr]:
+                    first[pr] = when
+        if unreadable is not None:
+            return Standing(0, needed, unreadable)
+        limit = newest[0] if newest else None
+        clean = sum(1 for w in first.values() if limit is None or w > limit)
+        return Standing(clean, needed, newest[1] if newest else None)
+    except Exception:
+        return Standing(0, needed, None)
+
+
+def lands_without_owner(landing: str, plan_kind: str, record: Standing) -> bool:
+    return landing == "auto" and plan_kind in ("feature", "refactor") and record.earned
