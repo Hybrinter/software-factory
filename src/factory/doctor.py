@@ -12,6 +12,7 @@ committed report again to see that it still comes out the same.
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from factory.contract import CONTRACT_PATH, Contract, ContractError, load_contra
 from factory.gate import rebuild_report
 from factory.git import Repo
 from factory.globs import matches_any
+from factory.runner import check_workers, run_red
 
 
 @dataclass
@@ -142,6 +144,7 @@ def audit(repo: Repo, treeish: str, runner_factory, stages: tuple[str, ...] = ("
         return report
     runner = runner_factory(contract, treeish)
 
+    runnable = []
     for check in contract.checks:
         entry = CheckAudit(check.id, check.kind, check.stage)
         report.checks.append(entry)
@@ -151,7 +154,22 @@ def audit(repo: Repo, treeish: str, runner_factory, stages: tuple[str, ...] = ("
         if check.stage not in stages:
             entry.note = "not run at this stage; use --all-stages"
             continue
-        outcome = runner.run(check, tree)
+        runnable.append((check, entry))
+
+    pass_workers = check_workers(contract, len(runnable))
+    outcomes: dict[str, object] = {}
+    if pass_workers > 1:
+        with ThreadPoolExecutor(max_workers=pass_workers) as pool:
+            futs = {check.id: pool.submit(runner.run, check, tree) for check, _entry in runnable}
+            for check_id, fut in futs.items():
+                outcomes[check_id] = fut.result()
+    else:
+        for check, _entry in runnable:
+            outcomes[check.id] = runner.run(check, tree)
+
+    hollow_tasks: list[tuple[object, CheckAudit, str]] = []
+    for check, entry in runnable:
+        outcome = outcomes[check.id]
         entry.passes = outcome.passed
         if not outcome.passed:
             entry.note = ("timed out" if outcome.timed_out else outcome.error
@@ -163,15 +181,34 @@ def audit(repo: Repo, treeish: str, runner_factory, stages: tuple[str, ...] = ("
         if not doomed:
             entry.hollow, entry.note = True, "its 'covers' matches no file"
             continue
-        without = runner.run(check, repo.build_tree(tree, list(doomed)))
-        entry.hollow = without.passed
+        hollow_tasks.append((check, entry, repo.build_tree(tree, list(doomed))))
 
     component = contract.component_checks()
     report.all_static = bool(component) and all(c.kind == "static" for c in component)
 
+    need_rebuild = contract.report is not None and any(
+        contract.report.holds(path) for path in files)
+    phase2_workers = check_workers(contract, len(hollow_tasks) + int(need_rebuild))
+    rebuild_result = None
+    if phase2_workers > 1:
+        with ThreadPoolExecutor(max_workers=phase2_workers) as pool:
+            rebuild_fut = pool.submit(rebuild_report, repo, runner, contract, tree) \
+                if need_rebuild else None
+            hollow_futs = {entry.check_id: pool.submit(run_red, runner, check, without)
+                           for check, entry, without in hollow_tasks}
+            if rebuild_fut is not None:
+                rebuild_result = rebuild_fut.result()
+            for _check, entry, _without in hollow_tasks:
+                entry.hollow = hollow_futs[entry.check_id].result().passed
+    else:
+        for check, entry, without in hollow_tasks:
+            entry.hollow = run_red(runner, check, without).passed
+        if need_rebuild:
+            rebuild_result = rebuild_report(repo, runner, contract, tree)
+
     if contract.report is not None:
-        if any(contract.report.holds(path) for path in files):
-            outcome, _shown = rebuild_report(repo, runner, contract, tree)
+        if need_rebuild and rebuild_result is not None:
+            outcome, _shown = rebuild_result
             report.rebuild_failed = not outcome.passed
             report.rebuild = (f"`{contract.report.build}`: " + (
                 outcome.tail.strip() if outcome.passed or outcome.failed_cleanly

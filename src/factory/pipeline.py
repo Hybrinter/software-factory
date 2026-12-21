@@ -18,6 +18,7 @@ from __future__ import annotations
 import tempfile
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,6 +41,7 @@ from factory.prompts import (
     planner_prompt,
     translate_prompt,
 )
+from factory.runner import check_workers, run_red
 
 MAX_FAILURES = 3  # agent runs in a row that gave nothing usable, before the owner is told
 MAX_AUTHOR_ROUNDS = 2  # times a check goes back to its author
@@ -112,69 +114,111 @@ class CheckSteps:
     def author_step(self, job: Job, rows: list[dict]) -> bool:
         workshop, _hub = self.sides(job.target)
         draft, contract = job.draft, job.contract
-        stage = "acceptance.core" if any(r["kind"] in CORE_ROW_KINDS for r in rows) \
-            else "acceptance"
-        scratch = Path(tempfile.mkdtemp(prefix="factory-author-"))
-        try:
-            worktree = scratch / "work"
-            workshop.repo.export(workshop.repo.tree(job.base), worktree)
-            for row in rows:
-                if row["id"] in draft.rejected:
+        routine = [r for r in rows if r["kind"] not in CORE_ROW_KINDS]
+        core = [r for r in rows if r["kind"] in CORE_ROW_KINDS]
+        concurrency = max(1, getattr(self, "concurrency", 1))
+        if concurrency > 1:
+            batches = [
+                *[("acceptance", routine[i : i + 3]) for i in range(0, len(routine), 3)],
+                *[("acceptance.core", core[i : i + 2]) for i in range(0, len(core), 2)],
+            ]
+        else:
+            batches = []
+            if routine:
+                batches.append(("acceptance", routine))
+            if core:
+                batches.append(("acceptance.core", core))
+        if not batches:
+            return True
+        base_tree = workshop.repo.tree(job.base)
+        image = self._images(workshop.repo, contract, job.base)
+        data = self.data_mounts(job.target, contract)
+
+        def _run_batch(stage: str, batch: list[dict]):
+            scratch = Path(tempfile.mkdtemp(prefix="factory-author-"))
+            try:
+                worktree = scratch / "work"
+                workshop.repo.export(base_tree, worktree)
+                for row in batch:
+                    if row["id"] in draft.rejected:
+                        path = worktree / row["final"]
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text(draft.rejected[row["id"]], encoding="utf-8")
+                feedback = {row["id"]: draft.feedback[row["id"]] for row in batch
+                            if row["id"] in draft.feedback}
+                env = {}
+                if contract.environment.seed_env:
+                    env[contract.environment.seed_env] = str(int(time.time()) % 2**31)
+                result = self.run_agy(
+                    job.target.name, job.slug, job.component, stage,
+                    prompt=author_prompt(contract, draft.plan, batch, feedback),
+                    schema=AUTHOR_SCHEMA, worktree=worktree, env=env, image=image,
+                    cpus=contract.environment.cpus, memory_gb=contract.environment.memory_gb + 2,
+                    data=data)
+                if result is None:
+                    return batch, None, {}, []
+                written, absent = {}, []
+                for row in batch:
                     path = worktree / row["final"]
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_text(draft.rejected[row["id"]], encoding="utf-8")
-            feedback = {row["id"]: draft.feedback[row["id"]] for row in rows
-                        if row["id"] in draft.feedback}
-            env = {}
-            if contract.environment.seed_env:
-                env[contract.environment.seed_env] = str(int(time.time()) % 2**31)
-            result = self.run_agy(
-                job.target.name, job.slug, job.component, stage,
-                prompt=author_prompt(contract, draft.plan, rows, feedback),
-                schema=AUTHOR_SCHEMA, worktree=worktree, env=env,
-                image=self._images(workshop.repo, contract, job.base),
-                cpus=contract.environment.cpus, memory_gb=contract.environment.memory_gb + 2,
-                data=self.data_mounts(job.target, contract))
+                    if path.is_symlink() or not path.is_file() \
+                            or not 0 < path.stat().st_size <= MAX_CHECK_BYTES:
+                        absent.append(row["id"])
+                        continue
+                    text = path.read_bytes().decode("utf-8", "replace")
+                    if text == draft.rejected.get(row["id"]):
+                        absent.append(row["id"])  # sent back, and returned unchanged
+                        continue
+                    written[row["id"]] = text
+                return batch, result, written, absent
+            finally:
+                self.discard(scratch)
+
+        if len(batches) > 1 and concurrency > 1:
+            with ThreadPoolExecutor(max_workers=min(len(batches), concurrency)) as pool:
+                outcomes = list(pool.map(lambda b: _run_batch(b[0], b[1]), batches))
+        else:
+            outcomes = [_run_batch(stage, batch) for stage, batch in batches]
+
+        leaks = []
+        for _batch, result, written, _absent in outcomes:
             if result is None:
-                return False  # Google's queue is parked
-            written, absent = {}, []
-            for row in rows:
-                path = worktree / row["final"]
-                if path.is_symlink() or not path.is_file() \
-                        or not 0 < path.stat().st_size <= MAX_CHECK_BYTES:
-                    absent.append(row["id"])
-                    continue
-                text = path.read_bytes().decode("utf-8", "replace")
-                if text == draft.rejected.get(row["id"]):
-                    absent.append(row["id"])  # sent back, and returned unchanged
-                    continue
-                written[row["id"]] = text
-        finally:
-            self.discard(scratch)
-        if not result.ok:
-            return job.fail("The acceptance author gave no result "
-                            f"({result.failure}): {result.summary}")
-        leaks = self.scanner.scan(result.text, "the acceptance author's answer")
-        for text in written.values():
-            leaks += self.scanner.scan(text, "an acceptance check")
+                continue
+            leaks += self.scanner.scan(result.text, "the acceptance author's answer")
+            for text in written.values():
+                leaks += self.scanner.scan(text, "an acceptance check")
         if leaks:
             job.stop("The acceptance author's output held a credential, so it was discarded "
                      "and the work was stopped.")
             return True
-        if result.outcome == "cannot":
-            problem = "The acceptance author could not encode the rows as checks: " \
-                + result.summary
-            # A row that cannot be encoded is a fault in the plan, so the planner hears it.
-            return job.replan([problem]) if job.replan else job.fail(problem)
-        if absent:
-            return job.fail("The acceptance author did not write a new, usable file for "
-                            f"{', '.join(absent)}.")
-        for row, text in written.items():
-            draft.checks[row] = text
-            draft.rejected.pop(row, None)
-            draft.feedback.pop(row, None)
-        draft.save()
-        job.progress(f"checks written for {', '.join(written)}")
+
+        total_written: list[str] = []
+        for _batch, result, written, _absent in outcomes:
+            if result is not None and result.ok and result.outcome != "cannot" and written:
+                for row, text in written.items():
+                    draft.checks[row] = text
+                    draft.rejected.pop(row, None)
+                    draft.feedback.pop(row, None)
+                    total_written.append(row)
+        if total_written:
+            draft.save()
+
+        for _batch, result, _written, absent in outcomes:
+            if result is None:
+                continue
+            if not result.ok:
+                return job.fail("The acceptance author gave no result "
+                                f"({result.failure}): {result.summary}")
+            if result.outcome == "cannot":
+                problem = "The acceptance author could not encode the rows as checks: " \
+                    + result.summary
+                # A row that cannot be encoded is a fault in the plan, so the planner hears it.
+                return job.replan([problem]) if job.replan else job.fail(problem)
+            if absent:
+                return job.fail("The acceptance author did not write a new, usable file for "
+                                f"{', '.join(absent)}.")
+        if any(result is None for _batch, result, _written, _absent in outcomes):
+            return bool(total_written)
+        job.progress(f"checks written for {', '.join(total_written)}")
         return True
 
     def preflight_step(self, job: Job, rows: list[dict]) -> bool:
@@ -183,6 +227,8 @@ class CheckSteps:
         repo = self.sides(job.target)[0].repo
         draft, contract = job.draft, job.contract
         runner = self._runners(repo, contract, job.base, data_root=job.target.data_dir())
+        base_tree = repo.tree(job.base)
+        tasks: list[tuple[dict, object, str]] = []
         for row in rows:
             judge = contract.check(row["check"])
             if judge.stage != "component" or judge.run is None:
@@ -190,8 +236,23 @@ class CheckSteps:
                 continue
             blob = repo.run("hash-object", "-w", "--stdin",
                             stdin=draft.checks[row["id"]].encode()).stdout.decode().strip()
-            tree = repo.build_tree(repo.tree(job.base), [("100644", blob, row["final"])])
-            outcome = runner.run(judge, tree)
+            tree = repo.build_tree(base_tree, [("100644", blob, row["final"])])
+            tasks.append((row, judge, tree))
+
+        workers = check_workers(contract, len(tasks))
+        outcomes: dict[str, object] = {}
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futs = {row["id"]: pool.submit(run_red, runner, judge, tree)
+                        for row, judge, tree in tasks}
+                for row_id, fut in futs.items():
+                    outcomes[row_id] = fut.result()
+        else:
+            for row, judge, tree in tasks:
+                outcomes[row["id"]] = run_red(runner, judge, tree)
+
+        for row, judge, _tree in tasks:
+            outcome = outcomes[row["id"]]
             if outcome.failed_cleanly:
                 draft.preflight[row["id"]] = "red"
                 continue
@@ -636,7 +697,7 @@ class RequestSteps:
         workshop, hub = self.sides(target)
         request.state, request.note = st.R_BUILDING, "the brief was approved"
         workshop.delete(target.work_branch(request.slug, "brief"))
-        workshop.fetch()
+        self.refresh_target(target, force=True)
         with self.store.atomic():
             self.store.add_feature(request.target, request.slug)
             self.store.touch(request.target, request.slug, "gate1", f"#{request.brief_pr}")

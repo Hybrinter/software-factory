@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from conftest import A1_CHECK, CUBE
+from factory import github
 from factory import store as st
 from factory.agents import AgentResult
 from factory.daemon import quota_report, remove_placeholders
@@ -244,3 +247,178 @@ acceptance:
     assert report["builders"]["sonnet"]["merged"] == 1 and report["builders"]["opus"]["merged"] == 1
     assert report["builders"]["opus"]["weekly_share"] == pytest.approx(0.01)
     assert report["reviews"]["runs"] == 2
+
+
+def test_store_sql_filters_and_concurrent_threads(tmp_path):
+    store = st.Store(tmp_path / "store.db")
+    store.save_request(st.RequestState("a", 1, "s1", "feature", st.R_NEW))
+    store.save_request(st.RequestState("a", 2, "s2", "feature", st.R_BUILDING))
+    store.save_request(st.RequestState("b", 3, "s3", "feature", st.R_DONE))
+    assert store.requests(states=()) == []
+    assert [r.issue for r in store.requests(states=(st.R_NEW, st.R_BUILDING))] == [1, 2]
+
+    d1 = store.save_decision(st.Decision("a", "s1", "c1", 1, "blocked", "d1", st.D_MERGED))
+    d2 = store.save_decision(st.Decision("a", "s1", "c1", 2, "blocked", "d2", st.D_OPEN))
+    d3 = store.save_decision(st.Decision("b", "s3", "c2", 1, "blocked", "d3", st.D_NEW))
+    assert [d.id for d in store.decisions("a", "s1", st.D_OPEN)] == [d2.id]
+    assert store.active_decision("a", "s1", "c1").id == d2.id
+    assert store.active_decision("a", "s1", "missing") is None
+    assert d1.state == st.D_MERGED and d3.state == st.D_NEW
+
+    store.save(st.ComponentState("a", "s1", "c1", st.READY))
+    store.save(st.ComponentState("b", "s3", "c2", st.MERGED))
+    assert [(c.target, c.component) for c in store.components("a", "s1")] == [("a", "c1")]
+
+    r1 = store.start_run("a", "s1", "c1", "build", 1, "claude", "sonnet")
+    r2 = store.start_run("b", "s3", "c2", "build", 1, "claude", "sonnet")
+    store.finish_run(r2, ok=True, outcome="done", failure=None, summary="", seconds=1.0,
+                     cost_usd=0.0, usage={}, quota_before=None, quota_after=None, log=None)
+    assert [r["id"] for r in store.runs("a", "s1")] == [r1]
+    assert [r["id"] for r in store.unfinished_runs()] == [r1]
+
+    def worker(idx: int) -> None:
+        with store.atomic():
+            store.save(st.ComponentState("t", f"s-{idx}", "c", st.READY, attempts=idx))
+            rid = store.start_run("t", f"s-{idx}", "c", "build", idx, "claude", "sonnet")
+            store.finish_run(rid, ok=True, outcome="done", failure=None, summary="ok",
+                             seconds=0.1, cost_usd=0.0, usage={}, quota_before=None,
+                             quota_after=None, log=None)
+        assert store.components("t", f"s-{idx}")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(worker, range(16)))
+    assert len(store.runs("t")) == 16 and len(store.unfinished_runs()) == 1
+
+
+def test_concurrent_daemon_builds_independent_components_in_parallel(fx, tmp_path):
+    dbl = '. src/calc/dbl.sh\n[ "$(dbl 4)" = 8 ]\n'
+    digest = {name: hashlib.sha256(text.encode()).hexdigest()
+              for name, text in (("a1", A1_CHECK), ("a2", dbl))}
+    plan = f"""\
+version: 1
+slug: par
+kind: feature
+components:
+  - {{name: cube, paths: ["src/calc/cube.sh"], rows: [A1]}}
+  - {{name: dbl, paths: ["src/calc/dbl.sh"], rows: [A2]}}
+acceptance:
+  - {{row: A1, staged: specs/par/acceptance/test_a1.sh.staged, sha256: {digest['a1']},
+     final: tests/acceptance/test_a1.sh, component: cube, check: tests}}
+  - {{row: A2, staged: specs/par/acceptance/test_a2.sh.staged, sha256: {digest['a2']},
+     final: tests/acceptance/test_a2.sh, component: dbl, check: tests}}
+"""
+    fx.commit("feat/par", "trunk", {
+        "specs/par/brief.md": "# Parallel\n", "specs/par/plan.yaml": plan,
+        "specs/par/acceptance/test_a1.sh.staged": A1_CHECK,
+        "specs/par/acceptance/test_a2.sh.staged": dbl}, "brief")
+    fx._git("checkout", "-q", "--detach")
+
+    world = World(fx, tmp_path, feature=False)
+    world.daemon.concurrency = 4
+    hub_lock = threading.RLock()
+    for name in ("tick", "ensure_pr", "pull", "post_review", "review_on", "comment",
+                 "approved", "open_pulls", "review_for", "update_pr", "issue_text"):
+        orig = getattr(world.hub, name)
+
+        def _wrapped(*a, _orig=orig, **kw):
+            with hub_lock:
+                return _orig(*a, **kw)
+
+        setattr(world.hub, name, _wrapped)
+    orig_gate = world.daemon._gate
+
+    def locked_gate(target, number):
+        with hub_lock:
+            return orig_gate(target, number)
+
+    world.daemon._gate = locked_gate
+
+    barrier = threading.Barrier(2, timeout=5)
+
+    def parallel_build(**kw):
+        barrier.wait()
+        worktree = kw["worktree"]
+        if "`cube`" in kw["prompt"] or "src/calc/cube.sh" in kw["prompt"]:
+            write({"src/calc/cube.sh": CUBE})(worktree)
+        else:
+            write({"src/calc/dbl.sh": "dbl() { echo $(( $1 * 2 )); }\n"})(worktree)
+        return AgentResult(
+            "claude", kw["model"], ok=True, outcome="done", summary="Built.", text="Built.",
+            quota_before={"seven_day": {"used": 0.2}}, quota_after={"seven_day": {"used": 0.2}},
+        )
+
+    world.agents.build = parallel_build
+    world.store.add_feature("fix", "par")
+    world.daemon.run(until_idle=True, max_steps=60)
+    assert world.state("cube", "par").state == st.MERGED
+    assert world.state("dbl", "par").state == st.MERGED
+    assert fx.repo.read("feat/par", "src/calc/cube.sh") == CUBE.encode()
+    assert b"dbl()" in fx.repo.read("feat/par", "src/calc/dbl.sh")
+
+
+def test_quota_probe_skipped_when_unchanged_and_agy_quota_cached(world):
+    claude_probes = 0
+
+    def count_claude_quota():
+        nonlocal claude_probes
+        claude_probes += 1
+        return {"seven_day": {"used": 0.25}}
+
+    world.agents.claude_quota = count_claude_quota
+    world.agents.builds = [
+        lambda wt: (
+            write({"src/calc/cube.sh": CUBE})(wt),
+            AgentResult(
+                "claude", "sonnet", ok=True, outcome="done", summary="ok", text="ok",
+                quota_before={"seven_day": {"used": 0.20}},
+                quota_after={"seven_day": {"used": 0.20}},
+            ),
+        )[1]
+    ]
+    world.run()
+    assert world.state().state == st.MERGED and claude_probes == 0
+
+    agy_probes = 0
+
+    def ok_agy():
+        nonlocal agy_probes
+        agy_probes += 1
+        return {"weekly": {"remaining": 0.9, "resets_at": time.time() + 1000}}
+
+    world.agents.agy_quota = ok_agy
+    assert world.daemon.agy_ready()[0] is True
+    assert world.daemon.agy_ready()[0] is True
+    assert agy_probes == 1
+
+    # Replacing agy_quota invalidates cached value and parks when low.
+    world.agents.agy_quota = lambda: {"weekly": {"remaining": 0.0, "resets_at": time.time() + 600}}
+    ready, _ = world.daemon.agy_ready()
+    assert ready is False and world.store.parked("agy") is not None
+
+
+def test_github_client_etag_304_caching_and_invalidation(monkeypatch):
+    seen_headers: list[dict[str, str] | None] = []
+    calls = 0
+
+    def fake_call_raw(method, path, *, token=None, body=None, accept="application/vnd.github+json",
+                      extra_headers=None):
+        nonlocal calls
+        calls += 1
+        seen_headers.append(extra_headers)
+        if method == "GET":
+            if extra_headers and extra_headers.get("If-None-Match") == '"e1"':
+                return 304, None, {}
+            return 200, {"items": [1]}, {"etag": '"e1"'}
+        return 201, {"ok": True}, {}
+
+    monkeypatch.setattr(github, "_call_raw", fake_call_raw)
+    client = github.Client("o/r", "tok")
+    first = client.get("/pulls")
+    first["items"].append(99)  # caller mutation must not pollute cached copy
+    second = client.get("/pulls")
+    assert second == {"items": [1]} and calls == 2
+    assert seen_headers[0] is None and seen_headers[1] == {"If-None-Match": '"e1"'}
+
+    client.request("POST", "/issues/1/comments", {"body": "hi"})
+    third = client.get("/pulls")
+    assert third == {"items": [1]} and seen_headers[2] is None
