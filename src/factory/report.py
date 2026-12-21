@@ -134,11 +134,14 @@ def measure(store: st.Store, records: list[dict], targets: list[str], start: flo
     for key in sorted(merged_keys):
         comp_runs = by_component.get(key, ())
         builds = [r for r in comp_runs
-                  if r["stage"] == "build" and r["failure"] not in ("usage_limit", "interrupted")]
+                  if r["stage"] == "build"
+                  and r["failure"] not in ("usage_limit", "interrupted", "credit")]
         if not builds:
             continue
         blocks = sum(1 for r in comp_runs if r["stage"] == "review" and r["outcome"] == "block")
-        row = builders.setdefault(builds[-1]["model"], {
+        label = builds[-1]["model"] + (" (API credit)" if builds[-1]["harness"] == "claude-api"
+                                       else "")
+        row = builders.setdefault(label, {
             "merged": 0, "first_pass": 0, "attempts": 0, "seconds": 0.0, "cost_usd": 0.0,
             "weekly": 0.0})
         row["merged"] += 1
@@ -154,7 +157,10 @@ def measure(store: st.Store, records: list[dict], targets: list[str], start: flo
     same_vendor = [r for r in reviews if r["harness"] == "claude-api"]
     stages: dict[str, dict] = {}
     for run in runs:
-        row = stages.setdefault(run["stage"], {"runs": 0, "seconds": 0.0, "cost_usd": 0.0,
+        name = run["stage"]
+        if name == "build" and run["harness"] == "claude-api":
+            name = "build (API credit)"
+        row = stages.setdefault(name, {"runs": 0, "seconds": 0.0, "cost_usd": 0.0,
                                                "claude": 0.0, "google": 0.0, "credit": 0.0})
         row["runs"] += 1
         row["seconds"] += run["seconds"] or 0

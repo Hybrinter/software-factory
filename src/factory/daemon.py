@@ -26,6 +26,7 @@ marker, so a message is neither lost nor posted twice.
 from __future__ import annotations
 
 import base64
+import datetime
 import json
 import os
 import shutil
@@ -41,6 +42,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 
+from factory import credit
 from factory import store as st
 from factory.config import Config, RepoConfig
 from factory.contract import Contract, ContractError
@@ -443,6 +445,7 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
         # In tests an error in a step is a failure. Running for real, it is recorded,
         # the work is held back for a while, and everything else carries on.
         self.strict = False
+        self.today = datetime.date.today
 
     # -- plumbing --------------------------------------------------------------------
     def say(self, text: str, state: st.ComponentState | None = None) -> None:
@@ -629,6 +632,16 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
             return False
         month = time.mktime(time.strptime(time.strftime("%Y-%m-01"), "%Y-%m-%d"))
         return self.store.credit_spent(month) < self.config.credit_monthly_usd
+
+    def credit_build_ready(self, klass: str, attempt: int) -> bool:
+        """Whether this build may run on the API credit (leftover credit, last week)."""
+        if not getattr(self.agents, "has_credit", False) or self.store.parked("claude-api"):
+            return False
+        month = time.mktime(time.strptime(time.strftime("%Y-%m-01"), "%Y-%m-%d"))
+        return credit.build_on_credit(
+            enabled=self.config.credit_builds_in_last_week, day=self.today(), klass=klass,
+            attempt=attempt, spent_usd=self.store.credit_spent(month),
+            monthly_usd=self.config.credit_monthly_usd)
 
     def park_credit(self, why: str) -> None:
         """The credit is spent: nothing more is charged to it until next month."""
@@ -1154,9 +1167,11 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
         return repo.build_tree(base, changes), note
 
     def build(self, feature: Feature, state: st.ComponentState) -> bool:
-        if self.store.parked("claude"):
-            return False
         attempt = state.attempts + 1
+        on_credit = self.credit_build_ready(
+            feature.plan.component_class(state.component, feature.contract), attempt)
+        if not on_credit and self.store.parked("claude"):
+            return False
         if attempt > self.config.max_attempts:
             self.decide(feature, state, "exhausted",
                         f"{self.config.max_attempts} attempts did not pass the gate. The last "
@@ -1166,8 +1181,8 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
         repo, contract, plan = workshop.repo, feature.contract, feature.plan
         component = plan.component(state.component)
         klass = plan.component_class(component.name, contract)
-        route = self.config.routes[f"build.{klass}"]
-        model = route.model(attempt)
+        route = self.config.routes["build.credit" if on_credit else f"build.{klass}"]
+        model = route.model(1 if on_credit else attempt)
 
         start, restart_note = self.start_tree(feature, state)
         feedback = "\n\n".join(x for x in (restart_note, state.feedback) if x) or None
@@ -1192,13 +1207,22 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
                                       attempt, route.harness, model)
         log = self.state_root / "runs" / f"{run_id:05d}-build-{state.slug}-{state.component}.jsonl"
         log.parent.mkdir(parents=True, exist_ok=True)
-        self.say(f"build attempt {attempt} with {model} ({klass})", state)
+        self.say(f"build attempt {attempt} with {model} ({klass})"
+                 + (" on the API credit" if on_credit else ""), state)
         try:
             result = self.agents.build(
                 image=image, worktree=worktree, model=model, prompt=prompt,
                 system_file=system_file, env=env, cpus=contract.environment.cpus,
                 memory_gb=contract.environment.memory_gb + 2, log=log,
-                **({"data": mounts} if mounts else {}))
+                **({"data": mounts} if mounts else {}),
+                **({"credit": True} if on_credit else {}))
+            if on_credit:
+                self._finish(run_id, result)
+                if result.failure in ("usage_limit", "credit"):
+                    self.park_credit(result.summary or "the API credit is spent")
+                    self.keep_partial(feature, state, worktree, start)
+                    return True
+                return self.after_build(feature, state, attempt, result, worktree, start)
             if self.config.measure_quota and result.failure != "usage_limit" \
                     and result.quota_after is None:
                 result.quota_after = self.agents.claude_quota() or result.quota_after
