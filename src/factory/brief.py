@@ -12,8 +12,7 @@ import hashlib
 
 import yaml
 
-from factory.contract import load_contract
-from factory.plan import STAGED_SUFFIX, Plan, acceptance_dir, load_plan
+from factory.plan import STAGED_SUFFIX, Plan, acceptance_dir
 
 BRIEF_NAME = "brief.md"
 DECISIONS_NAME = "decisions.md"
@@ -120,11 +119,6 @@ def render_brief(plan: Plan) -> str:
                      f"{_code_list(component.paths)} | {', '.join(component.rows) or '-'} | "
                      f"{', '.join(component.depends_on) or 'nothing'} |")
     return "\n".join(lines) + "\n"
-
-
-def brief_for(plan_text: str, slug: str, contract_text: str) -> str:
-    """The brief for a plan given as text, under a contract given as text."""
-    return render_brief(load_plan(plan_text, slug, load_contract(contract_text)))
 
 
 def staged_path(slug: str, final: str) -> str:

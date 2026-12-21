@@ -136,15 +136,12 @@ class Contract:
     environment: Environment
     checks: tuple[Check, ...]
     protected: tuple[str, ...]
-    forbid_added: tuple[str, ...]
     tests: tuple[str, ...]
     acceptance_dir: str
     component_roots: tuple[str, ...]
     max_changed_lines: int
     automerge: tuple[AutomergeRule, ...]
     report: Report | None
-    skip_brief_max_components: int
-    skip_brief_max_deleted_lines: int
     approvers: tuple[str, ...]
     landing: str
     strict_cross_vendor: bool
@@ -387,10 +384,6 @@ def load_contract(text: str | bytes) -> Contract:
         if not (0 <= report.rtol < 1 and 0 <= report.atol < float("inf")):
             problems.append("report: rtol must be at least 0 and below 1, and atol at least 0")
     reader.done()
-    skip = _Reader(top.take("skip_brief", dict, {}), "skip_brief", problems)
-    skip_components = skip.take("max_components", int, 2)
-    skip_deleted = skip.take("max_deleted_lines", int, 50)
-    skip.done()
 
     approvers = tuple(str(a) for a in top.take("approvers", list, [], required=True))
     if not approvers:
@@ -406,15 +399,12 @@ def load_contract(text: str | bytes) -> Contract:
         environment=environment,
         checks=tuple(checks),
         protected=top.globs("protected"),
-        forbid_added=tuple(forbid),
         tests=top.globs("tests"),
         acceptance_dir=top.take("acceptance_dir", str, "tests/acceptance/"),
         component_roots=roots,
         max_changed_lines=max_changed,
         automerge=tuple(rules),
         report=report,
-        skip_brief_max_components=skip_components,
-        skip_brief_max_deleted_lines=skip_deleted,
         approvers=approvers,
         landing=landing,
         strict_cross_vendor=top.take("strict_cross_vendor", bool, False),

@@ -7,7 +7,7 @@ import pytest
 
 from conftest import A1_CHECK, CONTRACT, CUBE, plan_yaml
 from factory import evidence, intake
-from factory.brief import brief_for, plan_document, render_brief
+from factory.brief import plan_document, render_brief
 from factory.contract import load_contract
 from factory.gate import (
     State,
@@ -20,6 +20,7 @@ from factory.gate import (
 from factory.plan import load_plan
 from factory.planning import Draft, check_draft, draft_from_plan, normalise
 from factory.runner import parse_evidence
+from local import brief_for
 
 ROW = {"id": "C1", "statement": "cube 3 is 27", "kind": "exact", "threshold": "exact",
        "source": "the request", "component": "cube", "check": "tests",

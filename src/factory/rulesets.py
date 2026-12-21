@@ -81,9 +81,7 @@ def apply(target: RepoConfig, owner_token: str) -> list[str]:
     landing = trunk_landing(target, client)
     wanted = definitions(target, App("gate").record["id"], landing)
     existing = client.get("/rulesets")
-    # Rulesets made before targets had names, for the first sandbox.
-    legacy = {"sandbox-feature": "quadlab-feature", "sandbox-main": "quadlab-trunk"}
-    by_name = {legacy.get(r["name"], r["name"]): r["id"] for r in existing}
+    by_name = {r["name"]: r["id"] for r in existing}
     lines = []
     for ruleset in wanted:
         if ruleset["name"] in by_name:

@@ -196,12 +196,6 @@ class Sandbox:
                 time.sleep(0.3)
             raise RuntimeError(f"the {vendor.name} proxy did not start")
 
-    def proxy_log(self, vendor: Vendor, since: float | None = None) -> list[str]:
-        args = ["logs"]
-        if since is not None:
-            args += ["--since", str(int(since))]
-        return self._podman(*args, vendor.proxy_container, check=False).stdout.splitlines()
-
     # -- one agent container ---------------------------------------------------------
     def run(self, vendor: Vendor, image: str, argv: list[str], *, mounts: list[Mount],
             env: dict[str, str], secret_env: dict[str, str] | None = None,

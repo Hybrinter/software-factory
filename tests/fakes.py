@@ -26,8 +26,8 @@ from factory.gate import (
     read_contract,
     read_plan,
 )
-from factory.runner import UnsafeLocalRunner
 from factory.service import REVIEW_PASS, Kind, classify
+from local import UnsafeLocalRunner
 
 TARGET = RepoConfig("fix", "o/r", "trunk", "feat/", "work/", ("owner",))
 TOKEN = "sk-ant-oat01-" + "Zq9" * 30  # shaped like a credential; not one

@@ -14,17 +14,19 @@ from conftest import CONTRACT, Fixture
 from factory import audit, data, evidence, report
 from factory import store as st
 from factory.agents import AgentResult
-from factory.brief import brief_for, plan_document, render_brief
+from factory.brief import plan_document, render_brief
 from factory.contract import ContractError, load_contract
 from factory.doctor import audit as doctor
 from factory.gate import State, evaluate_component, evaluate_trunk
 from factory.onboard import find_data
 from factory.plan import PlanError, load_plan
 from factory.planning import check_draft, draft_from_plan, normalise
-from factory.prompts import builder_prompt, planner_prompt, reviewer_prompt
-from factory.runner import Outcome, UnsafeLocalRunner
+from factory.prompts import builder_prompt, planner_prompt
+from factory.reviewing import reviewer_prompt
+from factory.runner import Outcome
 from factory.service import GateService, Kind, Target
 from fakes import TARGET, TOKEN, World, write
+from local import UnsafeLocalRunner, brief_for
 
 VALUES = "1\n2\n3\n6\n"
 REPORT_SH = """\

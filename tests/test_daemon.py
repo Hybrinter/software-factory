@@ -15,7 +15,7 @@ from conftest import A1_CHECK, CUBE
 from factory import github
 from factory import store as st
 from factory.agents import AgentResult
-from factory.daemon import quota_report, remove_placeholders
+from factory.daemon import remove_placeholders
 from factory.service import REVIEW_BLOCK, REVIEW_PASS
 from fakes import TOKEN, World, write
 
@@ -242,11 +242,6 @@ acceptance:
     assert world.state("cube", "two").state == st.MERGED
     assert world.state("quad", "two").state == st.MERGED
     assert [c["model"] for c in world.agents.build_calls] == ["sonnet", "opus"]  # routine, core
-    report = quota_report(world.store)
-    assert report["merged_components"] == 2
-    assert report["builders"]["sonnet"]["merged"] == 1 and report["builders"]["opus"]["merged"] == 1
-    assert report["builders"]["opus"]["weekly_share"] == pytest.approx(0.01)
-    assert report["reviews"]["runs"] == 2
 
 
 def test_store_sql_filters_and_concurrent_threads(tmp_path):

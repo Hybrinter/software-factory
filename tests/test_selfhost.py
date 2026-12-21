@@ -17,6 +17,18 @@ def contract():
     return load_contract((ROOT / ".factory/repo.yaml").read_bytes())
 
 
+def loaded_at_start(module: str) -> set[str]:
+    """The factory's modules that `module` imports at its top level."""
+    tree = ast.parse((ROOT / "src/factory" / f"{module}.py").read_text(encoding="utf-8"))
+    names = set()
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module == "factory":
+            names |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("factory."):
+            names.add(node.module.split(".")[1])
+    return names
+
+
 def imported_by(module: str, seen: set[str] | None = None) -> set[str]:
     """Every module of the factory that `module` loads, directly or through another,
     wherever in the file the import is written."""
@@ -44,7 +56,11 @@ def test_everything_the_gate_runs_waits_for_the_owner():
     """The gate decides merges. Its own code, and every module it loads, must never
     merge on the checks alone: a change there could weaken the checks that admit it."""
     rules = contract()
-    kernel = imported_by("service") | imported_by("gate") | {"cli", "sandbox", "agents", "proxy"}
+    # The daemon runs the gate as `python -m factory.cli gate`, so whatever the command
+    # line loads at its start runs with the gate's identity too.
+    kernel = set().union(*(imported_by(m) for m in ("service", "gate", "agents", "proxy")),
+                         *(imported_by(m) for m in loaded_at_start("cli")), {"cli"})
+    assert "reviewing" in kernel  # what the reviewer is told
     for module in sorted(kernel):
         assert rules.review_reason(f"src/factory/{module}.py") == OWNER_ONLY, module
     assert "daemon" not in kernel  # the gate does not depend on the code it judges for

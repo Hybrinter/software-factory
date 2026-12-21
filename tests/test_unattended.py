@@ -342,7 +342,8 @@ def test_a_nightly_failure_gets_one_issue_which_closes_when_the_check_passes(wor
     night(world)
     assert issue["state"] == "closed"
     assert "`slow` passes again on `trunk`." in world.hub.said(issue["number"])
-    assert not world.store.marks("nightly-issue:")
+    assert not world.store.db.execute(
+        "SELECT key FROM marks WHERE key LIKE 'nightly-issue:%'").fetchall()
 
 
 def test_a_check_that_constrains_nothing_is_reported_by_the_nightly_audit(world):

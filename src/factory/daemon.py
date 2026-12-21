@@ -59,11 +59,10 @@ from factory.pipeline import CheckSteps, RequestSteps
 from factory.plan import Plan, PlanError, holds_output
 from factory.prompts import (
     CONDENSE_SCHEMA,
-    GROUNDS,
     builder_prompt,
     condense_prompt,
-    reviewer_prompt,
 )
+from factory.reviewing import GROUNDS, reviewer_prompt
 from factory.runner import PodmanRunner, data_problem
 from factory.sandbox import PROXY_IMAGE, Mount
 from factory.service import REVIEW_BLOCK, REVIEW_PASS
@@ -1089,17 +1088,6 @@ class Daemon(RequestSteps, CheckSteps, DecisionSteps, LandingSteps, UpkeepSteps,
             self.store.set_mark("daemon:alive", str(int(time.time())))
             time.sleep(interval)
 
-    def pending(self) -> list[st.ComponentState]:
-        """Components that are neither merged nor waiting for the owner."""
-        waiting = []
-        for target_name, slug in self.store.features():
-            feature = self.load_feature(self.config.target(target_name), slug)
-            for component in (feature.plan.components if feature else ()):
-                state = self.store.component(target_name, slug, component.name)
-                if state.state not in (st.MERGED, st.DECISION):
-                    waiting.append(state)
-        return waiting
-
     # -- build -----------------------------------------------------------------------
     def start_tree(self, feature: Feature, state: st.ComponentState) -> tuple[str, str | None]:
         """The tree a builder starts from, and a note if an earlier attempt was dropped.
@@ -1538,47 +1526,3 @@ def make_daemon(config: Config, log=print, session: str = SESSION) -> Daemon:
             target, state / session / f"{target.repo.replace('/', '--')}.git", app.token,
             identity=identity),
         concurrency=config.concurrency, fetch_interval=15.0)
-
-
-def quota_report(store: st.Store) -> dict:
-    """Quota per merged component, by builder model (design sections 2.6.4 and 2.9).
-
-    A component is counted under the model whose build merged. Everything spent on its
-    earlier attempts is charged to it too, under the model that spent it."""
-    merged = {(c.target, c.slug, c.component) for c in store.components() if c.state == st.MERGED}
-    builders: dict[str, dict] = {}
-    reviews = {"runs": 0, "seconds": 0.0, "weekly_share": 0.0, "five_hour_share": 0.0,
-               "blocks": 0}
-    final_model: dict[tuple, str] = {}
-    for run in store.runs():
-        key = (run["target"], run["slug"], run["component"])
-        if key not in merged or run["finished_at"] is None:
-            continue
-        before, after = run["quota_before"] or {}, run["quota_after"] or {}
-        if run["stage"] == "build":
-            row = builders.setdefault(run["model"], {
-                "runs": 0, "seconds": 0.0, "cost_usd": 0.0, "weekly_share": 0.0,
-                "five_hour_share": 0.0, "output_tokens": 0, "merged": 0})
-            row["runs"] += 1
-            row["seconds"] += run["seconds"] or 0
-            row["cost_usd"] += run["cost_usd"] or 0
-            for name, field in (("seven_day", "weekly_share"), ("five_hour", "five_hour_share")):
-                a, b = (after.get(name) or {}).get("used"), (before.get(name) or {}).get("used")
-                if a is not None and b is not None and a >= b:
-                    row[field] += a - b
-            for used in ((run["usage"] or {}).get("models") or {}).values():
-                row["output_tokens"] += used.get("output", 0)
-            if run["ok"] and run["outcome"] == "done":
-                final_model[key] = run["model"]
-        elif run["stage"] == "review":
-            reviews["runs"] += 1
-            reviews["seconds"] += run["seconds"] or 0
-            reviews["blocks"] += run["outcome"] == "block"
-            for name, field in (("weekly", "weekly_share"), ("five_hour", "five_hour_share")):
-                a = (after.get(name) or {}).get("remaining")
-                b = (before.get(name) or {}).get("remaining")
-                if a is not None and b is not None and b >= a:
-                    reviews[field] += b - a
-    for model in final_model.values():
-        builders[model]["merged"] += 1
-    return {"merged_components": len(merged), "builders": builders, "reviews": reviews}

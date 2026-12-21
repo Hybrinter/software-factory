@@ -46,8 +46,8 @@ CHECK_NAME = "factory/gate"
 # GitHub credential, so nothing else can post as that App.
 REVIEW_PASS = "<!-- factory:review verdict=pass -->"
 REVIEW_BLOCK = "<!-- factory:review verdict=block -->"
-# Also in the body when the reviewer was from the builder's own vendor: the fallback on
-# the API credit. A repository that sets `strict_cross_vendor` does not accept it.
+# In the body when the reviewer was from the builder's own vendor. A repository that sets
+# `strict_cross_vendor` does not accept it.
 REVIEW_SAME_VENDOR = "<!-- factory:review vendor=same -->"
 NIGHTLY_CHECK = "factory/nightly"
 # A neutral or skipped conclusion satisfies a required check on GitHub, so the gate
@@ -103,10 +103,8 @@ def classify(config: RepoConfig, base_ref: str, head_ref: str, same_repo: bool) 
 
 
 class GateService:
-    def __init__(self, config: RepoConfig, gate_app: App | None = None,
-                 require_review: bool = True) -> None:
+    def __init__(self, config: RepoConfig, gate_app: App | None = None) -> None:
         self.config = config
-        self.require_review = require_review
         self.app = gate_app or App("gate")
         self.github = Client(config.repo, self.app.token)
         self.state = state_dir()
@@ -215,12 +213,11 @@ class GateService:
 
         if target.kind is Kind.COMPONENT:
             strict = bool(contract and contract.strict_cross_vendor)
-            review = (lambda: self.reviewer_result(pull["number"], head, strict)) \
-                if self.require_review else None
             verdict = evaluate_component(self.mirror, base, head, target.slug, target.component,
                                          self.runner_factory(), approved=approved,
                                          flagged=self.flagged_checks(), status_lookup=status,
-                                         review_lookup=review)
+                                         review_lookup=lambda: self.reviewer_result(
+                                             pull["number"], head, strict))
         elif target.kind is Kind.BRIEF:
             trunk = self.mirror.commit(f"refs/heads/{self.config.trunk}")
             verdict = evaluate_brief(self.mirror, base, head, target.slug, approved, trunk)
@@ -645,14 +642,3 @@ class GateService:
                         "commit": self.mirror.commit(trunk), "flagged": report.flagged,
                         "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n")
         return found
-
-    def poll_once(self, merge: bool = True) -> list[tuple[int, Target, Verdict | None]]:
-        """Evaluate every open pull request aimed at the trunk or a feature branch."""
-        results = []
-        for pull in sorted(self.github.open_pulls(), key=lambda p: p["number"]):
-            base = pull["base"]["ref"]
-            if base == self.config.trunk or self.config.slug_of(base):
-                target, verdict = self.handle(pull["number"], merge=merge)
-                results.append((pull["number"], target, verdict))
-        return results
-

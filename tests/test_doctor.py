@@ -3,9 +3,7 @@ from __future__ import annotations
 import pytest
 
 from conftest import CONTRACT
-from factory import scaffold
 from factory.config import RepoConfig
-from factory.contract import load_contract
 from factory.doctor import audit
 from factory.service import Kind, classify
 
@@ -72,20 +70,6 @@ def test_flags_a_check_that_covers_nothing(fx):
 def test_invalid_contract_is_reported(fx):
     head = fx.commit("bad", fx.trunk, {".factory/repo.yaml": "version: 9\n"})
     assert run_audit(fx, head).problems
-
-
-@pytest.mark.parametrize("python", [True, False])
-def test_scaffold_writes_a_valid_contract(tmp_path, python):
-    if python:
-        (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
-        (tmp_path / "uv.lock").write_text("")
-    assert scaffold.write(tmp_path, owner="someone") == [
-        ".factory/repo.yaml", ".factory/Containerfile", "CODEOWNERS"]
-    contract = load_contract((tmp_path / ".factory/repo.yaml").read_text())
-    assert contract.approvers == ("someone",)
-    # Conservative by default: source code does not auto-merge until the owner adds a rule.
-    assert contract.review_reason("src/pkg/a.py") is not None
-    assert scaffold.write(tmp_path, owner="someone") == []  # never overwrites
 
 
 CONFIG = RepoConfig("t", "o/r", "sandbox/main", "sandbox/feature/", "sandbox/work/", ("o",))

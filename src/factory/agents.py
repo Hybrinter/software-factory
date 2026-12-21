@@ -24,12 +24,12 @@ import os
 import re
 import shutil
 import tempfile
-import time  # noqa: F401  (strptime)
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from factory.credentials import AGY_LOGIN_FILES, agy_login_dir
-from factory.prompts import BUILD_SCHEMA, GROUNDS, REVIEW_SCHEMA
+from factory.reviewing import BUILD_SCHEMA, GROUNDS, REVIEW_SCHEMA
 from factory.sandbox import AGY, CLAUDE, PROXY_IMAGE, Mount, Sandbox
 
 BUILDER_TOOLS = "Bash Read Edit Write Glob Grep"
