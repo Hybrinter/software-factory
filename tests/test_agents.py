@@ -14,6 +14,7 @@ from factory.agents import (
     MAX_PROMPT_ARGUMENT,
     Agents,
     ClaudeStream,
+    claude_model,
     interpret_agy,
     interpret_claude,
     parse_agy_quota,
@@ -241,6 +242,17 @@ def test_a_login_token_renewed_during_a_run_is_searched_for(login, tmp_path):
     Agents(Podman(BUILT, renew), None, scanner.learn).build(
         harness="agy", image="i", worktree=tmp_path, model="m", prompt="p")
     assert scanner.scan("first-" + "a" * 30, "a file") and scanner.scan(renewed, "a file")
+
+
+def test_an_effort_level_at_the_end_of_a_claude_models_name_is_passed_on(tmp_path):
+    podman = Podman(json.dumps(RESULT))
+    result = Agents(podman, TOKEN).build(
+        harness="claude", image="i", worktree=tmp_path, model="claude-sonnet-5-6-medium",
+        prompt="p")
+    assert result.ok and result.model == "claude-sonnet-5-6-medium"
+    at = podman.argv.index("--model")
+    assert podman.argv[at:at + 4] == ["--model", "claude-sonnet-5-6", "--effort", "medium"]
+    assert claude_model("claude-opus-5-6") == ["--model", "claude-opus-5-6"]
 
 
 def test_claude_reviews_from_read_only_mounts_without_a_shell(tmp_path):

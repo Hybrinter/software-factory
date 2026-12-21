@@ -559,9 +559,9 @@ builder, and Opus 5.6 writes the checks for what it builds and reviews it.
 | Job | Default model | If that fails or runs out |
 | --- | --- | --- |
 | Planning, brief, back-translation, decisions | Claude Opus 5.6 | Planning waits; building continues |
-| Building a `routine` component (**the default**) | Claude Sonnet 5.5 | Second and third attempts Opus 5.6 |
+| Building a `routine` component (**the default**) | Claude Sonnet 5.6, medium effort | Second and third attempts Opus 5.6 |
 | Its acceptance checks and its review | Gemini 4 Neon | Waits for Google's window |
-| Building a `core` component | Gemini Helium | Second attempt Helium, third Gemini 4 Carbon |
+| Building a `core` component | Gemini Helium | Second attempt Helium, third Gemini 4 Neon |
 | Its acceptance checks and its review | Claude Opus 5.6 | Waits for Claude's window |
 | Back-translating the checks Opus wrote | Gemini 4 Neon | Waits for Google's window |
 | Explorations | Gemini Helium | Waits for Google's window |

@@ -49,7 +49,8 @@ class RepoConfig:
 
 @dataclass(frozen=True)
 class Route:
-    """Which model does a job, by attempt. The last entry repeats."""
+    """Which model does a job, by attempt. The last entry repeats. A name can end in an
+    effort level, such as `-medium`, for either vendor."""
 
     harness: str  # "claude" or "agy"
     models: tuple[str, ...]
@@ -62,9 +63,9 @@ class Route:
 # same for every attempt, so all of a class's builders come from one vendor, and its
 # checks and reviews from another. `check_independence` holds the table to that.
 DEFAULT_ROUTES = {
-    "build.routine": Route("claude", ("sonnet", "claude-opus-5-6")),
+    "build.routine": Route("claude", ("claude-sonnet-5-6-medium", "claude-opus-5-6")),
     "build.core": Route("agy", ("gemini-helium-high", "gemini-helium-high",
-                                "gemini-4-carbon-high")),
+                                "gemini-4-neon-high")),
     # The jobs that judge a builder's work. The plain name is for what Claude builds,
     # and `<job>.<harness>` for what that harness builds.
     "review": Route("agy", ("gemini-4-neon-high",)),

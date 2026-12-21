@@ -431,7 +431,8 @@ def test_retries_running_out_becomes_a_decision_to_try_again_with_guidance(world
     world.run()
     assert world.state("cube", SLUG).state == st.MERGED
     assert "Multiply the argument thrice." in world.agents.build_calls[3]["prompt"]
-    assert world.agents.build_calls[3]["model"] == "sonnet"  # the attempts start again
+    # The attempts start again.
+    assert world.agents.build_calls[3]["model"] == "claude-sonnet-5-6-medium"
 
 
 def test_a_change_the_checks_do_not_cover_waits_for_the_owners_review(fx, tmp_path):

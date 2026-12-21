@@ -28,9 +28,11 @@ repositories:
 # come from one vendor, and its acceptance checks and reviews from the other; the factory
 # does not start on a table that breaks this. Move a class to another vendor only while no
 # feature is being built: the checks of one in progress are already written.
+# A name can end in an effort level, for either vendor. Two models are never used, by the
+# owner's decision: Gemini Carbon, and Sonnet 5.5, which is also what plain `sonnet` means.
 routing:
-  build.routine: {harness: claude, models: [sonnet, claude-opus-5-6]}
-  build.core: {harness: agy, models: [gemini-helium-high, gemini-helium-high, gemini-4-carbon-high]}
+  build.routine: {harness: claude, models: [claude-sonnet-5-6-medium, claude-opus-5-6]}
+  build.core: {harness: agy, models: [gemini-helium-high, gemini-helium-high, gemini-4-neon-high]}
   # For what Claude builds, and with `.agy` for what Gemini builds. `translate` says what
   # each check asserts, and is never from the vendor that wrote it.
   acceptance: {harness: agy, models: [gemini-4-neon-high]}

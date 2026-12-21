@@ -140,8 +140,12 @@ def test_the_routes_and_the_unattended_settings_are_read():
     # The Pro plan does not include Fable.
     assert not any("fable" in model for route in config.routes.values()
                    for model in route.models)
-    assert not any(model in ("opus", "claude-opus-5-5") for route in config.routes.values()
-                   for model in route.models)
+    # The owner's choice: no Carbon, and nothing older than Claude 5.6. A short name such
+    # as `sonnet` means whatever the installed Claude Code says, which is Sonnet 5.5.
+    names = {(route.harness, model) for route in config.routes.values() for model in route.models}
+    assert not any("carbon" in model for _harness, model in names)
+    assert all(model.startswith(("claude-opus-5-6", "claude-sonnet-5-6"))
+               for harness, model in names if harness == "claude")
     assert 0 <= config.nightly_hour < 24 and config.report_label == "factory-report"
 
 

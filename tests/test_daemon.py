@@ -52,7 +52,8 @@ def test_a_refused_build_is_retried_with_the_next_model_and_the_reason(world):
     world.run()
     assert world.state().state == st.MERGED and world.state().attempts == 2
     first, second = world.agents.build_calls
-    assert (first["model"], second["model"]) == ("sonnet", "claude-opus-5-6")
+    assert (first["model"], second["model"]) == (
+        "claude-sonnet-5-6-medium", "claude-opus-5-6")
     assert "The previous attempt" not in first["prompt"]
     assert "Check `tests` failed." in second["prompt"] and "FAILED" in second["prompt"]
     # The retry started from the first attempt's files.
@@ -65,7 +66,7 @@ def test_three_refusals_become_a_decision(world):
     state = world.state()
     assert state.state == st.DECISION and state.attempts == 3
     assert [c["model"] for c in world.agents.build_calls] == [
-        "sonnet", "claude-opus-5-6", "claude-opus-5-6"]
+        "claude-sonnet-5-6-medium", "claude-opus-5-6", "claude-opus-5-6"]
     assert world.hub.labels == [(100, "decision-needed")]
     assert not world.agents.review_calls
 
@@ -243,7 +244,8 @@ acceptance:
     assert world.state("cube", "two").state == st.MERGED
     assert world.state("quad", "two").state == st.MERGED
     # Gemini builds the core one, so Claude reviews it.
-    assert [c["model"] for c in world.agents.build_calls] == ["sonnet", "gemini-helium-high"]
+    assert [c["model"] for c in world.agents.build_calls] == [
+        "claude-sonnet-5-6-medium", "gemini-helium-high"]
     assert [(c["harness"], c["model"]) for c in world.agents.review_calls] == [
         ("agy", "gemini-4-neon-high"), ("claude", "claude-opus-5-6")]
 

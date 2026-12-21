@@ -54,6 +54,17 @@ LIMIT_TEXT = re.compile(
     r"resource[_ ]exhausted|\b429\b)", re.IGNORECASE)
 
 
+EFFORT = re.compile(r"-(low|medium|high|xhigh|max)$")
+
+
+def claude_model(name: str) -> list[str]:
+    """The arguments that choose a Claude model. `agy` has the effort level in its models'
+    names, and routes name Claude's the same way: `claude-sonnet-5-6-medium`."""
+    effort = EFFORT.search(name)
+    return ["--model", name[:effort.start()], "--effort", effort.group(1)] if effort \
+        else ["--model", name]
+
+
 def claude_binary() -> Path:
     """The pinned Claude Code binary, resolved through its version symlink."""
     path = Path(os.environ.get("FACTORY_CLAUDE_BIN", Path.home() / ".local" / "bin" / "claude"))
@@ -330,7 +341,7 @@ class Agents:
         mounts = [Mount(worktree, "/work", writable), Mount(home, "/home/agent", True),
                   Mount(binary or claude_binary(), "/usr/local/bin/claude"),
                   *data, *self.sandbox.tool_mounts()]
-        argv = ["claude", "-p", "--model", model, "--setting-sources", "user",
+        argv = ["claude", "-p", *claude_model(model), "--setting-sources", "user",
                 "--output-format", "stream-json", "--verbose",
                 "--allowedTools", tools]
         if schema:
