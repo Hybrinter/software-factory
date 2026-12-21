@@ -16,7 +16,7 @@ from factory import store as st
 from factory.agents import AgentResult
 from factory.config import DEFAULT_ROUTES, Config, RepoConfig
 from factory.credentials import Scanner
-from factory.daemon import Daemon, Workshop
+from factory.daemon import Daemon
 from factory.gate import (
     State,
     evaluate_brief,
@@ -29,6 +29,7 @@ from factory.gate import (
     read_plan,
 )
 from factory.service import REVIEW_PASS, Kind, classify
+from factory.sides import Workshop
 from local import UnsafeLocalRunner
 
 TARGET = RepoConfig("fix", "o/r", "trunk", "feat/", "work/", ("owner",))

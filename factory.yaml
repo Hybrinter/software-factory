@@ -1,9 +1,9 @@
 # Targets the factory may act on. It never touches anything not listed here.
 #
-# The factory is validated on branches of its own repository. Each sandbox trunk
-# stands in for a separate target repository's `main` and shares no history with
-# the factory's code. The `factory` target is this repository's own `main`: the
-# factory builds itself under the contract in `.factory/repo.yaml`.
+# `quadlab` is the sandbox: a branch of this repository that stands in for a separate
+# target repository's `main` and shares no history with the factory's code. The `factory`
+# target is this repository's own `main`: the factory builds itself under the contract
+# in `.factory/repo.yaml`.
 repositories:
   - name: factory            # the factory's own code
     repo: Hybrinter/software-factory
@@ -11,27 +11,12 @@ repositories:
     feature_prefix: feature/
     work_prefix: work/
     owners: [Hybrinter]
-  - name: quadlab            # Python
+  - name: quadlab            # the sandbox
     repo: Hybrinter/software-factory
     trunk: sandbox/main
     feature_prefix: sandbox/feature/
     work_prefix: sandbox/work/
     owners: [Hybrinter]
-  - name: rootlab            # Rust
-    repo: Hybrinter/software-factory
-    trunk: sandbox-rs/main
-    feature_prefix: sandbox-rs/feature/
-    work_prefix: sandbox-rs/work/
-    owners: [Hybrinter]
-  - name: statlab            # Python, with reference data kept outside git, and reports
-    repo: Hybrinter/software-factory
-    trunk: sandbox-st/main
-    feature_prefix: sandbox-st/feature/
-    work_prefix: sandbox-st/work/
-    owners: [Hybrinter]
-    # Where this machine keeps the directories the contract lists under
-    # `environment.data`. The default is ~/.local/share/software-factory/data/<name>/.
-    # data: /srv/factory-data/statlab
   - name: pact-factory
     repo: Hybrinter/PACT-Factory
     trunk: main

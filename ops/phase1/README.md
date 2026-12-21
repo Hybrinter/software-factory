@@ -62,8 +62,7 @@ the finished feature was reported green and left open for the owner.
   or open a pull request, and proposing a repository's real checks is an agent's job.
 - **The gate runs under the owner's Linux account.** The design gives it its own user; that
   separation matters once agents run on the same machine, in phase 2.
-- **The gate is a command, not a service.** `factory gate poll` exists; nothing starts it at
-  boot yet.
+- **The gate is a command, not a service.** Since phase 4 the daemon runs it.
 - **Data mounts** in a contract are refused, and flaky-check detection is not built (phase 5).
 - A workflow-file tamper is not in the GitHub run, because GitHub itself refuses that push from
   the agent App. The local tests cover it.

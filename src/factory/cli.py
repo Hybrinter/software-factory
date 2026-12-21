@@ -273,8 +273,8 @@ def cmd_propose(args: argparse.Namespace) -> int:
     it proposes the same commits again from a new branch and closes the old pull
     request. GitHub goes by the last push that changed the diff, so nothing the App
     pushes on top of the owner's commit, short of changing the content, would do."""
-    from factory.daemon import Hub, Workshop, bot_identity
     from factory.github import App, Client
+    from factory.sides import Hub, Workshop, bot_identity
 
     target = repo_config(args.target)
     app = App("agent")

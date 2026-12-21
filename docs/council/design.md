@@ -108,10 +108,8 @@ The brief is at most two pages:
 
 `plan.yaml` is the machine form of the same content, read by the gate.
 
-**Opt-out.** A request may tick "skip brief approval". The gate honours it only inside limits the
-repository sets (`skip_brief`): by default at most two components and 50 deleted lines, no path
-that needs the owner, and no protected file other than the new acceptance checks. The brief is
-still written and is shown at Gate 2.
+**Opt-out.** Not built: every brief is approved. The design let a request skip that inside limits
+the repository set (`skip_brief`).
 
 ### 2.3 Components and per-feature contracts
 
@@ -206,7 +204,6 @@ automerge:
   - {paths: ["tests/**"], needs: [static, test]}
   - {paths: ["docs/**"], needs: [static]}
 report: {build: "quarto render reports"}
-skip_brief: {max_components: 2, max_deleted_lines: 50}
 approvers: [owner-login]
 landing: approve
 strict_cross_vendor: false
@@ -358,7 +355,7 @@ kind:
 
 | PR | Green if and only if |
 | --- | --- |
-| Brief, into a new `feature/<slug>` | It changes only `specs/<slug>/**`; `plan.yaml` is valid and its hashes match the staged files; and an approver's review exists on that commit, or `skip_brief` is ticked and its limits hold |
+| Brief, into a new `feature/<slug>` | It changes only `specs/<slug>/**`; `plan.yaml` is valid and its hashes match the staged files; and an approver's review exists on that commit |
 | Decision | An approver's review exists on that exact commit; `plan.yaml` matches any amended check; and the per-component checks pass on its tree |
 | Sync, `main` into `feature/<slug>` | Its tree equals the merge the gate computes itself, and the per-component checks pass on it |
 | Acceptance, `feature/<slug>` into `main` | The branch is up to date with `main`; every component has merged; every per-component and `feature`-stage check passes on it; and every promoted check has its red-then-green record, or `not shown red` where only an external `status` check judges it. GitHub separately requires your review |
@@ -549,24 +546,26 @@ overages stay off); or act outside allowlisted repositories.
 - Claude Code's terms say plan limits "assume ordinary, individual usage". An always-on queue is
   at the edge of that wording (inferred).
 
+**Changed in December 2026.** The owner moved from Max to Claude Pro. Pro has no API credits, and it
+refuses Fable. Opus 5.6 took over every job Fable had, and nothing runs on an API key any more. The
+estimate below was made for Max and has not been redone. Two streams run at once by default
+(`concurrency`), not one.
+
 **Who does what.** Routing is a table in the factory's configuration. Defaults:
 
 | Job | Default model | If that fails or runs out |
 | --- | --- | --- |
-| Planning, brief, back-translation, decisions | Claude Fable 5.2 | Planning waits; building continues |
+| Planning, brief, back-translation, decisions | Claude Opus 5.6 | Planning waits; building continues |
 | Acceptance checks | Gemini 4 Neon; Carbon for hard numerical rows | Waits for Google's window |
-| Building a `routine` component (**the default**) | Claude Sonnet 5.5 | Second attempt Opus 5.5, third Fable 5.2 |
-| Building a `core` component | Claude Opus 5.5 | Second attempt Opus 5.5, third Fable 5.2 |
-| Review | Gemini 4 Neon | Claude Sonnet 5.5 on the API credit, marked `same-vendor review`; a repository with `strict_cross_vendor: true` waits instead |
-| Condensing check logs for a retry | Claude Haiku 5.5 on the API credit | Gemini 4 Hydrogen |
+| Building a `routine` component (**the default**) | Claude Sonnet 5.5 | Second attempt Opus 5.5, third Opus 5.6 |
+| Building a `core` component | Claude Opus 5.5 | Second attempt Opus 5.5, third Opus 5.6 |
+| Review | Gemini 4 Neon | Waits for Google's window |
+| Condensing check logs for a retry | Gemini 4 Hydrogen | The builder gets the end of the raw output |
 
 A component is `core` when any of its rows is a `tolerance`, `convergence`, `invariant` or
 `statistical` row or is judged by a proof check; the planner may also mark one by hand.
 Everything else is `routine`. A builder never comes from the vendor that wrote the acceptance
-checks, so there is no Gemini builder. The API credit goes first to review fallback and log
-condensation; in the last week of the billing month the remainder is spent on Sonnet builds.
-Runs on the credit use `--bare`, which skips `CLAUDE.md`, skills and hooks, so their context is
-passed by flag.
+checks, so there is no Gemini builder.
 
 **Estimate (inferred).** The only public figures are Anthropic's from July 2025 for the same
 $100 tier: 140 to 280 hours of Sonnet 4 and 15 to 35 hours of Opus 4 a week. Models and limits

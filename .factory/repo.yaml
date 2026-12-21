@@ -21,7 +21,8 @@ checks:
      run: "pytest -q -p no:cacheprovider tests/properties --hypothesis-seed=$FACTORY_SEED",
      covers: ["src/factory/globs.py", "src/factory/treebuilder.py",
               "src/factory/credentials.py", "src/factory/store.py",
-              "src/factory/daemon.py", "src/factory/upkeep.py",
+              "src/factory/daemon.py", "src/factory/building.py",
+              "src/factory/sides.py", "src/factory/upkeep.py",
               "src/factory/rebuild.py"], timeout: 10m}
   # Nightly: stop the daemon at every boundary of three whole requests and at pairs of
   # boundaries, and require the same end as a run that was never stopped.
@@ -68,7 +69,8 @@ automerge:
             "src/factory/data.py", "src/factory/audit.py", "src/factory/reviewing.py"]
     needs: [owner]
   # The daemon's loop, its records and its upkeep: what unattended running rests on.
-  - paths: ["src/factory/daemon.py", "src/factory/store.py", "src/factory/upkeep.py"]
+  - paths: ["src/factory/daemon.py", "src/factory/building.py", "src/factory/sides.py",
+            "src/factory/store.py", "src/factory/upkeep.py"]
     needs: [static, test, property]
   # The rest of the daemon: planning, decisions, landing, prompts, reports, exploring
   # and onboarding. It cannot merge anything itself; the gate judges whatever it proposes.

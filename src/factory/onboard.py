@@ -181,7 +181,7 @@ class OnboardSteps:
         """What the factory makes of the files an onboarding agent wrote: the commit
         that holds them (None if they cannot be used at all), the files that were left
         out, the problems that remain, and the audit's text."""
-        from factory.daemon import remove_placeholders
+        from factory.building import remove_placeholders
 
         workshop, _hub = self.sides(target)
         repo = workshop.repo

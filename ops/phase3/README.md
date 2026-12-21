@@ -218,7 +218,7 @@ credential in a check.
 
 - **`analysis` and `explore` requests, and `judgement` rows.** The form offers both kinds and
   the daemon declines them with a comment.
-- **The `skip_brief` opt-out** for small work. The contract field is read and not acted on.
+- **The `skip_brief` opt-out** for small work. It is not built.
 - **A sub-issue per component.** Progress is in `factory daemon status` and on the request.
 - **Building the factory's own repository with the factory.** The design asks for this from
   phase 2. This repository has no `repo.yaml` and `main` has no ruleset.

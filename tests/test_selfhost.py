@@ -68,7 +68,7 @@ def test_everything_the_gate_runs_waits_for_the_owner():
 
 def test_the_daemons_own_code_can_merge_on_the_checks():
     rules = contract()
-    for module in ("daemon", "store", "upkeep"):
+    for module in ("daemon", "building", "sides", "store", "upkeep"):
         rule = rules.automerge_rule(f"src/factory/{module}.py")
         assert set(rule.needs) == {"static", "test", "property"}
         assert rules.review_reason(f"src/factory/{module}.py") is None  # `props` covers it

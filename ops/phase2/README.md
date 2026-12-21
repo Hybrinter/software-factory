@@ -63,9 +63,7 @@ anyone.
 Outside the test, the daemon is driven the same way:
 
 ```sh
-uv run factory daemon add --target quadlab --slug <slug>   # a feature whose brief has merged
 uv run factory daemon run --until-idle
-uv run factory daemon status --report
 ```
 
 ## Result on 2026-12-16

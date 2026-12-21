@@ -112,7 +112,7 @@ class ExploreSteps:
                 self.stop_request(request, "The explorer says this cannot be explored here: "
                                   + result.summary[:2000])
                 return True
-            from factory.daemon import remove_placeholders
+            from factory.building import remove_placeholders
 
             commit = None
             # The empty files the agent's sandbox leaves at the top are not its work.

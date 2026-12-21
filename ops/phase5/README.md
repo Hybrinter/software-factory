@@ -161,8 +161,7 @@ new pull request with the old description, and closes the old one. The owner app
 new one.
 
 `factory init` works in its own clone and scratch directory and labels its containers
-apart, so it can run beside the daemon. `factory init --owner LOGIN --path DIR` still
-writes the plain template, with no agent.
+apart, so it can run beside the daemon.
 
 ### What leaves the machine
 

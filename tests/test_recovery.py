@@ -32,7 +32,7 @@ import pytest
 from conftest import Fixture
 from factory import planning
 from factory import store as st
-from factory.daemon import Workshop
+from factory.sides import Workshop
 from fakes import FakeAgents, FakeHub, World, two_at_once, write
 from test_pipeline import AMEND, C1, C1_PATH, C1_WRONG, FORM, GOOD, OBJECTION, PLAN, SLUG
 

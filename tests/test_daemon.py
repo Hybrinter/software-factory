@@ -15,7 +15,7 @@ from conftest import A1_CHECK, CUBE
 from factory import github
 from factory import store as st
 from factory.agents import AgentResult
-from factory.daemon import remove_placeholders
+from factory.building import remove_placeholders
 from factory.service import REVIEW_BLOCK, REVIEW_PASS
 from fakes import TOKEN, World, two_at_once, write
 
