@@ -8,15 +8,29 @@ misparsed.
 
 from __future__ import annotations
 
+import atexit
 import os
+import re
 import subprocess
 import tempfile
+import threading
+import weakref
+from collections import OrderedDict
 from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
 
 ZERO = "0" * 40
 REGULAR_MODES = ("100644", "100755")
 SYMLINK_MODE = "120000"
+_HEX40 = re.compile(r"^[0-9a-f]{40}$")
+_SAFE_HEAD_REF = re.compile(r"^refs/heads/[A-Za-z0-9._/-]+$")
+_BATCH_POOL_MAX = 16
+_MAX_CACHED_BLOB_BYTES = 262_144
+
+_POOL_LOCK = threading.Lock()
+_BATCH_POOL: OrderedDict[int, _BatchReader] = OrderedDict()
+_REPO_IDS = count(1)
 
 
 class GitError(RuntimeError):
@@ -57,9 +71,174 @@ def _encode(text: str) -> bytes:
     return text.encode("utf-8", "surrogateescape")
 
 
+def _cache_put(cache: OrderedDict, key, value, limit: int) -> None:
+    if key in cache:
+        cache.move_to_end(key)
+    cache[key] = value
+    while len(cache) > limit:
+        cache.popitem(last=False)
+
+
+class _BatchReader:
+    """Persistent `git cat-file --batch` reader for immutable 40-hex object lookups."""
+
+    def __init__(self, path: Path) -> None:
+        env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C",
+                   GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1")
+        self._lock = threading.Lock()
+        self._closed = False
+        self._proc = subprocess.Popen(
+            ["git", "cat-file", "--batch"], cwd=path,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+
+    def read_object(self, sha: str) -> tuple[str, bytes] | None:
+        with self._lock:
+            if self._closed or self._proc.poll() is not None:
+                raise EOFError("batch reader closed")
+            assert self._proc.stdin is not None and self._proc.stdout is not None
+            self._proc.stdin.write(f"{sha}\n".encode())
+            self._proc.stdin.flush()
+            header = self._proc.stdout.readline()
+            if not header:
+                raise EOFError("batch reader EOF")
+            parts = header.rstrip(b"\r\n").split()
+            if len(parts) == 2 and parts[1] == b"missing":
+                return None
+            if len(parts) != 3:
+                raise GitError(f"unexpected cat-file header: {header!r}")
+            _name, kind, size_b = parts
+            size = int(size_b)
+            data = self._proc.stdout.read(size)
+            nl = self._proc.stdout.read(1)
+            if len(data) != size or nl != b"\n":
+                raise EOFError("truncated cat-file body")
+            return kind.decode(), data
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            for pipe in (self._proc.stdin, self._proc.stdout):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+            if self._proc.poll() is None:
+                try:
+                    self._proc.terminate()
+                    self._proc.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    try:
+                        self._proc.kill()
+                        self._proc.wait(timeout=1)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+
+
+def _close_reader(repo_id: int) -> None:
+    with _POOL_LOCK:
+        reader = _BATCH_POOL.pop(repo_id, None)
+    if reader is not None:
+        reader.close()
+
+
+def _close_all_readers() -> None:
+    with _POOL_LOCK:
+        readers = list(_BATCH_POOL.values())
+        _BATCH_POOL.clear()
+    for reader in readers:
+        reader.close()
+
+
+atexit.register(_close_all_readers)
+
+
+def _acquire_reader(repo_id: int, path: Path) -> _BatchReader:
+    evicted: list[_BatchReader] = []
+    with _POOL_LOCK:
+        reader = _BATCH_POOL.get(repo_id)
+        if reader is not None:
+            _BATCH_POOL.move_to_end(repo_id)
+            return reader
+        reader = _BatchReader(path)
+        _BATCH_POOL[repo_id] = reader
+        while len(_BATCH_POOL) > _BATCH_POOL_MAX:
+            _old_id, old_reader = _BATCH_POOL.popitem(last=False)
+            evicted.append(old_reader)
+    for old_reader in evicted:
+        old_reader.close()
+    return reader
+
+
+def _parse_tree_entries(raw: bytes) -> list[tuple[bytes, str, str]]:
+    """Parse raw git tree object bytes into `(mode_bytes, name, sha_hex)` tuples."""
+    entries: list[tuple[bytes, str, str]] = []
+    offset, total = 0, len(raw)
+    while offset < total:
+        space = raw.index(b" ", offset)
+        nul = raw.index(b"\0", space + 1)
+        mode = raw[offset:space]
+        name = _decode(raw[space + 1:nul])
+        sha = raw[nul + 1:nul + 21].hex()
+        offset = nul + 21
+        entries.append((mode, name, sha))
+    return entries
+
+
 class Repo:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
+        self._repo_id = next(_REPO_IDS)
+        self._lock = threading.RLock()
+        self._tree_cache: OrderedDict[str, str] = OrderedDict()
+        self._files_cache: OrderedDict[str, dict[str, tuple[str, str]]] = OrderedDict()
+        self._blob_cache: OrderedDict[str, bytes] = OrderedDict()
+        self._ancestor_cache: OrderedDict[tuple[str, str], bool] = OrderedDict()
+        self._diff_cache: OrderedDict[tuple[str, str], tuple[Entry, ...]] = OrderedDict()
+        self._exists_cache: OrderedDict[str, bool] = OrderedDict()
+        weakref.finalize(self, _close_reader, self._repo_id)
+
+    def close(self) -> None:
+        _close_reader(self._repo_id)
+
+    def _git_dir(self) -> Path | None:
+        dot = self.path / ".git"
+        if dot.is_dir():
+            return dot
+        if (self.path / "HEAD").is_file():
+            return self.path
+        return None
+
+    def _resolve_loose_ref(self, rev: str) -> str | None:
+        if _HEX40.match(rev):
+            return rev
+        if not _SAFE_HEAD_REF.match(rev) or ".." in rev:
+            return None
+        git_dir = self._git_dir()
+        if git_dir is None:
+            return None
+        ref_file = git_dir / rev
+        try:
+            if ref_file.is_file():
+                val = ref_file.read_text(encoding="ascii", errors="ignore").strip()
+                if _HEX40.match(val):
+                    return val
+        except OSError:
+            return None
+        return None
+
+    def _read_object(self, sha: str) -> tuple[str, bytes] | None:
+        for attempt in range(2):
+            reader = _acquire_reader(self._repo_id, self.path)
+            try:
+                return reader.read_object(sha)
+            except (EOFError, BrokenPipeError, OSError):
+                _close_reader(self._repo_id)
+                if attempt == 1:
+                    raise
+        return None
 
     def run(self, *args: str, stdin: bytes | None = None, env: dict[str, str] | None = None,
             check: bool = True) -> subprocess.CompletedProcess[bytes]:
@@ -77,53 +256,175 @@ class Repo:
         return _decode(self.run(*args).stdout).strip()
 
     # -- objects -------------------------------------------------------------
+    def has_commit(self, sha: str) -> bool:
+        """Whether `sha` exists as a commit object in this repository."""
+        if not self.path.exists():
+            return False
+        if not _HEX40.match(sha):
+            return self.run("cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode == 0
+        with self._lock:
+            if sha in self._exists_cache:
+                self._exists_cache.move_to_end(sha)
+                return True
+        try:
+            obj = self._read_object(sha)
+        except (GitError, OSError):
+            return False
+        if obj is not None and obj[0] == "commit":
+            with self._lock:
+                _cache_put(self._exists_cache, sha, True, 4096)
+            return True
+        return self.run("cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode == 0
+
     def commit(self, rev: str) -> str:
-        return self.text("rev-parse", "--verify", f"{rev}^{{commit}}")
+        sha = self._resolve_loose_ref(rev)
+        if sha is not None:
+            with self._lock:
+                if sha in self._exists_cache:
+                    self._exists_cache.move_to_end(sha)
+                    return sha
+            try:
+                obj = self._read_object(sha)
+            except (GitError, OSError):
+                obj = None
+            if obj is not None and obj[0] == "commit":
+                with self._lock:
+                    _cache_put(self._exists_cache, sha, True, 4096)
+                return sha
+        out = self.text("rev-parse", "--verify", f"{rev}^{{commit}}")
+        with self._lock:
+            _cache_put(self._exists_cache, out, True, 4096)
+        return out
 
     def tree(self, rev: str) -> str:
-        return self.text("rev-parse", "--verify", f"{rev}^{{tree}}")
+        sha = self._resolve_loose_ref(rev)
+        if sha is not None:
+            with self._lock:
+                cached = self._tree_cache.get(sha)
+                if cached is not None:
+                    self._tree_cache.move_to_end(sha)
+                    return cached
+            try:
+                obj = self._read_object(sha)
+            except (GitError, OSError):
+                obj = None
+            if obj is not None:
+                kind, data = obj
+                if kind == "tree":
+                    with self._lock:
+                        _cache_put(self._tree_cache, sha, sha, 4096)
+                    return sha
+                if kind == "commit":
+                    first = data.split(b"\n", 1)[0]
+                    if first.startswith(b"tree ") and len(first) == 45:
+                        tree_sha = first[5:].decode("ascii")
+                        with self._lock:
+                            _cache_put(self._exists_cache, sha, True, 4096)
+                            _cache_put(self._tree_cache, sha, tree_sha, 4096)
+                        return tree_sha
+        out = self.text("rev-parse", "--verify", f"{rev}^{{tree}}")
+        if sha is not None:
+            with self._lock:
+                _cache_put(self._tree_cache, sha, out, 4096)
+        return out
 
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
+        a = self._resolve_loose_ref(ancestor)
+        d = self._resolve_loose_ref(descendant)
+        if a is not None and d is not None:
+            if a == d and self.has_commit(a):
+                return True
+            with self._lock:
+                cached = self._ancestor_cache.get((a, d))
+                if cached is not None:
+                    self._ancestor_cache.move_to_end((a, d))
+                    return cached
+            done = self.run("merge-base", "--is-ancestor", a, d, check=False)
+            if done.returncode not in (0, 1):
+                raise GitError(_decode(done.stderr).strip())
+            ans = done.returncode == 0
+            with self._lock:
+                _cache_put(self._ancestor_cache, (a, d), ans, 4096)
+            return ans
         done = self.run("merge-base", "--is-ancestor", ancestor, descendant, check=False)
         if done.returncode not in (0, 1):
             raise GitError(_decode(done.stderr).strip())
         return done.returncode == 0
 
     def blob(self, sha: str) -> bytes:
-        return self.run("cat-file", "blob", sha).stdout
+        if not _HEX40.match(sha):
+            return self.run("cat-file", "blob", sha).stdout
+        with self._lock:
+            cached = self._blob_cache.get(sha)
+            if cached is not None:
+                self._blob_cache.move_to_end(sha)
+                return cached
+        obj = self._read_object(sha)
+        if obj is None or obj[0] != "blob":
+            raise GitError(f"git cat-file blob: missing or not a blob: {sha}")
+        data = obj[1]
+        if len(data) <= _MAX_CACHED_BLOB_BYTES:
+            with self._lock:
+                _cache_put(self._blob_cache, sha, data, 2048)
+        return data
 
     def entry_at(self, treeish: str, path: str) -> tuple[str, str] | None:
         """(mode, sha) of `path` in a tree, or None if absent."""
-        out = self.run("ls-tree", "-z", treeish, "--", path).stdout
-        for record in out.split(b"\0"):
-            if not record:
-                continue
-            meta, _, name = record.partition(b"\t")
-            mode, kind, sha = meta.split()
-            if _decode(name) == path and kind == b"blob":
-                return mode.decode(), sha.decode()
-        return None
+        files = self.files(treeish)
+        entry = files.get(path)
+        if entry is None or entry[0] == "160000":
+            return None
+        return entry
 
     def read(self, treeish: str, path: str) -> bytes | None:
         entry = self.entry_at(treeish, path)
         return self.blob(entry[1]) if entry else None
 
+    def _collect_tree(self, tree_sha: str, prefix: str,
+                      out: dict[str, tuple[str, str]]) -> None:
+        obj = self._read_object(tree_sha)
+        if obj is None or obj[0] != "tree":
+            raise GitError(f"unexpected object for tree {tree_sha}")
+        for mode, name, sha in _parse_tree_entries(obj[1]):
+            if mode in (b"40000", b"040000"):
+                self._collect_tree(sha, f"{prefix}{name}/", out)
+            else:
+                out[f"{prefix}{name}"] = (mode.decode("ascii"), sha)
+
     def files(self, treeish: str) -> dict[str, tuple[str, str]]:
         """Every file in a tree: path -> (mode, sha)."""
-        out = self.run("ls-tree", "-r", "-z", treeish).stdout
-        result = {}
-        for record in out.split(b"\0"):
-            if record:
-                meta, _, name = record.partition(b"\t")
-                mode, _kind, sha = meta.split()
-                result[_decode(name)] = (mode.decode(), sha.decode())
-        return result
+        tree_sha = self.tree(treeish)
+        with self._lock:
+            cached = self._files_cache.get(tree_sha)
+            if cached is not None:
+                self._files_cache.move_to_end(tree_sha)
+                return dict(cached)
+        result: dict[str, tuple[str, str]] = {}
+        self._collect_tree(tree_sha, "", result)
+        with self._lock:
+            _cache_put(self._files_cache, tree_sha, result, 1024)
+        return dict(result)
 
     # -- comparing -----------------------------------------------------------
     def diff(self, old: str, new: str) -> list[Entry]:
         """Tree entries that differ between two trees or commits."""
+        o = self._resolve_loose_ref(old)
+        n = self._resolve_loose_ref(new)
+        if o is not None and n is not None:
+            if o == n:
+                with self._lock:
+                    if o in self._exists_cache or o in self._tree_cache:
+                        return []
+            with self._lock:
+                cached = self._diff_cache.get((o, n))
+                if cached is not None:
+                    self._diff_cache.move_to_end((o, n))
+                    return list(cached)
+            old_arg, new_arg = o, n
+        else:
+            old_arg, new_arg = old, new
         out = self.run("diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev",
-                       "--no-commit-id", old, new).stdout
+                       "--no-commit-id", old_arg, new_arg).stdout
         fields = out.split(b"\0")
         entries = []
         for index in range(0, len(fields) - 1, 2):
@@ -131,6 +432,9 @@ class Repo:
             old_mode, new_mode, old_sha, new_sha, status = meta.lstrip(":").split()
             entries.append(Entry(status[0], old_mode, new_mode, old_sha, new_sha,
                                  _decode(fields[index + 1])))
+        if o is not None and n is not None:
+            with self._lock:
+                _cache_put(self._diff_cache, (o, n), tuple(entries), 1024)
         return entries
 
     def changed_lines(self, old: str, new: str) -> dict[str, int]:
@@ -145,7 +449,7 @@ class Repo:
             path = _decode(name)
             if added == b"-":
                 entry = self.entry_at(new, path) or self.entry_at(old, path)
-                size = int(self.text("cat-file", "-s", entry[1])) if entry else 0
+                size = len(self.blob(entry[1])) if entry else 0
                 counts[path] = max(1, -(-size // 80))
             else:
                 counts[path] = int(added) + int(deleted)
@@ -167,19 +471,20 @@ class Repo:
     def build_tree(self, base_tree: str, changes: list[tuple[str, str, str] | str]) -> str:
         """A new tree: `base_tree` with changes applied. A change is (mode, sha, path)
         to set a file, or a bare path to remove one."""
+        if not changes:
+            return self.tree(base_tree)
         with tempfile.TemporaryDirectory(prefix="factory-index-") as tmp:
             env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
             self.run("read-tree", base_tree, env=env)
-            if changes:
-                lines = []
-                for change in changes:
-                    if isinstance(change, str):
-                        lines.append(b"0 " + ZERO.encode() + b"\t" + _encode(change))
-                    else:
-                        mode, sha, path = change
-                        lines.append(f"{mode} {sha}\t".encode() + _encode(path))
-                self.run("update-index", "-z", "--index-info",
-                         stdin=b"\0".join(lines) + b"\0", env=env)
+            lines = []
+            for change in changes:
+                if isinstance(change, str):
+                    lines.append(b"0 " + ZERO.encode() + b"\t" + _encode(change))
+                else:
+                    mode, sha, path = change
+                    lines.append(f"{mode} {sha}\t".encode() + _encode(path))
+            self.run("update-index", "-z", "--index-info",
+                     stdin=b"\0".join(lines) + b"\0", env=env)
             return _decode(self.run("write-tree", env=env).stdout).strip()
 
     def merge_tree(self, ours: str, theirs: str) -> str | None:
@@ -192,19 +497,8 @@ class Repo:
         raise GitError(_decode(done.stderr).strip())
 
     def _blobs(self, shas: set[str]) -> dict[str, bytes]:
-        """Read many blobs with one process."""
-        ordered = sorted(shas)
-        out = self.run("cat-file", "--batch", stdin="\n".join(ordered).encode() + b"\n").stdout
-        result, offset = {}, 0
-        for sha in ordered:
-            end = out.index(b"\n", offset)
-            name, kind, size = out[offset:end].split()
-            if name.decode() != sha or kind != b"blob":
-                raise GitError(f"unexpected object for {sha}")
-            start = end + 1
-            result[sha] = out[start:start + int(size)]
-            offset = start + int(size) + 1
-        return result
+        """Read many blobs using the cache and persistent batch reader."""
+        return {sha: self.blob(sha) for sha in sorted(shas)}
 
     def export(self, tree: str, dest: Path) -> None:
         """Write a tree's files to `dest`, byte for byte.

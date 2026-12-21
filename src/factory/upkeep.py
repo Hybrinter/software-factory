@@ -92,7 +92,7 @@ class UpkeepSteps:
                     workshop = self.sides(target)[0]
                     if pull["head"].startswith(f"{target.work_prefix}owner-"):
                         workshop.delete(pull["head"])  # the copy `factory propose` pushed
-                    workshop.fetch()
+                    self.refresh_target(target, force=True)
                 moved = True
         return moved
 

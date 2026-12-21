@@ -125,16 +125,20 @@ def measure(store: st.Store, records: list[dict], targets: list[str], start: flo
             for reason in record.get("review_reasons") or []:
                 review_reasons[reason] = review_reasons.get(reason, 0) + 1
 
-    runs = [r for r in store.runs() if mine(r) and start <= r["started_at"] < end]
+    all_runs = [r for r in store.runs() if mine(r)]
+    runs = [r for r in all_runs if start <= r["started_at"] < end]
+    by_component: dict[tuple[str, str, str], list[dict]] = {}
+    for run in all_runs:
+        by_component.setdefault((run["target"], run["slug"], run["component"]), []).append(run)
     builders: dict[str, dict] = {}
     for key in sorted(merged_keys):
-        builds = [r for r in store.runs(key[0], key[1]) if r["component"] == key[2]
-                  and r["stage"] == "build" and r["failure"] not in ("usage_limit",
-                                                                     "interrupted", "credit")]
+        comp_runs = by_component.get(key, ())
+        builds = [r for r in comp_runs
+                  if r["stage"] == "build"
+                  and r["failure"] not in ("usage_limit", "interrupted", "credit")]
         if not builds:
             continue
-        blocks = sum(1 for r in store.runs(key[0], key[1]) if r["component"] == key[2]
-                     and r["stage"] == "review" and r["outcome"] == "block")
+        blocks = sum(1 for r in comp_runs if r["stage"] == "review" and r["outcome"] == "block")
         label = builds[-1]["model"] + (" (API credit)" if builds[-1]["harness"] == "claude-api"
                                        else "")
         row = builders.setdefault(label, {
