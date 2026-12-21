@@ -582,8 +582,14 @@ def test_author_step_splits_routine_and_core_runs_concurrently_and_keeps_partial
 CORE_PLAN = {**PLAN, "components": [{**PLAN["components"][0], "class": "core"}]}
 
 
-def test_what_gemini_builds_is_judged_by_claude(world):
-    world.agents.tasks["plan"] = [CORE_PLAN]
+@pytest.mark.parametrize("plan", [
+    CORE_PLAN,
+    # A numerical row makes its component core, whatever the planner calls it.
+    {**PLAN, "rows": [{**ROW_C1, "kind": "tolerance"}],
+     "components": [{**PLAN["components"][0], "class": "routine"}]},
+], ids=["declared", "numerical-row"])
+def test_what_gemini_builds_is_judged_by_claude(world, plan):
+    world.agents.tasks["plan"] = [plan]
     world.agents.builds = [GOOD]
     world.approve(to_brief(world))
     world.run()

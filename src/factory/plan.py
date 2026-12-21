@@ -57,7 +57,7 @@ class Component:
     paths: tuple[str, ...]
     rows: tuple[str, ...]
     depends_on: tuple[str, ...]
-    declared_class: str | None = None  # "routine" or "core", when the planner set it
+    declared_class: str | None = None  # "core" when the planner raised it; see `class_of`
     purpose: str = ""  # one line for the brief
 
 
@@ -145,9 +145,10 @@ class Plan:
 def class_of(declared: str | None, rows, contract: Contract) -> str:
     """The class of a component whose rows are `rows`, each a kind and the check that
     judges it: `core` when the planner says so, or when a row is a numerical claim or is
-    judged by a proof check."""
-    if declared:
-        return declared
+    judged by a proof check. The planner can raise a component to `core` and not lower it:
+    left to choose, it calls nearly everything `routine`."""
+    if declared == "core":
+        return "core"
     for kind, check in rows:
         judge = contract.check(check)
         if kind in CORE_ROW_KINDS or (judge is not None and judge.kind == "proof"):
