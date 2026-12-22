@@ -1,0 +1,96 @@
+version: 1
+slug: add-composite-boole-s-rule-107
+kind: feature
+request: 107
+title: Composite Boole's rule
+summary: 'One new module, `src/quadlab/boole.py`, adds `boole(f, a, b, n)`: the composite Boole''s
+  rule over `n` equal panels, with the same arguments as `simpson`. It raises `ValueError` when `n`
+  is not a multiple of 4 or is below 4. The three acceptance rows are the ones requested, in the requested
+  order, and the `tests` check judges them. As you asked, the component `boole` is now `class: core`,
+  because row A2 is a numerical tolerance.
+
+
+  Nothing else changes. `src/quadlab/__init__.py` and every existing test stay as they are, so callers
+  use `from quadlab.boole import boole`. The sixth-order convergence rate is the reason for the feature,
+  but no row measures it, because the request fixes the rows at exactly three.
+
+  '
+interfaces: "### Module `src/quadlab/boole.py` (new)\n\nImport as `from quadlab.boole import boole`.\
+  \ The name is **not** re-exported from `quadlab`.\n\n```python\nfrom collections.abc import Callable\n\
+  \ndef boole(f: Callable[[float], float], a: float, b: float, n: int) -> float:\n    \"\"\"Integrate\
+  \ `f` over [a, b] with `n` equal panels. Sixth-order accurate.\"\"\"\n```\n\n- **Arguments** (same\
+  \ order and meaning as `quadlab.simpson.simpson`): `f` takes one float and returns a float; `a`\
+  \ and `b` are the limits; `n` is the number of equal panels (sub-intervals), **not** the number\
+  \ of four-panel groups. `f` is evaluated at the `n + 1` points `x_i = a + i*h`, with `h = (b - a)\
+  \ / n`.\n- **Returns** a Python `float`: `(2*h/45) * sum(w_i * f(x_i) for i = 0..n)`, with weights\n\
+  \  - `w_i = 7` for `i = 0` and `i = n`\n  - `w_i = 32` for odd `i`\n  - `w_i = 12` for `i % 4 ==\
+  \ 2`\n  - `w_i = 14` for interior `i` with `i % 4 == 0`\n- **Errors**: raises the built-in `ValueError`\
+  \ if `n < 4` or `n % 4 != 0` (e.g. `n` = 6, 2, 0, -4), before `f` is called. The message wording\
+  \ is not specified; checks match on the exception type only.\n- `a < b` is not required. Like `simpson`,\
+  \ there is no validation of `a`, `b` or `f`.\n- Pure Python, standard library only. Must pass `ruff\
+  \ check .` with no `# noqa` or `# type: ignore`.\n"
+assumptions:
+- '`n` counts individual sub-intervals, as in `simpson`, so `n = 4` is one application of the five-point
+  Boole formula.'
+- The `n` check is written inside `boole.py`, as `simpson.py` does; the shared `_validate.py` is not
+  changed.
+- The `ValueError` message text is free; checks assert the exception type only.
+- Non-integer `n`, `a > b` and non-finite limits are not validated, matching `simpson`.
+- '`docs/notes.md` is not updated, because the request did not ask for documentation.'
+components:
+- name: boole
+  paths:
+  - src/quadlab/boole.py
+  rows:
+  - A1
+  - A2
+  - A3
+  purpose: Add the composite Boole's rule function `boole(f, a, b, n)` with validation of `n`.
+  class: core
+acceptance:
+- row: A1
+  kind: exact
+  statement: '`boole(lambda x: x**5, 0.0, 1.0, 4)` equals 1/6 to within 1e-12, because Boole''s rule
+    is exact for polynomials up to degree five.'
+  threshold: abs(result - 1/6) <= 1e-12
+  source: The request (row 1); exactness up to degree five is a property of the method
+  asserts: 'Calls boole(lambda x: x**5, 0.0, 1.0, 4) and asserts that the absolute difference between
+    the returned value and 1 / 6 is less than or equal to 1e-12.'
+  staged: specs/add-composite-boole-s-rule-107/acceptance/test_boole_quintic_exact.py.staged
+  sha256: 284f5a23a342a1a1fe20d468aad60357de01adea6467c56f4300af626d71e5e1
+  final: tests/acceptance/test_boole_quintic_exact.py
+  component: boole
+  check: tests
+- row: A2
+  kind: tolerance
+  statement: '`boole(math.sin, 0.0, math.pi, 40)` is within 1e-8 of 2.'
+  threshold: abs(result - 2.0) <= 1e-8
+  source: The request (row 2); the formula's actual error at n = 40 is about 1.0e-9, computed while
+    planning
+  asserts: Calls boole(math.sin, 0.0, math.pi, 40) and asserts that the absolute difference between
+    the returned value and 2.0 is less than or equal to 1e-8.
+  staged: specs/add-composite-boole-s-rule-107/acceptance/test_boole_sine_tolerance.py.staged
+  sha256: bb21030cb257db23aa646225dcbaaaa8e72ff69fdd80f1cc71ce0cf8020baf70
+  final: tests/acceptance/test_boole_sine_tolerance.py
+  component: boole
+  check: tests
+- row: A3
+  kind: exact
+  statement: 'An `n` that is not a multiple of 4, and an `n` below 4, each raise `ValueError`: `boole(math.sin,
+    0.0, 1.0, n)` raises `ValueError` for n = 6 (above 4, not a multiple), n = 2 (below 4, not a multiple),
+    n = 0 and n = -4 (multiples of 4, but below 4).'
+  threshold: 'exact: ValueError raised for each of n = 6, 2, 0, -4'
+  source: The request (row 3); the sample values of n are a default chosen by the planner
+  asserts: Calls boole(math.sin, 0.0, 1.0, n) for each n in [6, 2, 0, -4] and asserts that each call
+    raises ValueError.
+  staged: specs/add-composite-boole-s-rule-107/acceptance/test_boole_rejects_bad_n.py.staged
+  sha256: 30492035bed944a06bd4d3faa528c3eb7a9ea93dd9f4d0554fdcf213908a5d22
+  final: tests/acceptance/test_boole_rejects_bad_n.py
+  component: boole
+  check: tests
+blast_radius:
+  notes: One new source file, `src/quadlab/boole.py`. `src/quadlab/__init__.py` is unchanged, so `tests/unit/test_api.py`,
+    which pins `quadlab.__all__ == ["trapezoid"]`, keeps passing. The builder does not need to change
+    any protected file. The three acceptance checks are new files in `tests/acceptance/`, which the
+    `tests` command already collects.
+max_changed_lines: 40
