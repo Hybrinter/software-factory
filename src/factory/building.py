@@ -296,7 +296,7 @@ class BuildSteps:
             why = "\n".join(f"- {r}" for r in verdict.get("review_reasons") or [])
             self.decide(feature, state, "review_mode", "Every check passed, but the change "
                         "touches paths the repository's checks do not cover well enough to "
-                        f"merge alone:\n\n{why}")
+                        f"merge alone:\n\n{why}\n\nNo model has reviewed it.")
             return True
         if outcome != "failed":
             state.note = f"the gate could not run: {'; '.join(reasons)[:300]}"

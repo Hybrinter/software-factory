@@ -381,15 +381,16 @@ def evaluate_component(repo: Repo, base: str, head: str, slug: str, component_na
         return verdict
 
     # 5. The reviewer has run and raised no blocking finding. It runs last, so no
-    # reviewer quota is spent on a change the checks already refuse. An approver's
-    # review on this commit outranks the model reviewer.
+    # reviewer quota is spent on a change the checks already refuse, and not at all on
+    # one that only an approver can merge. An approver's review on this commit outranks
+    # the model reviewer. A block that was posted stands either way.
     if review_lookup is not None and not approved:
         review = review_lookup()
-        if review is None:
+        if review is None and not review_reasons:
             verdict.state, verdict.waiting = State.PENDING, "reviewer"
             verdict.reasons = ["Every check passed. Waiting for the reviewer."]
             return verdict
-        passed, text = review
+        passed, text = review or (True, "")
         if not passed:
             verdict.state = State.FAILED
             verdict.reasons = ["The reviewer raised a blocking finding."]

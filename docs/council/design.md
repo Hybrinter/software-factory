@@ -344,7 +344,8 @@ The gate reports green on a component PR into `feature/<slug>` if and only if:
    tried alone, and passes now (2.3.2), or is recorded `not shown red` where only an external
    `status` check judges it. A file judged by a `feature`-stage check is proven at that stage
    (2.5.2). For a refactor: every existing check passes.
-5. The reviewer has run and raised no blocking finding.
+5. The reviewer has run and raised no blocking finding. It does not run on a change that fails
+   condition 3, which waits for you instead.
 
 Otherwise: failing checks go back to a builder, up to three attempts (2.6.4), and then the
 planner re-splits or raises a `decision-needed`. If only condition 3 fails, the PR is in review

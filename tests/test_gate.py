@@ -301,6 +301,14 @@ def test_a_review_with_no_blocking_finding_lets_it_merge(fx):
     assert verdict.state is State.GREEN and verdict.waiting is None
 
 
+def test_a_change_only_an_approver_can_merge_does_not_wait_for_the_reviewer(fx):
+    flagged = frozenset({"tests"})
+    verdict, _ = reviewed(fx, fx.component_pr(), None, flagged=flagged)
+    assert verdict.state is State.REVIEW and verdict.waiting is None and verdict.review_reasons
+    verdict, _ = reviewed(fx, fx.component_pr(), (False, "- line 1: canned"), flagged=flagged)
+    assert verdict.state is State.FAILED  # a block that was posted still stands
+
+
 def test_a_blocking_review_fails_it(fx):
     verdict, _ = reviewed(fx, fx.component_pr(), (False, "- `src/calc/cube.sh` line 1: canned"))
     assert verdict.state is State.FAILED

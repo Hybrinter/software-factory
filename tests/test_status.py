@@ -153,7 +153,9 @@ def test_a_review_only_the_owner_can_give_is_a_decision(world):
     [cube] = status.snapshot()["requests"][0]["components"]
     assert cube["decision"]["cause"] == "review_mode" and cube["decision"]["number"] == 101
     assert cube["decision"]["url"].endswith("/pull/101") and cube["decision"]["since"]
-    assert [g["outcome"] for g in cube["gates"]] == ["passed", "owner"]
+    assert [g["outcome"] for g in cube["gates"]] == ["owner"]
+    assert not world.agents.review_calls  # the owner reads it, so no model has to
+    assert "No model has reviewed it." in world.hub.said(101)
     world.approve(101)
     world.run()
     [cube] = status.snapshot(fresh=True)["requests"][0]["components"]
