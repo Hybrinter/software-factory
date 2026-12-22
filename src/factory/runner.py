@@ -31,8 +31,9 @@ from factory.github import state_dir
 TAIL_BYTES = 6000
 LOG_MAX_BYTES = 2_000_000  # how much of a failed check's output is kept on disk
 # An acceptance check may report what it measured by appending one JSON object per line
-# to the file this variable names: {"row", "name", "value", "limit", "relation"}. The
-# evidence report shows those numbers beside the row (design section 2.5.1).
+# to the file this variable names: {"row", "file", "name", "value", "limit",
+# "relation"}, where "file" is the check's own path. The evidence report shows those
+# numbers beside the row (design section 2.5.1).
 EVIDENCE_ENV = "FACTORY_EVIDENCE"
 EVIDENCE_FILE = "evidence.jsonl"
 EVIDENCE_MAX_BYTES = 256_000
@@ -103,7 +104,8 @@ def parse_evidence(raw: bytes) -> tuple[dict, ...]:
         if value is None:
             continue
         relation = item.get("relation")
-        found.append({"row": item["row"][:24], "name": str(item.get("name", ""))[:120],
+        found.append({"row": item["row"][:24], "file": str(item.get("file", ""))[:300],
+                      "name": str(item.get("name", ""))[:120],
                       "value": value, "limit": _number(item.get("limit")),
                       "relation": relation if relation in RELATIONS else None})
         if len(found) >= EVIDENCE_MAX_LINES:

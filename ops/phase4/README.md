@@ -206,6 +206,12 @@ asked for, with its own virtual environment, and writes `factory-daemon.service`
 `Restart=always`. Lingering was enabled in phase 0, so the service starts when WSL does, and
 the scheduled task from phase 0 starts WSL when Windows does.
 
+It also keeps the daemon's own copies of `claude` and `agy` in
+`~/.local/share/software-factory/tools`, at the versions named at the top of the script. Both
+tools replace themselves with a newer version when somebody runs them by hand, and the daemon
+must not change with them. To move to a newer one, try it, change its number in the script
+and run the script again.
+
 **The daemon never updates the installed copy.** Code that merges to `main`, including code
 the factory wrote and merged on the checks alone, starts running with the factory's
 credentials only when you run `install.sh` again. The script prints the commits and files

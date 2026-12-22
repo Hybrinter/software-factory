@@ -22,7 +22,8 @@ C1 = """\
 # C1
 . src/calc/cube.sh
 got=$(cube 3)
-[ -n "$FACTORY_EVIDENCE" ] && echo "{\\"row\\": \\"C1\\", \\"name\\": \\"cube 3\\", \
+[ -n "$FACTORY_EVIDENCE" ] && echo "{\\"row\\": \\"C1\\", \
+\\"file\\": \\"tests/acceptance/test_c1.sh\\", \\"name\\": \\"cube 3\\", \
 \\"value\\": $got, \\"limit\\": 27, \\"relation\\": \\"==\\"}" >> "$FACTORY_EVIDENCE"
 [ "$got" = 27 ]
 """
@@ -128,6 +129,19 @@ def test_a_feature_goes_from_request_to_trunk_on_two_owner_touches(world):
     translated = world.agents.calls("translate")[0]["prompt"]
     assert "cube 3" in translated and "cube 3 is 27" not in translated
     assert "cube 3 is 27" in world.agents.calls("compare")[0]["prompt"]
+
+
+def test_the_report_leaves_out_what_an_earlier_features_check_measured(world):
+    """Every promoted check runs again for each feature, and row IDs start from the same
+    letter and number each time."""
+    old = C1.replace(". src/calc/cube.sh\n", "").replace("$(cube 3)", "27").replace(
+        "test_c1.sh", "test_old.sh").replace("cube 3", "an older feature")
+    world.fx.commit("trunk", "trunk", {"tests/acceptance/test_old.sh": old}, "an old feature")
+    world.fx._git("checkout", "-q", "--detach")
+    world.agents.builds = [GOOD]
+    report = world.hub.bodies[to_acceptance(world)]
+    assert "passes: cube 3 27 (must be == 27) | red |" in report
+    assert "an older feature" not in report
 
 
 def test_only_an_owners_issue_is_a_request(world):

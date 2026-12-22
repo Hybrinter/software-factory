@@ -147,13 +147,17 @@ def test_the_brief_is_the_plan_and_nothing_else():
 
 def test_only_well_formed_measurements_are_kept():
     raw = b"\n".join([
-        b'{"row": "A1", "name": "error", "value": 3e-13, "limit": 1e-12, "relation": "<="}',
+        b'{"row": "A1", "file": "t/new.py", "name": "error", "value": 3e-13, "limit": 1e-12, '
+        b'"relation": "<="}',
         b'not json', b'{"row": "A1", "value": "big"}', b'{"row": 5, "value": 1}',
         b'{"row": "A2", "value": NaN}', b'{"row": "A2", "value": 2, "relation": "~"}'])
     kept = parse_evidence(raw)
     assert [(k["row"], k["value"], k["relation"]) for k in kept] == [("A1", 3e-13, "<="),
                                                                      ("A2", 2, None)]
-    assert evidence.measured("A1", list(kept)) == "error 3e-13 (must be <= 1e-12)"
+    assert evidence.measured("t/new.py", list(kept)) == "error 3e-13 (must be <= 1e-12)"
+    assert evidence.measured("t/old.py", list(kept)) == ""
+    assert evidence.measured("new.py", [{**kept[0], "file": "/work/new.py"}]).startswith("error")
+    assert evidence.measured("new.py", [{**kept[0], "file": "renew.py"}]) == ""
 
 
 def test_spot_check_ticks_survive_a_rewritten_report():
