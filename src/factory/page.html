@@ -118,7 +118,7 @@ a.gt.now-you:hover{background:color-mix(in oklab,var(--warning) 20%,transparent)
 .sheet .cell{gap:3px}
 @media (max-width:640px){.rail{flex-wrap:wrap}.rail .ln{flex:0 1 10px}.rail a.n{display:none}}
 .gt .f{white-space:nowrap;gap:5px}
-.nx .el{flex:1 1 0}.nx .sp{flex:none}
+.nx>.m{padding-top:2px}.two{flex:1 1 0;min-width:0}.two .el{flex:1 1 0}
 .stale .rw.run-row{background:none}
 .tl{--lab:13.5rem;--now:17rem;position:relative}
 .tr{display:grid;grid-template-columns:var(--lab) minmax(0,1fr) var(--now);align-items:center;min-height:28px;position:relative}
@@ -177,7 +177,7 @@ a.rc.y:hover{background:color-mix(in oklab,var(--warning) 16%,var(--card))}
 .rc.e{border-style:dashed;background:none;color:var(--muted-foreground)}
 .rc .t{font-size:var(--text-sm)}
 .nm2{font-size:var(--text-sm);font-weight:550}
-.nx{display:flex;align-items:center;gap:7px;min-height:28px;border-top:1px solid var(--border);font-size:var(--text-xs);padding:0 2px}
+.nx{display:flex;align-items:flex-start;gap:7px;border-top:1px solid var(--border);font-size:var(--text-xs);padding:6px 2px}
 .nx:first-of-type{border-top:0}
 .stale .rc.r{background:none;border-color:var(--border)}
 .rel{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:4px}
@@ -400,9 +400,9 @@ function rail() {
   }
   const frees = {Decision: () => 'Merge', Brief: f => f.components.length + (f.components.length === 1 ? ' component' : ' components'), Accept: () => 'Land', Questions: () => 'Plan', Stopped: () => 'Restart'};
   const section = (name, n, c, h) => `<section class="sec" aria-label="${name}"><h2 class="sh ${c}">${name} <span class="n ${c ? '' : 'm'}">${n}</span></h2>${h}</section>`;
-  return section('You', you.length, you.length ? 'you' : '', you.map(x => link(x.url, `<span class="f you">${ic('you')}<span class="b">${x.what}</span><span class="sp">${live(x.since, 'dur', 'b')}</span></span><span class="f"><span class="nm2 el">${esc(x.c ? x.c.name : x.f.title)}</span></span><span class="f m"><span class="n">#${x.f.issue}</span>${ic('go', 'v')}<span>${frees[x.what](x.f)}</span><span class="sp f n">#${x.number}${ic('out', 'v')}</span></span>`, 'card rc y')).join(''))
+  return section('You', you.length, you.length ? 'you' : '', you.map(x => link(x.url, `<span class="f you">${ic('you')}<span class="b">${x.what}</span><span class="m el">${esc(x.f.target)}</span><span class="sp">${live(x.since, 'dur', 'b')}</span></span><span class="f"><span class="nm2 el">${esc(x.c ? x.c.name : x.f.title)}</span></span><span class="f m"><span class="n">#${x.f.issue}</span>${ic('go', 'v')}<span>${frees[x.what](x.f)}</span><span class="sp f n">#${x.number}${ic('out', 'v')}</span></span>`, 'card rc y')).join(''))
     + section('Running', `${D.slots.length}/${D.concurrency}`, '', Array.from({length: Math.max(D.concurrency, D.slots.length)}, (_, i) => slotCard(D.slots[i])).join(''))
-    + section('Next', next.length, '', next.map(({f, c, s}) => `<div class="nx"><span class="m">${ic(s.ic)}</span><span class="el">${esc(c ? c.name : f.title)}</span><span class="sp f m">${s.on === 'slot' ? '' : `<span class="nw">${esc(s.label)}</span>`}${issue(f)}</span></div>`).join(''));
+    + section('Next', next.length, '', next.map(({f, c, s}) => `<div class="nx"><span class="m">${ic(s.ic)}</span><span class="two"><span class="f"><span class="el">${esc(c ? c.name : f.title)}</span>${issue(f)}</span><span class="f m"><span class="el">${esc(f.target)}</span>${s.on === 'slot' ? '' : `<span class="nw">${esc(s.label)}</span>`}</span></span></div>`).join(''));
 }
 function slotCard(s) {
   if (!s) return `<div class="card rc e"><span class="f"><i class="seat"></i>Free</span></div>`;
@@ -410,8 +410,8 @@ function slotCard(s) {
   const z = running(s, f ? (c ? c.runs : f.planning) : []), a = z.run && z.run.activity;
   // Work with no request behind it: the owner's own pull request, or the nightly stage.
   const name = f ? hit(key(f, c), 'nm2 el', esc(c ? c.name : f.title)) : link(s.url, s.pr ? '#' + s.pr : esc(s.slug || s.target || 'Upkeep'), `nm2 ${s.url ? 'lk' : ''}`);
-  return `<div class="card rc r st"><span class="f run">${ic('spin')}<span class="b">${STAGE[z.stage] || esc(z.stage)}</span><span class="sp">${live(z.since, 'clk', 'b')}</span></span><span class="f">${name}</span>
-    <span class="f">${z.run ? `${vendor(z.run)}<span class="nw">${esc(model(z.run.model))}</span>${z.run.attempt > 1 ? `<span class="n m">${z.run.attempt}/${D.max_attempts}</span>` : ''}` : `<span class="f" style="gap:2px 8px;flex-wrap:wrap">${checkList(z.checks || [])}</span>`}<span class="sp">${f ? issue(f) : `<span class="m">${esc(s.target)}</span>`}</span></span>
+  return `<div class="card rc r st"><span class="f run">${ic('spin')}<span class="b nw">${STAGE[z.stage] || esc(z.stage)}</span><span class="m el">${esc(s.target)}</span><span class="sp">${live(z.since, 'clk', 'b')}</span></span><span class="f">${name}</span>
+    <span class="f">${z.run ? `${vendor(z.run)}<span class="nw">${esc(model(z.run.model))}</span>${z.run.attempt > 1 ? `<span class="n m">${z.run.attempt}/${D.max_attempts}</span>` : ''}` : `<span class="f" style="gap:2px 8px;flex-wrap:wrap">${checkList(z.checks || [])}</span>`}<span class="sp">${f ? issue(f) : ''}</span></span>
     ${a ? `<span class="f stp"><span class="nw">${esc(a.tools[a.tools.length - 1][0])}</span><span class="n m el" style="flex:1 1 0">${esc(a.tools[a.tools.length - 1][1])}</span><span class="n m" style="flex:none">${steps(a)}</span></span>` : ''}</div>`;
 }
 function head() {
@@ -484,8 +484,8 @@ function gatePart(p, sync) { // Brief and Accept: the owner's two gates
 const sheetTop = () => `<div class="top"><span>Request</span>${big.matches ? `<span class="p4">${PLANNING.map(k => `<span>${STAGE[k]}</span>`).join('')}</span>` : '<span>Plan</span>'}<span>Brief</span><span class="g"><span></span><span></span><span>Component</span>${COLUMNS.map(c => `<span>${STAGE[c]}</span>`).join('')}<span></span></span><span>Accept</span></div>`;
 function band(f) {
   const ph = phases(f), p = k => ph.find(p => p.k === k), k = key(f), build = p('build');
-  return `<section class="card band"><div><div class="f x m">${issue(f)}<span class="el">${esc(f.kind === 'explore' ? 'Explore' : f.target)}</span><span class="n sp">${finished(f) ? day(f.finished_at) : build && build.note || ''}</span></div><h3 class="b">${esc(f.title)}</h3></div>${planPart(f, p('plan'))}
-    ${f.kind === 'explore' ? '<div></div><div></div><div></div>' : `${gatePart(p('brief'))}<div class="tb" data-table="${esc(k)}">${table(f)}</div>${gatePart(p('accept'), p('sync'))}`}${open === k ? `<div class="pd">${detail(k)}</div>` : ''}</section>`;
+  return `<section class="card band"><div><div class="f x m">${issue(f)}<span class="el">${esc(f.target)}</span><span class="n sp">${finished(f) ? day(f.finished_at) : build && build.note || ''}</span></div><h3 class="b">${esc(f.title)}</h3></div>${planPart(f, p('plan'))}
+    ${f.kind === 'explore' ? '<div></div><div class="gt m">Explore</div><div></div>' : `${gatePart(p('brief'))}<div class="tb" data-table="${esc(k)}">${table(f)}</div>${gatePart(p('accept'), p('sync'))}`}${open === k ? `<div class="pd">${detail(k)}</div>` : ''}</section>`;
 }
 function pipeline() {
   const n = openCount(), draw = l => l.map(full.matches ? band : card).join(''), past = D.requests.slice(n);
