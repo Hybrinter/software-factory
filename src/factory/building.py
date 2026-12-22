@@ -254,6 +254,8 @@ class BuildSteps:
         workshop, _hub = self.sides(feature.target)
         # The branch goes first: stopped between the two, the daemon comes back here.
         workshop.delete(feature.target.work_branch(state.slug, state.component))
+        # What comes next starts from the branch with this component in it.
+        self.refresh_target(feature.target, force=True)
         state.state, state.note = st.MERGED, f"merged as #{state.pr}{how}"
         self.store.save(state)
         self.say(f"merged (#{state.pr}) after {state.attempts} attempt(s){how}", state)

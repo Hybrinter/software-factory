@@ -336,6 +336,10 @@ class ChangeSteps:
                 "`decision` must be the number of a decision that waits for the owner."])
 
         wanted = normalise(answer)
+        # The factory replaces the plan's own checks, so listing one there says nothing.
+        own = {a.final for a in plan.acceptance} | {row["final"] for row in wanted["rows"]}
+        blast = wanted["blast_radius"]
+        blast["changed_tests"] = [p for p in blast["changed_tests"] if p not in own]
         rebuild = [str(name).strip() for name in answer.get("rebuild") or []]
         existing = set(workshop.repo.files(feature.tip)) - {a.final for a in plan.acceptance}
         problems = [*check_draft(wanted, plan.kind, contract, existing),
