@@ -59,8 +59,10 @@ starts with the machine and picks up where it was after any stop. Then file an i
 reply `1b 2a`, in words, or `defaults`. Tick `Council` on the form to have
 planners from two vendors criticise each other and agree on one plan first. Then it opens a
 brief, a pull request to approve. To
-change anything before you approve, comment on either; to call it off, close the issue. Once it is approved the work is built and merged without you, and comes back as an evidence
-report to approve. If a decision is needed in between, it arrives as a small pull request with
+change anything before you approve, comment on either; to call it off, close the issue. Once it is
+approved the work is built and merged without you, and comes back as an evidence report to
+approve. You can still change your mind: comment on the request, and the planner answers you or
+opens a pull request that changes the brief. If a decision is needed in between, it arrives as a small pull request with
 a recommendation. Once a week the daemon posts a report on a pinned issue.
 
 What it is doing at any moment is at <http://localhost:4180>, on the machine it runs on.

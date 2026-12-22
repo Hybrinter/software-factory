@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS requests (
     PRIMARY KEY (target, issue));
 CREATE TABLE IF NOT EXISTS decisions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    target TEXT NOT NULL, slug TEXT NOT NULL, component TEXT NOT NULL,
+    target TEXT NOT NULL, slug TEXT NOT NULL,
+    component TEXT NOT NULL,              -- "-" for a change the owner asked for
     number INTEGER NOT NULL,              -- D1, D2, ... within the feature
     state TEXT NOT NULL,                  -- see the D_ constants below
     cause TEXT NOT NULL,                  -- why work stopped: a key of decisions.CAUSES
@@ -60,7 +61,7 @@ CREATE TABLE IF NOT EXISTS decisions (
     pr INTEGER, head TEXT, seen TEXT, created_at TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS touches (
     target TEXT NOT NULL, slug TEXT NOT NULL, at REAL NOT NULL,
-    kind TEXT NOT NULL,                   -- gate1, revision, answer, decision, reply, gate2
+    kind TEXT NOT NULL,                   -- gate1, revision, answer, decision, reply, change, gate2
     ref TEXT);
 CREATE TABLE IF NOT EXISTS parking (
     vendor TEXT PRIMARY KEY, until REAL NOT NULL, reason TEXT NOT NULL, since REAL NOT NULL);
@@ -389,6 +390,12 @@ class Store:
                 (state.target, state.slug, state.component, state.state, state.attempts,
                  state.blocks, state.review_failures, state.pr, state.head, state.note,
                  state.feedback, time.strftime("%Y-%m-%dT%H:%M:%S%z")))
+
+    def drop_component(self, state: ComponentState) -> None:
+        """Forget a component the plan no longer has. Its runs stay on record."""
+        with self.atomic():
+            self.db.execute("DELETE FROM components WHERE target = ? AND slug = ? AND "
+                            "component = ?", (state.target, state.slug, state.component))
 
     def components(self, target: str | None = None, slug: str | None = None
                    ) -> list[ComponentState]:

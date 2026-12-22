@@ -29,6 +29,8 @@ from factory.page import allowed, serve
 from factory.runner import Outcome, PodmanRunner
 from factory.status import Gates, Status
 from fakes import TARGET, World, two_at_once, write
+from test_changes import C1_LOUD, LOUD, SHOUT, to_acceptance
+from test_changes import ask as ask_for
 from test_pipeline import C1, C1_PATH, FORM, GOOD, PLAN, SLUG
 
 
@@ -160,6 +162,22 @@ def test_a_review_only_the_owner_can_give_is_a_decision(world):
     world.run()
     [cube] = status.snapshot(fresh=True)["requests"][0]["components"]
     assert cube["decision"] is None and cube["decided"][1] >= cube["decided"][0]
+
+
+def test_a_change_the_owner_asked_for_waits_for_them_and_holds_the_build(world):
+    status = on_disk(world)
+    world.agents.builds = [GOOD]
+    accept = to_acceptance(world)
+    assert status.snapshot(fresh=True)["requests"][0]["change"] is None
+    ask_for(world, "Loud, please.", SHOUT, acceptance=[write({C1_PATH: C1_LOUD})])
+    [shown] = status.snapshot(fresh=True)["requests"]
+    assert shown["change"]["url"].endswith(f"/pull/{accept + 1}") and shown["change"]["since"]
+    assert [c["name"] for c in shown["components"]] == ["cube"]
+    assert [r["stage"] for r in shown["planning"]].count("plan") == 2
+    world.approve(accept + 1)
+    world.agents.builds = [write({"src/calc/cube.sh": LOUD})]
+    world.run()
+    assert status.snapshot(fresh=True)["requests"][0]["change"] is None
 
 
 def test_what_two_builders_are_doing_shows_while_they_do_it(fx, tmp_path):

@@ -213,7 +213,7 @@ def test_a_decision_needs_the_owner_and_may_only_change_the_specification(fx):
     assert verdict.state is State.FAILED and "may only change specs/cube/" in verdict.reasons[0]
 
 
-def test_a_decision_cannot_amend_a_check_that_was_already_promoted(fx):
+def test_a_decision_takes_a_promoted_check_away_with_its_row_and_no_other(fx):
     merged = fx.component_pr()
     weaker = "# A1\ntrue\n"
     plan = plan_yaml({"A1": weaker})
@@ -221,7 +221,26 @@ def test_a_decision_cannot_amend_a_check_that_was_already_promoted(fx):
         "specs/cube/plan.yaml": plan, "specs/cube/brief.md": brief_for(plan, "cube", CONTRACT),
         "specs/cube/acceptance/test_a1.sh.staged": weaker}, "weaken a promoted check")
     verdict = evaluate_decision(fx.repo, merged, head, "cube", fx.runner_factory(), approved=True)
-    assert verdict.state is State.FAILED and "already been promoted" in verdict.reasons[0]
+    assert verdict.state is State.FAILED and "has to be removed with it" in verdict.reasons[0]
+
+    def judged(files: dict, plan: str = plan) -> str:
+        change = fx.commit("decision", merged, {
+            "specs/cube/plan.yaml": plan, "specs/cube/brief.md": brief_for(plan, "cube", CONTRACT),
+            **files}, "decision")
+        verdict = evaluate_decision(fx.repo, merged, change, "cube", fx.runner_factory(), True)
+        return " ".join(verdict.reasons) if verdict.state is State.FAILED else verdict.state.name
+
+    final, staged = "tests/acceptance/test_a1.sh", "specs/cube/acceptance/test_a1.sh.staged"
+    assert judged({staged: weaker, final: None}) == "GREEN"  # it has to be promoted again
+    # A check whose row stands may not go, nor may any other file, and it may not be edited.
+    same = plan_yaml({"A1": A1_CHECK})
+    assert "its row did not change" in judged({final: None}, same)
+    assert "may only change specs/cube/" in judged(
+        {staged: weaker, final: None, "tests/unit/test_square.sh": None})
+    assert "may only change specs/cube/" in judged({staged: weaker, final: weaker})
+    # Nor may a row lay claim to a test that is not this feature's.
+    taken = plan.replace(final, "tests/unit/test_square.sh")
+    assert "is not this feature's check" in judged({staged: weaker, final: None}, taken)
 
 
 def sync_commit(fx, ours: str, theirs: str, files: dict | None = None) -> str:

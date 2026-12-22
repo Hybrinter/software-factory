@@ -344,7 +344,7 @@ def report(repo: Repo, base: str, head: str, plan: Plan, contract: Contract, *, 
     lines += ["## Components", "", "| Component | Pull request | Rows |", "| --- | --- | --- |"]
     for component in plan.components:
         record = merged.get(component.name) or {}
-        number = f"#{record['pr']}" if record.get("pr") else "no record"
+        number = ", ".join(f"#{pr}" for pr in record.get("prs") or []) or "no record"
         lines.append(f"| {component.name} | {number} | {', '.join(component.rows) or '-'} |")
     lines.append("")
 

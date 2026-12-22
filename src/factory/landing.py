@@ -55,6 +55,8 @@ class LandingSteps:
         title = feature.plan.title or request.slug
         number = hub.ensure_pr(feature.branch, target.trunk, f"Accept: {title}",
                                ACCEPTANCE_PLACEHOLDER)
+        if number != request.acceptance_pr:
+            request.seen = None  # a new pull request: nothing on it has been read yet
         request.acceptance_pr, request.state, request.head = number, st.R_ACCEPTANCE, None
         request.failures, request.note = 0, f"acceptance opened as #{number}"
         self.store.save_request(request)
@@ -102,7 +104,8 @@ class LandingSteps:
         return False
 
     def acceptance_step(self, request: st.RequestState) -> bool:
-        """Gate 2: keep the evidence report current, and wait for the owner."""
+        """Gate 2: keep the evidence report current, and wait for the owner to approve it or
+        to ask for something different."""
         target = self.config.target(request.target)
         workshop, hub = self.sides(target)
         pull = hub.pull(request.acceptance_pr)
@@ -116,7 +119,14 @@ class LandingSteps:
             self.store.save_request(request)
             self.note(request, request.note)
             return True
+        if (change := self.change_of(request.target, request.slug)) is not None:
+            return self.change_step(request, change)
         trunk, tip = workshop.tip(target.trunk), workshop.tip(target.feature_branch(request.slug))
+        heard = self.heard(request, hub, request.acceptance_pr, request.seen, tip)
+        if heard.issue and self.closed(request, heard.issue):
+            return True
+        if heard.words:
+            return self.take_words(request, None, heard)
         if not workshop.repo.is_ancestor(trunk, tip):
             request.state, request.note = st.R_BUILDING, "the trunk moved before acceptance"
             self.store.save_request(request)

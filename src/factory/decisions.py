@@ -54,6 +54,19 @@ def _cell(value) -> str:
     return _line(value, 600).replace("|", "\\|") or "-"
 
 
+def quoted(text: str) -> str:
+    return "> " + text.strip().replace("\n", "\n> ")
+
+
+def tree_with(repo, tip: str, files: dict[str, str], removed=()) -> str:
+    """The tree of a commit with these files written and those removed."""
+    entries: list = list(removed)
+    for path, content in files.items():
+        blob = repo.run("hash-object", "-w", "--stdin", stdin=content.encode()).stdout
+        entries.append(("100644", blob.decode().strip(), path))
+    return repo.build_tree(repo.tree(tip), entries)
+
+
 def clean_proposal(raw: dict) -> dict:
     """The planner's answer with every field present and of the expected shape."""
     options = [{"label": _line(o.get("label"), 120), "effect": _line(o.get("effect"), 400)}
@@ -123,7 +136,7 @@ def decision_body(decision: st.Decision, changed=None) -> str:
     lines += ["", "**Approve this pull request to take the recommended option.** To choose "
               "another, reply with a comment here and the planner recommends again.", "",
               "<details><summary>What was reported</summary>", "",
-              "> " + decision.detail.strip()[:4000].replace("\n", "\n> "), "", "</details>"]
+              quoted(decision.detail.strip()[:4000]), "", "</details>"]
     return "\n".join(lines) + "\n"
 
 
@@ -288,6 +301,17 @@ class DecisionSteps:
             return True
         return self.open_decision(feature, state, decision, None, announce=True)
 
+    @staticmethod
+    def keep_check(draft: Draft, repo, tip: str, acceptance) -> None:
+        """Carry an approved check into a draft as it stands, with all that was found of it."""
+        row = acceptance.row
+        draft.forget(row)
+        draft.checks[row] = (repo.read(tip, acceptance.staged) or b"").decode("utf-8", "replace")
+        draft.preflight[row], draft.asserts[row] = "kept", acceptance.asserts
+        draft.verdicts[row] = {"same": not acceptance.gap, "difference": ""}
+        if acceptance.gap:
+            draft.gaps[row] = acceptance.gap
+
     def start_amendment(self, feature, decision: st.Decision) -> None:
         """Set up the draft the amended check is written in: the approved plan, with
         every other row's check kept as it is."""
@@ -297,20 +321,15 @@ class DecisionSteps:
         repo = self.sides(feature.target)[0].repo
         draft.plan = draft_from_plan(plan)
         for acceptance in plan.acceptance:
-            text = (repo.read(feature.tip, acceptance.staged) or b"").decode("utf-8", "replace")
             if acceptance.row == proposal["row"]:
-                draft.rejected[acceptance.row] = text
+                draft.rejected[acceptance.row] = (repo.read(feature.tip, acceptance.staged)
+                                                  or b"").decode("utf-8", "replace")
                 draft.feedback[acceptance.row] = (
                     "This check was approved, and work on its component then stopped. "
                     f"{CAUSES[decision.cause]} The planner recommends changing the check: "
                     f"{proposal['explanation']}\n\n  What to change: {proposal['instruction']}")
                 continue
-            draft.checks[acceptance.row] = text
-            draft.preflight[acceptance.row] = "kept"
-            draft.asserts[acceptance.row] = acceptance.asserts
-            draft.verdicts[acceptance.row] = {"same": not acceptance.gap, "difference": ""}
-            if acceptance.gap:
-                draft.gaps[acceptance.row] = acceptance.gap
+            self.keep_check(draft, repo, feature.tip, acceptance)
         if proposal["action"] == "amend_row":
             row = next(r for r in draft.plan["rows"] if r["id"] == proposal["row"])
             row["statement"], row["threshold"] = proposal["new_statement"], \
@@ -363,12 +382,8 @@ class DecisionSteps:
             else f"# Decisions: {plan.title or slug}\n"
         files[decisions_path(slug)] = log.rstrip("\n") + "\n\n" + decision_entry(decision, changed)
 
-        entries = []
-        for path, content in files.items():
-            blob = repo.run("hash-object", "-w", "--stdin", stdin=content.encode()).stdout
-            entries.append(("100644", blob.decode().strip(), path))
         title = f"Decision D{decision.number}: {proposal['summary']}"[:140]
-        commit = workshop.commit(repo.build_tree(repo.tree(feature.tip), entries), feature.tip,
+        commit = workshop.commit(tree_with(repo, feature.tip, files), feature.tip,
                                  f"{title}\n\nComponent {state.component} of {slug}.\n")
         body = decision_body(decision, changed)
         if self.scanner.scan_commit(repo, feature.tip, commit) \

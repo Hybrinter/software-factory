@@ -45,6 +45,7 @@ from pathlib import Path
 from factory import store as st
 from factory.asking import AskingSteps
 from factory.building import DEFAULT_PARK_SECONDS, BuildSteps
+from factory.changes import ChangeSteps
 from factory.config import Config, RepoConfig
 from factory.contract import ContractError
 from factory.council import CouncilSteps
@@ -79,8 +80,8 @@ def transient(err: BaseException) -> bool:
     return isinstance(err, (urllib.error.URLError, TimeoutError, ConnectionError))
 
 
-class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, DecisionSteps,
-             LandingSteps, UpkeepSteps, ExploreSteps, OnboardSteps):
+class Daemon(RequestSteps, AskingSteps, ChangeSteps, CouncilSteps, CheckSteps, BuildSteps,
+             DecisionSteps, LandingSteps, UpkeepSteps, ExploreSteps, OnboardSteps):
     clock = staticmethod(time.time)
 
     def __init__(self, config: Config, store: st.Store, agents, *, scanner: Scanner,
@@ -477,11 +478,13 @@ class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, De
         return False
 
     def _request_step(self, request: st.RequestState):
-        """The step a request is due, or None while it is being built."""
+        """The step a request is due. While it is built, its components have their own and
+        the request listens to the owner."""
         if request.kind == "explore":  # one step and no gates
             return self.explore_step
         return {st.R_NEW: self.plan_step, st.R_QUESTIONS: self.answer_step,
                 st.R_DRAFTING: self.draft_step, st.R_BRIEF: self.brief_step,
+                st.R_BUILDING: self.listen_step,
                 st.R_SYNC: self.sync_step, st.R_ACCEPTANCE: self.acceptance_step
                 }.get(request.state)
 
@@ -553,6 +556,10 @@ class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, De
             locks = {work_key}
             if req.kind != "explore" and req.state in (st.R_BRIEF, st.R_SYNC, st.R_ACCEPTANCE):
                 locks.add(f"fgate:{req.target}/{req.slug}")
+            change = self.change_of(req.target, req.slug)
+            if change is not None and change.state == st.D_OPEN and any(
+                    k.startswith(f"comp:{req.target}/{req.slug}/") for k in active_locks):
+                continue  # taking it changes the components, so none may be in hand
             if eligible(work_key, locks):
                 tasks.append((work_key, locks, lambda r=req: self._request_task(r)))
 
@@ -568,6 +575,7 @@ class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, De
             feature = self.load_feature(target, slug)
             if feature is None:
                 continue
+            held = self.change_of(target_name, slug) is not None  # the brief may change
             merged: set[str] = set()
             states: dict[str, st.ComponentState] = {}
             for component in feature.plan.components:
@@ -582,6 +590,8 @@ class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, De
                 states[component.name] = state
                 if state.state == st.MERGED:
                     merged.add(component.name)
+            if held:
+                continue
             issue = (target_name, req.issue) if req else None
             for component in feature.plan.components:
                 state = states[component.name]
@@ -614,7 +624,7 @@ class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, De
             if req is not None and len(merged) == len(feature.plan.components):
                 has_comp = any(k.startswith(f"comp:{target.name}/{slug}/") for k in active_locks)
                 land_key = f"land:{target.name}/{slug}"
-                locks = {land_key, f"fgate:{target.name}/{slug}"}
+                locks = {land_key, f"fgate:{target.name}/{slug}", f"req:{target.name}/{slug}"}
                 if not has_comp and eligible(land_key, locks):
                     tasks.append((land_key, locks,
                                   lambda r=req, t=target_name, s=slug: self._land_task(r, t, s)))

@@ -1,10 +1,10 @@
-"""Hearing the owner on the request itself, up to Gate 1 (design section 2.2).
+"""Hearing the owner on the request itself (design section 2.2).
 
 The planner always plans on defaults. A question whose answer would change the plan is
 asked on the request's issue before any check is written. What the owner writes there is
 acted on whatever the request is doing: it answers a question, revises a plan or a brief,
-or starts a stopped request again. After Gate 1 the brief is a contract, and a comment on
-the request does not change it.
+or starts a stopped request again. After Gate 1 the brief is a contract, and what is written
+goes through `changes.py`.
 
 What has been heard is one mark in the database, saved in the same `atomic()` block as
 the change it caused. A daemon stopped before that reads the same words again.
@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import dataclass, field
 from string import ascii_lowercase
 
 from factory import intake
@@ -27,8 +28,24 @@ RETRY = "retry"
 _PICK = re.compile(r"(\d+)\s*[.):]?\s*\(?([a-z])\)?(?![a-z])")
 
 
+@dataclass
+class Heard:
+    """What the owner has written since the factory last acted on it, oldest first."""
+
+    issue: dict | None
+    asked: intake.Request | None
+    words: list[tuple[str, str]] = field(default_factory=list)
+    mark: str | None = None  # to save if any of it was on the issue
+    pull: int | None = None  # the pull request that was read too
+    seen: str | None = None  # the newest word on it
+
+
 def _plain(text: str) -> str:
     return " ".join(text.lower().split()).rstrip(".")
+
+
+def is_retry(text: str) -> bool:
+    return _plain(text).strip("`!") == RETRY
 
 
 def match_option(text: str, options: list[str]) -> int | None:
@@ -124,14 +141,18 @@ class AskingSteps:
         self.note(request, request.note)
 
     def closed(self, request: st.RequestState, issue: dict) -> bool:
-        """Whether the owner closed the request, which stops it and withdraws its brief."""
+        """Whether the owner closed the request, which stops it and withdraws the brief or the
+        finished work that was offered to them."""
         if issue.get("state") != "closed":
             return False
+        change = self.change_of(request.target, request.slug)
+        offered = [request.acceptance_pr, change.pr if change else None] \
+            if self.store.resume_state(request) == st.R_BUILDING else [request.brief_pr]
         request.state, request.note = st.R_STOPPED, "the request was closed"
         with self.store.atomic():
             self.store.save_request(request)
-            if request.brief_pr:
-                self.store.queue(request.target, "close", request.brief_pr)
+            for number in filter(None, offered):
+                self.store.queue(request.target, "close", number)
         self.note(request, request.note)
         return True
 
@@ -205,8 +226,8 @@ class AskingSteps:
     # -- a stopped request ---------------------------------------------------------------
     def resume(self, request: st.RequestState, hub, issue: dict) -> bool:
         """Start a stopped request again if its owner has written on it since. Until Gate 1
-        any comment does, and is planned with. After it only `retry` does, because the
-        brief no longer changes with a comment."""
+        any comment does, and is planned with. After it only `retry` does, and whatever else
+        was written is then taken as a change."""
         if request.kind == "explore":
             return False
         looked = self.__dict__.setdefault("_looked", {})
@@ -216,7 +237,7 @@ class AskingSteps:
         filed = intake.parse_request(issue)
         words, mark = self.new_words(request, hub, filed)
         state = self.store.resume_state(request)
-        news = [(at, body) for at, body in words if _plain(body).strip("`!") != RETRY]
+        news = [(at, body) for at, body in words if not is_retry(body)]
         if not words or (state == st.R_BUILDING and news == words):
             looked[key] = stamp
             return False
@@ -226,6 +247,9 @@ class AskingSteps:
             draft.save()
         request.state = state
         request.failures, request.note = 0, "the owner started it again"
+        if state == st.R_BUILDING:
+            return self.take_words(request, self.change_of(request.target, request.slug),
+                                   Heard(issue, filed, words, mark), started=True)
         with self.store.atomic():
             self.store.queue(request.target, "unlabel", request.issue, DECISION_LABEL)
             self.act_on_words(request, words, mark, "reply", "Started again.")
