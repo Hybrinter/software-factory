@@ -39,6 +39,7 @@ import traceback
 import urllib.error
 import urllib.parse
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from pathlib import Path
 
 from factory import store as st
@@ -51,6 +52,7 @@ from factory.explore import ExploreSteps
 from factory.gate import read_contract, read_plan
 from factory.github import Client, GitHubError
 from factory.landing import LandingSteps
+from factory.live import PROGRESS_ENV, Live
 from factory.onboard import OnboardSteps
 from factory.pipeline import CheckSteps, RequestSteps
 from factory.plan import PlanError
@@ -82,17 +84,20 @@ class Daemon(RequestSteps, CheckSteps, BuildSteps, DecisionSteps, LandingSteps, 
     def __init__(self, config: Config, store: st.Store, agents, *, scanner: Scanner,
                  state_root: Path, hubs=None, workshops=None, gate=None, images=None,
                  runners=None, nightly=None, housekeeping=None, log=print,
-                 concurrency: int = 2, fetch_interval: float = 0.0) -> None:
+                 concurrency: int = 2, fetch_interval: float = 0.0,
+                 live: Live | None = None) -> None:
         """`hubs(target)` and `workshops(target)` build the GitHub and git sides for a
         target; `gate(target, pr)` returns the gate's decision as a dict; `images(repo,
         contract, trusted)` names the container image an agent runs in; `runners(repo,
         contract, trusted)` gives what runs a check on a tree; `nightly(target, slugs)`
         runs the nightly stage and returns what it found; `housekeeping()` clears what a
-        stopped daemon left on the host. All have real defaults and are replaced in tests."""
+        stopped daemon left on the host. All have real defaults and are replaced in tests.
+        `live` is told what is going on, for the status page."""
         self.config, self.store, self.agents, self.scanner = config, store, agents, scanner
         self.state_root = state_root
         self._hubs, self._workshops = hubs, workshops
-        self._gate = gate or self._run_gate
+        self._judge = gate or self._run_gate
+        self.live = live or Live()
         self._images = images or (lambda repo, contract, trusted:
                                   PodmanRunner(repo, contract, trusted).image())
         self._runners = runners or PodmanRunner
@@ -102,6 +107,7 @@ class Daemon(RequestSteps, CheckSteps, BuildSteps, DecisionSteps, LandingSteps, 
         self.concurrency = max(1, concurrency)
         self.fetch_interval = max(0.0, float(fetch_interval))
         self._sides_lock = threading.Lock()
+        self._progress = threading.local()  # where the gate this thread starts notes its checks
         self._held_lock = threading.Lock()
         self._agy_quota_lock = threading.Lock()
         self._agy_quota_cache: tuple[float, dict | None, object] | None = None
@@ -145,10 +151,27 @@ class Daemon(RequestSteps, CheckSteps, BuildSteps, DecisionSteps, LandingSteps, 
                 self._cache[target.name] = (self._workshops(target), self._hubs(target))
             return self._cache[target.name]
 
+    def _gate(self, target: RepoConfig, number: int) -> dict:
+        with self._watched("gate", target=target.name, pr=number):
+            return self._judge(target, number)
+
+    @contextmanager
+    def _watched(self, what: str, **detail):
+        """Show the status page what a process of the gate's is doing."""
+        with self.live.doing(what, **detail) as progress:
+            self._progress.path = progress
+            try:
+                yield
+            finally:
+                self._progress.path = None
+
     def _gate_command(self, *args: str, timeout: int) -> dict:
         """Run the gate as its own process: the daemon never loads the gate's key."""
         env = dict(os.environ)
         env.setdefault("FACTORY_CHECK_WORKERS", str(self.config.check_workers))
+        env.pop(PROGRESS_ENV, None)
+        if progress := getattr(self._progress, "path", None):
+            env[PROGRESS_ENV] = progress
         if self.config.path:
             env["FACTORY_CONFIG"] = str(self.config.path)
         done = subprocess.run([sys.executable, "-m", "factory.cli", "gate", *args, "--json"],
@@ -164,7 +187,9 @@ class Daemon(RequestSteps, CheckSteps, BuildSteps, DecisionSteps, LandingSteps, 
 
     def _run_nightly(self, target: RepoConfig, slugs: list[str]) -> dict:
         args = [arg for slug in slugs for arg in ("--slug", slug)]
-        return self._gate_command("nightly", "--target", target.name, *args, timeout=12 * 3600)
+        with self._watched("nightly", target=target.name):
+            return self._gate_command("nightly", "--target", target.name, *args,
+                                      timeout=12 * 3600)
 
     # -- telling the owner -------------------------------------------------------------
     def flush(self) -> None:
@@ -603,6 +628,7 @@ class Daemon(RequestSteps, CheckSteps, BuildSteps, DecisionSteps, LandingSteps, 
     def run(self, until_idle: bool = False, interval: int = 60, max_steps: int | None = None
             ) -> None:
         """Keep up to `concurrency` pieces of work going, starting the next as each ends."""
+        self.live.begin()
         self.recover()
         steps = failures = 0
         last = None
@@ -611,6 +637,7 @@ class Daemon(RequestSteps, CheckSteps, BuildSteps, DecisionSteps, LandingSteps, 
         no_progress: dict[str, float] = {}
         with ThreadPoolExecutor(max_workers=self.concurrency) as pool:
             while (max_steps is None or steps < max_steps) or in_flight:
+                self.live.beat()
                 try:
                     self.flush()
                     if (max_steps is None or steps + len(in_flight) < max_steps) \
@@ -636,7 +663,8 @@ class Daemon(RequestSteps, CheckSteps, BuildSteps, DecisionSteps, LandingSteps, 
                             if locks & active_locks:
                                 continue
                             active_locks |= locks
-                            in_flight[pool.submit(fn)] = (work_key, locks)
+                            started = pool.submit(self.live.during, work_key, fn)
+                            in_flight[started] = (work_key, locks)
                 except Exception as err:
                     if self.strict or until_idle:
                         raise
@@ -648,7 +676,7 @@ class Daemon(RequestSteps, CheckSteps, BuildSteps, DecisionSteps, LandingSteps, 
                         self.store.incident("unreachable" if transient(err) else "error", detail)
                         self._log(f"{time.strftime('%H:%M:%S')} {detail}; waiting")
                     last = detail
-                    time.sleep(min(interval * failures, 900))
+                    self.live.rest(min(interval * failures, 900))
                     continue
 
                 if in_flight:
@@ -676,7 +704,7 @@ class Daemon(RequestSteps, CheckSteps, BuildSteps, DecisionSteps, LandingSteps, 
                                 self._log(f"{time.strftime('%H:%M:%S')} {detail}; waiting")
                             last = detail
                             no_progress[work_key] = time.monotonic()
-                            time.sleep(min(interval * failures, 900))
+                            self.live.rest(min(interval * failures, 900))
                         else:
                             failures, last = 0, None
                             if moved:
@@ -693,7 +721,7 @@ class Daemon(RequestSteps, CheckSteps, BuildSteps, DecisionSteps, LandingSteps, 
                     return
                 self.store.set_mark("daemon:alive", str(int(time.time())))
                 no_progress.clear()
-                time.sleep(interval)
+                self.live.rest(interval)
 
 def make_daemon(config: Config, log=print, session: str = SESSION) -> Daemon:
     """The daemon with its real sides: GitHub through the agent App, agents in containers.
@@ -729,4 +757,5 @@ def make_daemon(config: Config, log=print, session: str = SESSION) -> Daemon:
         workshops=lambda target: Workshop(
             target, state / session / f"{target.repo.replace('/', '--')}.git", app.token,
             identity=identity),
-        concurrency=config.concurrency, fetch_interval=15.0)
+        concurrency=config.concurrency, fetch_interval=15.0,
+        live=Live(state / "live") if session == SESSION else None)

@@ -6,8 +6,9 @@
 # Run it inside WSL as the user the factory runs as. It keeps a clone of this
 # repository at ~/.local/share/software-factory/app, checked out at REF, with its own
 # virtual environment, and a systemd user service that starts the daemon at boot and
-# starts it again if it stops. The daemon never updates this copy itself: what runs
-# with the factory's credentials changes only when the owner runs this script.
+# starts it again if it stops. A second service serves the status page. The daemon never
+# updates this copy itself: what runs with the factory's credentials changes only when the
+# owner runs this script.
 set -euo pipefail
 
 REF="${1:-origin/main}"
@@ -17,6 +18,8 @@ APP="$HOME_DIR/app"
 VENV="$HOME_DIR/venv"
 UNIT_DIR="$HOME/.config/systemd/user"
 UNIT="factory-daemon.service"
+PAGE_UNIT="factory-page.service"
+PAGE_PORT="${FACTORY_PAGE_PORT:-4180}"
 export PATH="$HOME/.local/bin:$PATH"
 # The versions the factory was last tried on. Both tools update themselves when somebody
 # runs them by hand, so the daemon uses its own copies. To move to a newer one, try it,
@@ -98,14 +101,35 @@ ExecStopPost=-/bin/sh -c 'podman ps -aq --filter label=factory.proxy | xargs -r 
 WantedBy=default.target
 UNIT_FILE
 
+# A service of its own, so that the page still answers when the daemon does not.
+cat > "$UNIT_DIR/$PAGE_UNIT" <<UNIT_FILE
+[Unit]
+Description=Software factory status page
+Documentation=https://github.com/Hybrinter/software-factory
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=$APP
+Environment=FACTORY_CONFIG=$APP/factory.yaml
+Environment=PYTHONUNBUFFERED=1
+ExecStart=$VENV/bin/factory page --port $PAGE_PORT
+Restart=always
+RestartSec=20
+
+[Install]
+WantedBy=default.target
+UNIT_FILE
+
 systemctl --user daemon-reload
-systemctl --user enable --quiet "$UNIT"
-systemctl --user restart "$UNIT"
+systemctl --user enable --quiet "$UNIT" "$PAGE_UNIT"
+systemctl --user restart "$UNIT" "$PAGE_UNIT"
 loginctl show-user "$USER" --property=Linger | grep -q yes \
     || echo "Warning: linger is off, so the daemon stops when you log out. Run: loginctl enable-linger $USER"
 sleep 3
 systemctl --user --no-pager --lines=0 status "$UNIT" | sed -n '1,5p'
 echo
 echo "Installed ${new:0:10}. The daemon's log: journalctl --user -u $UNIT -f"
-echo "What it is doing:  $VENV/bin/factory daemon status   (from $APP)"
-echo "To stop it:        systemctl --user disable --now $UNIT"
+echo "What it is doing:  http://localhost:$PAGE_PORT"
+echo "The same in text:  $VENV/bin/factory daemon status   (from $APP)"
+echo "To stop it:        systemctl --user disable --now $UNIT $PAGE_UNIT"

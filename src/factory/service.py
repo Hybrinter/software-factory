@@ -112,6 +112,7 @@ class GateService:
         self.mirror = Repo(self.mirror_path)
         self.check_cache = CheckCache(self.state / "check-cache.json")
         self.runners: list[PodmanRunner] = []  # those made for the decision in hand
+        self.started: float | None = None  # when the decision in hand was begun
 
     # -- local copy of the repository -----------------------------------------
     def fetch(self, refs: tuple[str, ...] | None = None) -> None:
@@ -351,6 +352,7 @@ class GateService:
 
     def handle(self, number: int, merge: bool = True) -> tuple[Target, Verdict | None]:
         """Evaluate a pull request, report the check, and merge it if green."""
+        self.started = time.time()
         pull = self.github.pull(number)
         if pull["state"] != "open":
             return self.settle(number, pull)
@@ -521,7 +523,8 @@ class GateService:
                landing: dict | None = None) -> None:
         """Append what the gate saw. The evidence report is built from these records."""
         entry = {
-            "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "repo": self.config.repo,
+            "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "started": self.started,
+            "repo": self.config.repo,
             "target": self.config.name, "pr": number, "waiting": verdict.waiting,
             "kind": target.kind.value, "slug": target.slug, "component": target.component,
             "base_ref": pull["base"]["ref"], "head": head, "state": verdict.state.value,

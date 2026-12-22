@@ -27,6 +27,7 @@ from factory import data
 from factory.contract import Check, Contract, Report
 from factory.git import Repo
 from factory.github import state_dir
+from factory.live import FAILED, PASSED, RUNNING, note_check
 
 TAIL_BYTES = 6000
 LOG_MAX_BYTES = 2_000_000  # how much of a failed check's output is kept on disk
@@ -372,6 +373,15 @@ class PodmanRunner:
 
     # -- checks --------------------------------------------------------------
     def run(self, check: Check, tree: str, *, expect_fail: bool = False) -> Outcome:
+        # A check tried before the change, which should fail, is a line of its own.
+        name = f"{check.id} before" if expect_fail else check.id
+        note_check(name, RUNNING)
+        outcome = self._run(check, tree, expect_fail)
+        fine = outcome.failed_cleanly if expect_fail else outcome.passed
+        note_check(name, PASSED if fine else FAILED)
+        return outcome
+
+    def _run(self, check: Check, tree: str, expect_fail: bool) -> Outcome:
         if check.run is None:
             return Outcome(check.id, check.kind, tree, None, 0.0,
                            error="an external status check cannot be run by the gate")
@@ -401,8 +411,11 @@ class PodmanRunner:
     def rebuild(self, report: Report, tree: str) -> tuple[Outcome, dict[str, bytes]]:
         """Run the report's build on `tree` with its committed output taken away, and
         return what the build wrote there."""
-        return self._container(REPORT_ID, REPORT_KIND, report.build, tree, report.timeout_s,
-                               output=report.output)
+        note_check(REPORT_ID, RUNNING)
+        outcome, written = self._container(REPORT_ID, REPORT_KIND, report.build, tree,
+                                           report.timeout_s, output=report.output)
+        note_check(REPORT_ID, PASSED if outcome.passed else FAILED)
+        return outcome, written
 
     def _container(self, check_id: str, kind: str, run: str, tree: str, timeout_s: int,
                    output: str | None = None) -> tuple[Outcome, dict[str, bytes]]:

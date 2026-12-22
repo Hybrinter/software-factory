@@ -60,6 +60,8 @@ to. Once it is approved the work is built and merged without you, and comes back
 report to approve. If a decision is needed in between, it arrives as a small pull request with
 a recommendation. Once a week the daemon posts a report on a pinned issue.
 
+What it is doing at any moment is at <http://localhost:4180>, on the machine it runs on.
+
 A request has a kind. A `feature` or `refactor` is built as above. An `analysis` also delivers
 a report, which the gate rebuilds from nothing and compares with the committed copy, number by
 number, before it shows it to you. An `explore` builds nothing: one agent investigates and

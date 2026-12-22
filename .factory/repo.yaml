@@ -66,7 +66,8 @@ automerge:
             "src/factory/github.py", "src/factory/rulesets.py", "src/factory/credentials.py",
             "src/factory/sandbox.py", "src/factory/proxy.py", "src/factory/agents.py",
             "src/factory/config.py", "src/factory/cli.py", "src/factory/rebuild.py",
-            "src/factory/data.py", "src/factory/audit.py", "src/factory/reviewing.py"]
+            "src/factory/data.py", "src/factory/audit.py", "src/factory/reviewing.py",
+            "src/factory/live.py"]
     needs: [owner]
   # The daemon's loop, its records and its upkeep: what unattended running rests on.
   - paths: ["src/factory/daemon.py", "src/factory/building.py", "src/factory/sides.py",

@@ -29,6 +29,7 @@ from factory.brief import brief_path, plan_document, render_brief, staged_path
 from factory.config import RepoConfig, judge_job
 from factory.contract import Contract
 from factory.gate import read_contract
+from factory.live import FAILED, PASSED, QUEUED, RUNNING, note_check
 from factory.plan import PlanError, load_plan, plan_path
 from factory.planning import Draft, check_draft, draft_class, normalise
 from factory.prompts import (
@@ -253,15 +254,26 @@ class CheckSteps:
 
         workers = check_workers(contract, len(tasks))
         outcomes: dict[str, object] = {}
-        if workers > 1:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                futs = {row["id"]: pool.submit(run_red, runner, judge, tree)
-                        for row, judge, tree in tasks}
-                for row_id, fut in futs.items():
-                    outcomes[row_id] = fut.result()
-        else:
-            for row, judge, tree in tasks:
-                outcomes[row["id"]] = run_red(runner, judge, tree)
+        with self.live.doing("proof") as progress:
+            def attempt(row: dict, judge, tree: str):
+                if progress:
+                    note_check(row["id"], RUNNING, progress)
+                outcome = run_red(runner, judge, tree)
+                if progress:  # what is wanted here is a clean failure
+                    note_check(row["id"], PASSED if outcome.failed_cleanly else FAILED, progress)
+                return outcome
+
+            for row, _judge, _tree in tasks if progress else ():
+                note_check(row["id"], QUEUED, progress)
+            if workers > 1:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futs = {row["id"]: pool.submit(attempt, row, judge, tree)
+                            for row, judge, tree in tasks}
+                    for row_id, fut in futs.items():
+                        outcomes[row_id] = fut.result()
+            else:
+                for row, judge, tree in tasks:
+                    outcomes[row["id"]] = attempt(row, judge, tree)
 
         for row, judge, _tree in tasks:
             outcome = outcomes[row["id"]]
@@ -383,7 +395,11 @@ class RequestSteps:
                     self.stop_request(state, f"`{request.kind}` is not a kind of request. The "
                                       "factory takes: " + ", ".join(intake.KINDS) + ".")
                 else:
-                    self.store.save_request(state)
+                    with self.store.atomic():
+                        self.store.save_request(state)
+                        # For the status page, until there is a plan with a title.
+                        self.store.set_mark(f"title:{state.target}/{state.slug}",
+                                            request.title)
                     self.note(state, f"took on request #{request.number} as `{state.slug}` "
                               f"({request.kind})")
         return found

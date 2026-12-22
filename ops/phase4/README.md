@@ -15,7 +15,7 @@ and `main` can be put under the same two rulesets as the sandboxes.
 
 | File | What it is |
 | --- | --- |
-| `install.sh` | Installs the copy of the factory that runs unattended, as a systemd user service |
+| `install.sh` | Installs the copy of the factory that runs unattended and its status page, as systemd user services |
 | `exit_test.py` | Stops the installed daemon at five moments of a real request, one of them a WSL shutdown, and checks what is left |
 | `results/` | What the exit test recorded |
 | `../../.factory/` | The factory's own contract and the image its checks run in |
@@ -217,9 +217,26 @@ the factory wrote and merged on the checks alone, starts running with the factor
 credentials only when you run `install.sh` again. The script prints the commits and files
 that change before it switches.
 
+### The status page
+
+`install.sh` also starts `factory-page.service`, which serves <http://localhost:4180> to this
+machine: what is running now, what waits for you, and the pipeline of each open request and of
+the last five to finish. Windows reaches it under the same address. It changes nothing.
+
+- `src/factory/live.py` is the daemon's side. The daemon writes a heartbeat, its work in hand
+  and the checks of a gate run to `live/` in its state directory. An error there is ignored.
+- `src/factory/status.py` reads those files, the database, the gate's records, the plans in the
+  daemon's clone and the logs of running Claude agents, and asks GitHub nothing. Gemini agents
+  write their log at the end, so their steps cannot be shown.
+- "Silent" means the daemon's loop has not turned for three minutes. It says nothing about
+  one slow run: those happen beside the loop.
+- To use another port, run the script with `FACTORY_PAGE_PORT` set. The page answers only under
+  `localhost` or an address; `factory page --allow-host NAME` adds a name.
+
 From the installed copy (`cd ~/.local/share/software-factory/app`):
 
 ```sh
+../venv/bin/factory page                 # the status page, when its service is not running
 ../venv/bin/factory daemon status       # requests, components, decisions, unsent messages, incidents
 ../venv/bin/factory report              # this week so far
 ../venv/bin/factory gate nightly --target factory
@@ -232,7 +249,7 @@ Inside WSL, from the repository root:
 
 ```sh
 export UV_PROJECT_ENVIRONMENT=~/.cache/software-factory/venv
-uv run pytest                                              # 307 tests, about four minutes
+uv run pytest                                              # 446 tests, about four minutes
 FACTORY_CRASH_SWEEP=full uv run pytest tests/test_recovery.py   # every boundary, about fifteen minutes
 uv run factory doctor --path .                             # the checks in their container, and what they cover
 GH_OWNER_TOKEN=... uv run python ops/phase4/exit_test.py --stamp <stamp> file run verify condense

@@ -380,6 +380,19 @@ def cmd_daemon_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_page(args: argparse.Namespace) -> int:
+    from factory.page import serve
+    from factory.status import Status
+
+    server = serve(Status(load_config(), state_dir()), args.port, tuple(args.allow_host))
+    print(f"http://localhost:{server.server_port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
 def cmd_daemon_status(args: argparse.Namespace) -> int:
     from factory.store import Store
 
@@ -552,6 +565,12 @@ def main(argv: list[str] | None = None) -> int:
     retry.add_argument("--slug", required=True)
     retry.add_argument("--component", help="a component waiting for a decision")
     retry.set_defaults(run=cmd_daemon_retry)
+    page = commands.add_parser("page", help="serve the status page to this machine")
+    page.add_argument("--port", type=int, default=4180)
+    page.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                      help="another name this machine is reached by; repeatable")
+    page.set_defaults(run=cmd_page)
+
     status = daemon_commands.add_parser("status", help="where each request and component stands")
     status.set_defaults(run=cmd_daemon_status)
 
