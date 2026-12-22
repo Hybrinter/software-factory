@@ -231,6 +231,8 @@ def test_work_waits_for_a_vendor_a_gate_or_a_slot(fx, tmp_path):
         return {c["name"]: c["waiting"] and c["waiting"]["on"] for c in request["components"]}
 
     assert waiting() == {"cube": "retry", "dbl": "retry"}
+    world.store.save(st.ComponentState("fix", "par", "dbl", st.MERGED))
+    assert waiting() == {"cube": "retry", "dbl": None}
     world.store.park("claude", time.time() + 600, "usage limit")
     world.store.save(st.ComponentState("fix", "par", "dbl", st.GATE, pr=100))
     assert waiting() == {"cube": "vendor", "dbl": "retry"}
@@ -243,6 +245,40 @@ def test_work_waits_for_a_vendor_a_gate_or_a_slot(fx, tmp_path):
             return waiting()
 
     assert live.during("comp:fix/par/dbl", look) == {"cube": "gate", "dbl": None}
+
+
+def test_a_claude_reviews_steps_are_read_from_a_log_of_another_name(fx, tmp_path):
+    world = two_at_once(fx, tmp_path, lambda _component: None)
+    status = on_disk(world)
+    world.store.save_request(st.RequestState("fix", 7, "par", "feature", state=st.R_BUILDING))
+    world.daemon.refresh()
+    run = world.store.start_run("fix", "par", "cube", "review", 1, "claude", "claude-opus-5-6")
+    log = tmp_path / "state" / "runs" / f"{run:05d}-review-par-cube.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Grep", "input": {"pattern": "cube"}}]}}) + "\n")
+    [review] = status.snapshot()["requests"][0]["components"][0]["runs"]
+    assert review["activity"] == {"tools": [["Grep", "cube"]], "counts": {"Grep": 1}}
+
+
+def test_a_push_after_a_build_counts_from_the_end_of_the_build(fx, tmp_path):
+    world = two_at_once(fx, tmp_path, lambda _component: None)
+    status = on_disk(world)
+    run = world.store.start_run("fix", "par", "cube", "build.x", 1, "claude", "m")
+    world.store.db.execute("UPDATE runs SET started_at = ?, finished_at = ? WHERE id = ?",
+                           (time.time() - 90, time.time() - 3, run))
+    world.store.db.commit()
+    live = world.daemon.live
+    live.begin()
+
+    def pushing() -> dict:
+        live._work["comp:fix/par/cube"]["started_at"] -= 95
+        live._save()
+        return status.snapshot(fresh=True)
+
+    found = live.during("comp:fix/par/cube", pushing)
+    [slot] = found["slots"]
+    assert slot["kind"] == "work" and 2 < found["now"] - slot["started_at"] < 10
 
 
 # -- the daemon's side ---------------------------------------------------------------------
