@@ -200,7 +200,7 @@ class Status:
             found["beat"] = found["beat"] or float(marks.get("daemon:alive", 0)) or None
             running = [self._run(r, now) for r in db.execute(
                 "SELECT * FROM runs WHERE finished_at IS NULL ORDER BY id DESC")]
-            found["slots"] = self._slots(live, running, now)
+            found["slots"] = self._slots(db, live, running, now)
             self._activity = {k: v for k, v in self._activity.items()
                               if k in {r["id"] for r in running}}
             found["vendors"] = [self._vendor(db, name, parked, now) for name in VENDORS]
@@ -214,7 +214,7 @@ class Status:
         return found
 
     # -- now ---------------------------------------------------------------------------
-    def _slots(self, live: dict, running: list[dict], now: float) -> list[dict]:
+    def _slots(self, db, live: dict, running: list[dict], now: float) -> list[dict]:
         slots = []
         for work in live.get("work") or []:
             kind, _, rest = work["key"].partition(":")
@@ -234,7 +234,11 @@ class Status:
                             checks=read_checks(self.root / "live" / doing["progress"]))
                 slot["url"] = self._url(slot["target"], "pull", slot["pr"])
             elif now - work["started_at"] > QUIET_SECONDS:
-                slot["kind"] = "work"
+                # Usually what follows a run: committing and pushing what it made.
+                ended = db.execute("SELECT MAX(finished_at) FROM runs WHERE target = ? AND "
+                                   "slug = ? AND component = ?",
+                                   (target, slug, component or "-")).fetchone()[0]
+                slot.update(kind="work", started_at=max(work["started_at"], ended or 0))
             else:
                 continue
             slots.append(slot)
@@ -243,11 +247,12 @@ class Status:
     def _run(self, row: sqlite3.Row, now: float) -> dict:
         run = {k: row[k] for k in ("id", "target", "slug", "component", "attempt", "harness",
                                    "model", "started_at", "finished_at", "failure", "outcome")}
-        run["stage"] = row["stage"].split(".")[0]
+        # `acceptance` and `acceptance.agy` are one stage, done for each vendor's builders.
+        run["job"], run["stage"] = row["stage"], row["stage"].split(".")[0]
         run["ok"] = None if row["finished_at"] is None else bool(row["ok"])
         if row["finished_at"] is None and row["harness"] == "claude":
             if row["id"] not in self._activity:
-                log = next(iter((self.root / "runs").glob(f"{row['id']:05d}-*.jsonl")), None)
+                log = next(iter((self.root / "runs").glob(f"{row['id']:05d}-*")), None)
                 if log is not None:
                     self._activity[row["id"]] = Activity(log)
             if row["id"] in self._activity:
@@ -399,7 +404,7 @@ class Status:
                         "url": self._url(target, "pull", number) or request["url"],
                         "since": since or moment(decision["created_at"])}
                 vendor = self.config.routes["decide"].harness
-            if (slug, name) not in busy and state == st.R_BUILDING:
+            if (slug, name) not in busy and state == st.R_BUILDING and now_at != st.MERGED:
                 component["waiting"] = {"on": "gate", "label": "Gate turn"} \
                     if now_at == st.GATE and gating else waiting(*([vendor] if vendor else []))
             request["components"].append(component)

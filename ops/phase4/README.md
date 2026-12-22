@@ -249,7 +249,7 @@ Inside WSL, from the repository root:
 
 ```sh
 export UV_PROJECT_ENVIRONMENT=~/.cache/software-factory/venv
-uv run pytest                                              # 446 tests, about four minutes
+uv run pytest                                              # 448 tests, about four minutes
 FACTORY_CRASH_SWEEP=full uv run pytest tests/test_recovery.py   # every boundary, about fifteen minutes
 uv run factory doctor --path .                             # the checks in their container, and what they cover
 GH_OWNER_TOKEN=... uv run python ops/phase4/exit_test.py --stamp <stamp> file run verify condense
