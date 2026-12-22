@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import threading
 import weakref
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
@@ -30,6 +30,7 @@ _MAX_CACHED_BLOB_BYTES = 262_144
 
 _POOL_LOCK = threading.Lock()
 _BATCH_POOL: OrderedDict[int, _BatchReader] = OrderedDict()
+_FORGOTTEN: deque[int] = deque()  # readers whose `Repo` is gone, still to be closed
 _REPO_IDS = count(1)
 
 
@@ -144,6 +145,22 @@ def _close_reader(repo_id: int) -> None:
         reader.close()
 
 
+def _forget_reader(repo_id: int) -> None:
+    """Close the reader of a `Repo` that was garbage collected. The collector can run this
+    in the middle of any code, so also in a thread that already holds the lock, where
+    waiting for it would never end. If the lock is taken, the next `_acquire_reader` does
+    the work."""
+    if not _POOL_LOCK.acquire(blocking=False):
+        _FORGOTTEN.append(repo_id)
+        return
+    try:
+        reader = _BATCH_POOL.pop(repo_id, None)
+    finally:
+        _POOL_LOCK.release()
+    if reader is not None:
+        reader.close()
+
+
 def _close_all_readers() -> None:
     with _POOL_LOCK:
         readers = list(_BATCH_POOL.values())
@@ -162,6 +179,10 @@ def _acquire_reader(repo_id: int, path: Path) -> _BatchReader:
         if reader is not None:
             _BATCH_POOL.move_to_end(repo_id)
             return reader
+        while _FORGOTTEN:
+            old_reader = _BATCH_POOL.pop(_FORGOTTEN.popleft(), None)
+            if old_reader is not None:
+                evicted.append(old_reader)
         reader = _BatchReader(path)
         _BATCH_POOL[repo_id] = reader
         while len(_BATCH_POOL) > _BATCH_POOL_MAX:
@@ -198,7 +219,7 @@ class Repo:
         self._ancestor_cache: OrderedDict[tuple[str, str], bool] = OrderedDict()
         self._diff_cache: OrderedDict[tuple[str, str], tuple[Entry, ...]] = OrderedDict()
         self._exists_cache: OrderedDict[str, bool] = OrderedDict()
-        weakref.finalize(self, _close_reader, self._repo_id)
+        weakref.finalize(self, _forget_reader, self._repo_id)
 
     def close(self) -> None:
         _close_reader(self._repo_id)
