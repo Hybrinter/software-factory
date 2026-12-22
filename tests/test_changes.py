@@ -7,6 +7,7 @@ import pytest
 
 from conftest import CUBE
 from factory import store as st
+from factory.sides import Workshop
 from fakes import World, write
 from test_pipeline import (
     AMEND,
@@ -276,6 +277,34 @@ def test_a_change_the_factory_cannot_make_goes_back_to_the_planner(world, answer
     to_acceptance(world)
     change = ask(world, "Loud, please.", [answer, SHOUT], acceptance=[write({C1_PATH: C1_LOUD})])
     assert problem in prompt(world) and change.state == st.D_OPEN
+
+
+def test_a_change_may_list_the_checks_the_factory_replaces(world):
+    to_acceptance(world)
+    listed = {**SHOUT, "blast_radius": {"changed_tests": [C1_PATH, "tests/unit/test_square.sh"]}}
+    change = ask(world, "Loud, please.", listed, acceptance=[write({C1_PATH: C1_LOUD})])
+    assert change.state == st.D_OPEN and len(world.agents.calls("plan")) == 2
+    plan = world.read(f"work/{SLUG}/decision-1", f"specs/{SLUG}/plan.yaml")
+    assert "tests/unit/test_square.sh" in plan.split("blast_radius")[1]
+    assert C1_PATH not in plan.split("blast_radius")[1]
+
+
+def test_the_finished_work_is_judged_once_on_the_commit_it_is_on(world, monkeypatch):
+    monkeypatch.setattr(Workshop, "is_local", False)  # as on GitHub, where fetches are spaced
+    world.daemon.fetch_interval = 3600.0
+    log: list[str] = []
+    world.daemon._log = log.append
+    to_acceptance(world)
+    world.daemon.refresh(force=True)
+    world.agents.builds = [write({"src/calc/cube.sh": LOUD})]
+    change = ask(world, "Loud, please.", SHOUT, acceptance=[write({C1_PATH: C1_LOUD})])
+    world.approve(change.pr)
+    world.run()
+    world.daemon.refresh(force=True)
+    world.run()
+    judged = [line for line in log if "Gate 2: every check passed" in line]
+    tip = world.fx.repo.commit(f"refs/heads/feat/{SLUG}")
+    assert len(judged) == 2 and tip[:10] in judged[1]
 
 
 # -- beside a decision, and when work has stopped ----------------------------------------
