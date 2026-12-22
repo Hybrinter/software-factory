@@ -1,0 +1,137 @@
+version: 1
+slug: add-simpson-s-3-8-rule-and-a-114
+kind: feature
+request: 114
+title: Simpson's 3/8 rule and sample points
+summary: 'Two new, independent modules. `src/quadlab/three_eighths.py` adds `three_eighths(f, a, b,
+  n)`, the composite Simpson''s 3/8 rule, with the same arguments as `simpson`. `src/quadlab/nodes.py`
+  adds `nodes(a, b, n)`, the `n + 1` equally spaced points from `a` to `b`. Each raises `ValueError`
+  for an invalid `n`. The five acceptance rows are the ones requested, in the requested order.
+
+
+  Nothing else changes: `src/quadlab/__init__.py`, the other modules and all existing tests stay as
+  they are, so callers import from `quadlab.three_eighths` and `quadlab.nodes`. `nodes` lists the
+  points used by the trapezoid, Simpson, 3/8 and Boole rules. It does not list those of `midpoint`,
+  which samples panel centres.
+
+  '
+interfaces: "Neither function is re-exported from `quadlab`. Both modules are pure Python, standard\
+  \ library only, and neither imports the other. They must pass `ruff check .` with no `# noqa` or\
+  \ `# type: ignore`.\n\n### Module `src/quadlab/three_eighths.py` (new)\n\nImport as `from quadlab.three_eighths\
+  \ import three_eighths`.\n\n```python\nfrom collections.abc import Callable\n\ndef three_eighths(f:\
+  \ Callable[[float], float], a: float, b: float, n: int) -> float:\n    \"\"\"Integrate `f` over\
+  \ [a, b] with `n` equal panels. Fourth-order accurate.\"\"\"\n```\n\n- **Arguments**: same order\
+  \ and meaning as `quadlab.simpson.simpson`. `n` is the number of equal panels (sub-intervals), **not**\
+  \ the number of three-panel groups.\n- **Returns** a Python `float`: `(3*h/8) * sum(w_i * f(x_i)\
+  \ for i = 0..n)`, with `h = (b - a) / n`, `x_0 = a`, `x_n = b`, `x_i = a + i*h` for interior `i`,\
+  \ and weights\n  - `w_i = 1` for `i = 0` and `i = n`\n  - `w_i = 2` for interior `i` with `i % 3\
+  \ == 0`\n  - `w_i = 3` for every other `i`\n- **Errors**: raises the built-in `ValueError` if `n\
+  \ < 3` or `n % 3 != 0` (e.g. `n` = 4, 2, 0, -3), before `f` is called.\n\n### Module `src/quadlab/nodes.py`\
+  \ (new)\n\nImport as `from quadlab.nodes import nodes`.\n\n```python\ndef nodes(a: float, b: float,\
+  \ n: int) -> list[float]:\n    \"\"\"Return the `n + 1` equally spaced points from `a` to `b`.\"\
+  \"\"\n```\n\n- **Arguments**: `a` and `b` are the first and last points; `n` is the number of equal\
+  \ panels, **not** the number of points.\n- **Returns** a new `list` of `n + 1` Python `float`s.\
+  \ The first is exactly `float(a)` and the last is exactly `float(b)`, not a rounded `a + n*h`. Interior\
+  \ point `i` is `a + i*h` with `h = (b - a) / n`, the same expression the existing rules use.\n-\
+  \ **Errors**: raises the built-in `ValueError` if `n < 1`. Use the existing `quadlab._validate._check_panels(n)`,\
+  \ as `trapezoid` and `midpoint` do.\n\nFor both functions, checks match on the exception type only,\
+  \ not the message. `a < b` is not required, and `a`, `b` and `f` are not validated.\n"
+assumptions:
+- '`n` counts individual panels in both functions, as in `simpson`, so `n = 3` is one application
+  of the four-point 3/8 formula.'
+- The last point from `nodes` is `b` itself, because `a + n*h` can differ from `b` by rounding. No
+  row measures this beyond A4, because the request fixes the rows at exactly five.
+- The multiple-of-3 check is written inside `three_eighths.py`, as `simpson.py` does. `nodes` reuses
+  the existing `_check_panels`; `_validate.py` is not changed.
+- The `ValueError` message text is free; checks assert the exception type only.
+- Non-integer `n`, `a >= b` and non-finite limits are not validated, matching the existing rules.
+  With `a > b`, `nodes` lists the points in descending order.
+- '`docs/notes.md` is not updated, because the request did not ask for documentation.'
+components:
+- name: three-eighths
+  paths:
+  - src/quadlab/three_eighths.py
+  rows:
+  - A1
+  - A2
+  - A3
+  purpose: Add the composite Simpson's 3/8 rule `three_eighths(f, a, b, n)` with validation of `n`.
+- name: nodes
+  paths:
+  - src/quadlab/nodes.py
+  rows:
+  - A4
+  - A5
+  purpose: Add `nodes(a, b, n)`, the list of `n + 1` equally spaced sample points, with validation
+    of `n`.
+acceptance:
+- row: A1
+  kind: exact
+  statement: '`three_eighths(lambda x: x**3, 0.0, 1.0, 3)` equals 1/4 to within 1e-12, because the
+    rule is exact for polynomials up to degree three.'
+  threshold: abs(result - 0.25) <= 1e-12
+  source: The request (row 1); exactness up to degree three is a property of the method
+  asserts: 'It calls `three_eighths` with `lambda x: x**3`, 0.0, 1.0, and 3, and asserts that the
+    absolute difference between the return value and 0.25 is less than or equal to 1e-12.'
+  staged: specs/add-simpson-s-3-8-rule-and-a-114/acceptance/test_three_eighths_cubic_exact.py.staged
+  sha256: 0b23cf88183eaa4a182ae3f0e460bc1c0689dbbe8fe203ce662f55299a55c585
+  final: tests/acceptance/test_three_eighths_cubic_exact.py
+  component: three-eighths
+  check: tests
+- row: A2
+  kind: tolerance
+  statement: '`three_eighths(math.sin, 0.0, math.pi, 60)` is within 1e-5 of 2.'
+  threshold: abs(result - 2.0) <= 1e-5
+  source: The request (row 2); the formula's actual error at n = 60 is about 1.9e-7, computed while
+    planning
+  asserts: It calls `three_eighths` with `math.sin`, 0.0, `math.pi`, and 60, and asserts that the
+    absolute difference between the return value and 2.0 is less than or equal to 1e-5.
+  staged: specs/add-simpson-s-3-8-rule-and-a-114/acceptance/test_three_eighths_sine_tolerance.py.staged
+  sha256: 3c26fa5da6f2fb5c22231ee511357ddb043b14be889bfff07f8385eba4a5bc78
+  final: tests/acceptance/test_three_eighths_sine_tolerance.py
+  component: three-eighths
+  check: tests
+- row: A3
+  kind: exact
+  statement: 'An `n` that is not a multiple of 3, and an `n` below 3, each raise `ValueError`: `three_eighths(math.sin,
+    0.0, 1.0, n)` raises `ValueError` for n = 4 (above 3, not a multiple), n = 2 (below 3, not a multiple),
+    n = 0 and n = -3 (multiples of 3, but below 3).'
+  threshold: 'exact: ValueError raised for each of n = 4, 2, 0, -3'
+  source: The request (row 3); the sample values of n are a default chosen by the planner
+  asserts: For each `n` in `[4, 2, 0, -3]`, it asserts that calling `three_eighths` with `math.sin`,
+    0.0, 1.0, and `n` raises a `ValueError`.
+  staged: specs/add-simpson-s-3-8-rule-and-a-114/acceptance/test_three_eighths_rejects_bad_n.py.staged
+  sha256: e06601c18bec035abbc881e768290b425290c5df4a636f267a3dac5c67fc40f9
+  final: tests/acceptance/test_three_eighths_rejects_bad_n.py
+  component: three-eighths
+  check: tests
+- row: A4
+  kind: exact
+  statement: '`nodes(0.0, 1.0, 4)` returns exactly `[0.0, 0.25, 0.5, 0.75, 1.0]`.'
+  threshold: 'exact: result == [0.0, 0.25, 0.5, 0.75, 1.0], with no tolerance'
+  source: The request (row 4); all five values are exact in binary floating point
+  asserts: Calls nodes(0.0, 1.0, 4) and asserts the result equals, by exact == comparison, the five-element
+    list [0.0, 0.25, 0.5, 0.75, 1.0].
+  staged: specs/add-simpson-s-3-8-rule-and-a-114/acceptance/test_nodes_quarter_points.py.staged
+  sha256: 0c5e924d4a86449e0b91d98dd21c6336b7099346c4b557e1dd912125148c7a03
+  final: tests/acceptance/test_nodes_quarter_points.py
+  component: nodes
+  check: tests
+- row: A5
+  kind: exact
+  statement: '`nodes(0.0, 1.0, n)` raises `ValueError` for n = 0 and for n = -1.'
+  threshold: 'exact: ValueError raised for each of n = 0, -1'
+  source: The request (row 5); the interval 0.0 to 1.0 is a default chosen by the planner
+  asserts: For each n in 0 and -1, asserts that calling nodes(0.0, 1.0, n) raises ValueError, without
+    checking the exception message.
+  staged: specs/add-simpson-s-3-8-rule-and-a-114/acceptance/test_nodes_rejects_bad_n.py.staged
+  sha256: c89f3237466bbcaefea5920252861728492be66527d217c770f318c4d222abfd
+  final: tests/acceptance/test_nodes_rejects_bad_n.py
+  component: nodes
+  check: tests
+blast_radius:
+  notes: Two new source files, `src/quadlab/three_eighths.py` and `src/quadlab/nodes.py`. `src/quadlab/__init__.py`
+    is unchanged, so `tests/unit/test_api.py`, which pins `quadlab.__all__ == ["trapezoid"]`, keeps
+    passing. No builder needs to change a protected file. The five acceptance checks are new files
+    in `tests/acceptance/`, which the `tests` command already collects.
+max_changed_lines: 60
