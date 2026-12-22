@@ -17,6 +17,7 @@ from pathlib import Path
 from factory.brief import brief_path, render_brief
 from factory.contract import CONTRACT_PATH, Contract, ContractError, load_contract
 from factory.git import Repo
+from factory.live import QUEUED, note_check
 from factory.plan import (
     SPECS_DIR,
     STAGED_SUFFIX,
@@ -151,6 +152,8 @@ def run_checks(runner: Runner, contract: Contract, tree: str, stages: tuple[str,
     selected = [check for check in contract.checks if check.stage in stages and check.required]
     runnable = [check for check in selected if check.status is None]
     workers = check_workers(contract, len(runnable))
+    for check in runnable:
+        note_check(check.id, QUEUED)
     ran: dict[str, Outcome] = {}
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
