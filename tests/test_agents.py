@@ -265,7 +265,20 @@ def test_claude_reviews_from_read_only_mounts_without_a_shell(tmp_path):
     assert len(result.detail["findings"]) == 1 and len(result.detail["dropped"]) == 1
     assert not podman.mounts["/work"].writable and not podman.mounts["/review"].writable
     assert podman.argv[podman.argv.index("--allowedTools") + 1] == "Read Glob Grep"
+    assert podman.argv[podman.argv.index("--tools") + 1] == "Read,Glob,Grep"
     assert podman.vendor == "claude" and podman.kw["stdin"] == "Review it."
+
+
+def test_a_claude_run_with_nothing_to_read_starts_without_tools(tmp_path):
+    podman = Podman(json.dumps(RESULT))
+    ask = dict(job="compare", model="claude-opus-5-6", prompt="Same?", schema={},
+               binary=tmp_path)
+    Agents(podman, TOKEN).claude_task(**ask)
+    assert podman.argv[podman.argv.index("--tools") + 1] == ""
+    assert "--system-prompt" in podman.argv and "--allowedTools" not in podman.argv
+    Agents(podman, TOKEN).claude_task(worktree=tmp_path, **ask)  # the planner reads files
+    assert podman.argv[podman.argv.index("--tools") + 1] == "Bash,Read,Glob,Grep"
+    assert "--system-prompt" not in podman.argv
 
 
 def test_agy_quota_is_read_for_the_gemini_models():

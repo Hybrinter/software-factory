@@ -62,12 +62,12 @@ The rest follows from those:
 
 ### Long check output
 
-When a failed check printed more than 4,000 bytes, a small Gemini model reduces the output to
-what failed before it goes to the builder. The end of the raw output is always attached, and is
-all the builder gets when Google's window is used up. Reviews wait for that window too.
+When a failed check printed more than 4,000 bytes, the builder gets the lines that speak of a
+failure, with two lines either side, and the raw end of the output. Code picks them. A small
+model did until December 2026.
 
-Until December 2026 both fell back to a monthly API credit that came with the owner's plan. The
-results below are from that time.
+Reviews wait when Google's window is used up. Until December 2026 both jobs fell back to a
+monthly API credit that came with the owner's plan. The results below are from that time.
 
 ### Several things at once
 

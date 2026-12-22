@@ -162,8 +162,8 @@ def data_problem(contract: Contract, data_root: Path | None,
 
 
 def keep_log(check_id: str, tree: str, output: bytes) -> str | None:
-    """Keep the whole output of a failed check, so a long one can be condensed for the
-    builder's next attempt. The newest two hundred are kept."""
+    """Keep the whole output of a failed check, so that the builder's next attempt can
+    be told what failed in a long one. The newest two hundred are kept."""
     folder = state_dir() / "check-logs"
     try:
         folder.mkdir(parents=True, exist_ok=True)

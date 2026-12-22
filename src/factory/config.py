@@ -80,8 +80,6 @@ DEFAULT_ROUTES = {
     "plan": Route("claude", ("claude-opus-5-6",)),
     "compare": Route("claude", ("claude-opus-5-6",)),
     "decide": Route("claude", ("claude-opus-5-6",)),
-    # Shortening a failed check's long output for the builder's next attempt.
-    "condense": Route("agy", ("gemini-4-hydrogen-low",)),
     # An `explore` request: one agent on a scratch branch that never merges.
     "explore": Route("agy", ("gemini-helium-high",)),
     # `factory init`: one agent reads a repository and proposes its contract.

@@ -14,6 +14,8 @@ Verified on Claude Code 2.1.348 and Antigravity CLI 1.6.1:
   the variable from Claude Code's process either. The scrub needs `bwrap` and `socat`.
 - With `--setting-sources user`, the repository's `CLAUDE.md`, rules, settings and
   hooks are not loaded. The trusted `CLAUDE.md` is passed with a flag instead.
+- `--allowedTools` says what may run unasked, and every other tool is still described to the
+  model, at some 20,000 tokens a run (measured on 2.1.354). `--tools` leaves them out.
 - `agy` honours `HTTPS_PROXY`, needs two login files, and runs with three hosts allowed.
 - `agy` cannot start its own sandbox inside the container and runs shell commands without
   it. The container is what confines it, and its shell can read its login, so everything
@@ -40,6 +42,8 @@ from factory.sandbox import AGY, CLAUDE, PROXY_IMAGE, Mount, Sandbox
 BUILDER_TOOLS = "Bash Read Edit Write Glob Grep"
 READ_TOOLS = "Bash Read Glob Grep"
 REVIEW_TOOLS = "Read Glob Grep"
+# What a run with nothing to read is told in place of Claude Code's own instructions.
+ANSWER_ONLY = "Answer from the text you are given, in the structure you are asked for."
 # Linux allows 128 KiB in one argument, and `agy` takes its prompt as one.
 MAX_PROMPT_ARGUMENT = 100_000
 
@@ -334,17 +338,20 @@ class Agents:
                 binary: Path | None = None, tools: str = BUILDER_TOOLS,
                 data: tuple[Mount, ...] = (), writable: bool = True,
                 add_dir: str | None = None):
-        """One `claude -p` run, on the subscription."""
+        """One `claude -p` run, on the subscription. Without a `worktree` there is nothing
+        to read, so the run gets no tools, whatever `tools` says."""
         home = Path(tempfile.mkdtemp(prefix="factory-home-"))
         scratch = None
         if worktree is None:
             scratch = worktree = Path(tempfile.mkdtemp(prefix="factory-empty-"))
+            given = ["--tools", "", "--system-prompt", ANSWER_ONLY]
+        else:
+            given = ["--tools", tools.replace(" ", ","), "--allowedTools", tools]
         mounts = [Mount(worktree, "/work", writable), Mount(home, "/home/agent", True),
                   Mount(binary or claude_binary(), "/usr/local/bin/claude"),
                   *data, *self.sandbox.tool_mounts()]
         argv = ["claude", "-p", *claude_model(model), "--setting-sources", "user",
-                "--output-format", "stream-json", "--verbose",
-                "--allowedTools", tools]
+                "--output-format", "stream-json", "--verbose", *given]
         if schema:
             argv += ["--json-schema", json.dumps(schema)]
         if add_dir:
