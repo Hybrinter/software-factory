@@ -1,0 +1,122 @@
+version: 1
+slug: average-of-a-function-over-a-134
+kind: feature
+request: 134
+title: Average of a function over a range
+summary: 'One new module, `src/quadlab/average.py`, adds `average(f, a, b, n)`. It returns the integral
+  from the existing `trapezoid` rule with `n` panels, divided by `b - a`. If `a` equals `b` it raises
+  a `ValueError` saying the range is empty. A bad `n` gives the same error as `trapezoid`.
+
+
+  The result is the trapezoid estimate of the average, so it is exact for straight lines and approximate
+  for curves. You import it with `from quadlab.average import average`, because `__init__.py` stays
+  as it is. Existing rules and tests are untouched, and there are no new dependencies.
+
+  '
+interfaces: "### Module `src/quadlab/average.py` (new)\n\nImport as `from quadlab.average import average`.\
+  \ It is not re-exported from `quadlab`. It must pass `ruff check .` with no `# noqa` or `# type:\
+  \ ignore`.\n\n```python\nfrom collections.abc import Callable\n\ndef average(f: Callable[[float],\
+  \ float], a: float, b: float, n: int) -> float:\n    \"\"\"Return the average of `f` between `a`\
+  \ and `b`, by the trapezoid rule with `n` panels.\"\"\"\n```\n\n- **Returns** `trapezoid(f, a, b,\
+  \ n) / (b - a)` as a Python `float`, using the existing function (`from quadlab.trapezoid import\
+  \ trapezoid`), not a second copy of the rule. Int arguments and an `f` that returns ints are accepted,\
+  \ and the result is still a `float`.\n- **Reversed limits** (`a > b`) are allowed. The integral\
+  \ and `b - a` both change sign, so the average is the same as for `(b, a)` up to rounding.\n- **Errors**,\
+  \ both the built-in `ValueError`:\n  - `a == b` (exact comparison, no tolerance): the message contains\
+  \ the text `range is empty`.\n  - `n < 1`: the error raised by `trapezoid` through `_check_panels`,\
+  \ with the message `n must be at least 1`. Let it pass through unchanged; do not add a separate\
+  \ check of `n`.\n  - If `a == b` and `n < 1` together, a `ValueError` is raised; which of the two\
+  \ messages it carries is not specified, and checks must not depend on it.\n"
+assumptions:
+- Reversed limits (`a` greater than `b`) are allowed and give the same average, because that follows
+  from the formula in the request and `trapezoid` accepts them.
+- The range is empty only if `a == b` exactly. Limits that differ by a rounding digit are treated
+  as a real, very narrow range.
+- If the range is empty and `n` is also bad, a `ValueError` is raised, but which of the two problems
+  it names is left open.
+- NaN or infinite limits and function values get no special check, the same as in `trapezoid`.
+- '`docs/notes.md` is not updated, because the request did not ask for documentation.'
+components:
+- name: average
+  paths:
+  - src/quadlab/average.py
+  rows:
+  - A1
+  - A2
+  - A3
+  - A4
+  purpose: Add `average(f, a, b, n)`, the trapezoid integral divided by the width of the range, with
+    an error for an empty range.
+acceptance:
+- row: A1
+  kind: exact
+  statement: 'The result is the trapezoid integral divided by the width of the range, as a Python
+    float. For f(x) = x**2: `average(f, 0.0, 2.0, 2)` is 1.5 (integral 3 over width 2) and `average(f,
+    1.0, 3.0, 2)` is 4.5 (integral 9 over width 2). With int arguments, `average(lambda x: 1, 0, 2,
+    2)` is the float 1.0.'
+  threshold: abs(result - expected) <= 1e-12 for each of the three calls (expected 1.5, 4.5 and 1.0),
+    and each result is a Python float
+  source: The request (trapezoid integral divided by b - a); expected values are worked by hand; 1e-12
+    is the rounding allowance used by existing checks
+  asserts: 'Asserts average returns float instances with abs(result - target) <= 1e-12 for (x**2,
+    0.0, 2.0, 2) against 1.5, (x**2, 1.0, 3.0, 2) against 4.5, and (lambda x: 1, 0, 2, 2) against
+    1.0.'
+  staged: specs/average-of-a-function-over-a-134/acceptance/test_average_known_values.py.staged
+  sha256: 444b90897eaca7f830d7ea334239a22adb8f8978b5dddb820b1517a21af77f54
+  final: tests/acceptance/test_average_known_values.py
+  component: average
+  check: tests
+- row: A2
+  kind: exact
+  statement: 'An empty range raises a `ValueError` that says so: with f(x) = x and n = 4, the calls
+    with (a, b) = (0.0, 0.0), (1.5, 1.5) and (2, 2.0) each raise `ValueError` with a message containing
+    `range is empty`.'
+  threshold: 'exact: ValueError with `range is empty` in its message for each of the three calls'
+  source: The request; the exact words `range is empty` are the planner's reading of "says the range
+    is empty"
+  asserts: 'Asserts calling average(lambda x: x, a, b, 4) with (a, b) equal to (0.0, 0.0), (1.5, 1.5),
+    and (2, 2.0) raises ValueError matching "range is empty".'
+  staged: specs/average-of-a-function-over-a-134/acceptance/test_average_rejects_empty_range.py.staged
+  sha256: 2e99f4db096d5d7f6d0c44e61e8aa732116ac9029fec516c71fe65679d41632f
+  final: tests/acceptance/test_average_rejects_empty_range.py
+  component: average
+  check: tests
+- row: A3
+  kind: exact
+  statement: '`n` is checked the way `trapezoid` checks it: with f(x) = x, a = 0.0 and b = 1.0, n
+    = 0 and n = -1 each raise `ValueError` with a message containing `n must be at least 1`, while
+    n = 1 is accepted and gives 0.5.'
+  threshold: 'exact: ValueError with `n must be at least 1` in its message for n = 0 and n = -1; abs(result
+    - 0.5) <= 1e-12 for n = 1'
+  source: The request; the message is the one `trapezoid` gives today through `_check_panels`; 1e-12
+    is the rounding allowance used by existing checks
+  asserts: 'Asserts average(lambda x: x, 0.0, 1.0, n) raises ValueError matching "n must be at least
+    1" for n in [0, -1], and for n = 1 satisfies abs(result - 0.5) <= 1e-12.'
+  staged: specs/average-of-a-function-over-a-134/acceptance/test_average_rejects_bad_n.py.staged
+  sha256: 1d21466b7bfdb9044edb2947b1433138627e9384b5b48d599a0c5b4e2ea22ce2
+  final: tests/acceptance/test_average_rejects_bad_n.py
+  component: average
+  check: tests
+- row: A4
+  kind: invariant
+  statement: 'For any straight line m*x + c, the average is the line''s value at the middle of the
+    range, m*(a + b)/2 + c, whichever limit is given first: both `average(f, a, b, n)` and `average(f,
+    b, a, n)` give it. Tested on generated m, c and a from -100 to 100, b = a + width with width from
+    0.01 to 50, and n from 1 to 64.'
+  threshold: abs(result - exact) <= 1e-9 * (1 + abs(exact)) in both directions for every generated
+    case
+  source: A property of the trapezoid rule and of dividing by b - a; tolerance and ranges match the
+    existing trapezoid property tests
+  asserts: For Hypothesis non-NaN floats m, c, a in [-100.0, 100.0], width in [0.01, 50.0], and integer
+    n in [1, 64], asserts average(m*x+c, a, b, n) and average(m*x+c, b, a, n) with b=a+width satisfy
+    abs(result-exact)/(1.0+abs(exact)) <= 1e-9 where exact=m*(a+b)/2+c.
+  staged: specs/average-of-a-function-over-a-134/acceptance/test_average_line_props.py.staged
+  sha256: 9d214916af260440e3257d6320aa89b193a809b4e006c9b7922e07611feabe06
+  final: tests/properties/test_average_line_props.py
+  component: average
+  check: props
+blast_radius:
+  notes: One new source file, `src/quadlab/average.py`. `src/quadlab/__init__.py` is unchanged, so
+    `tests/unit/test_api.py`, which pins `quadlab.__all__ == ["trapezoid"]`, keeps passing. No builder
+    needs to change a protected file. The checks are new files in `tests/acceptance/` and `tests/properties/`,
+    which the existing commands already collect.
