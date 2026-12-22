@@ -37,6 +37,15 @@ body:
       default: 0
     validations:
       required: true
+  - type: checkboxes
+    id: council
+    attributes:
+      label: Council
+      description: >
+        For work whose direction is open. Two models plan apart, criticise each other and agree
+        on one plan, asking here as they go. Can be ticked later, until the brief is approved.
+      options:
+        - label: Plan this with a council
   - type: dropdown
     id: target
     attributes:

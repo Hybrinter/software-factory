@@ -31,13 +31,15 @@ def _plain(text: str) -> str:
     return " ".join(text.lower().split()).rstrip(".")
 
 
+def match_option(text: str, options: list[str]) -> int | None:
+    return next((n for n, option in enumerate(options) if _plain(option) == _plain(text)), None)
+
+
 def options_of(question: dict) -> tuple[list[str], int]:
     """A question's options, and which of them is the default."""
     options = list(question["options"])
-    for index, option in enumerate(options):
-        if _plain(option) == _plain(question["default"]):
-            return options, index
-    return [question["default"], *options], 0
+    default = match_option(question["default"], options)
+    return (options, default) if default is not None else ([question["default"], *options], 0)
 
 
 def question_list(questions: list[dict]) -> str:
@@ -49,6 +51,9 @@ def question_list(questions: list[dict]) -> str:
                   + (" **(default)**" if index == default else "")
                   for index, (letter, option) in enumerate(
                       zip(ascii_lowercase, options, strict=False))]
+        # Where two planners still differ, what each chose and why.
+        lines += [f"   - {who} chose {ascii_lowercase[option]}: {why}"
+                  for who, option, why in question.get("views", [])]
     return "\n".join(lines)
 
 
@@ -130,9 +135,13 @@ class AskingSteps:
         self.note(request, request.note)
         return True
 
+    @staticmethod
+    def revising(draft) -> str:
+        return "Both planners will read it." if draft.council_sits else "Revising the plan."
+
     # -- questions -----------------------------------------------------------------------
-    def ask(self, request: st.RequestState, draft) -> bool:
-        draft.asking = questions = draft.unanswered()
+    def ask(self, request: st.RequestState, draft, questions: list[dict]) -> bool:
+        draft.asking = questions
         draft.save()
         example = "`1b 2a`" if len(questions) > 1 else "`1b`"
         with self.store.atomic():
@@ -152,20 +161,23 @@ class AskingSteps:
             return False
         if self.closed(request, issue):
             return True
-        words, mark = self.new_words(request, hub, intake.parse_request(issue))
+        filed = intake.parse_request(issue)
+        words, mark = self.new_words(request, hub, filed)
         if not words:
             return False
         draft = self.draft(request)
         questions = draft.asking
         texts = [body for _at, body in words]
         said = [body for body in texts if body != EDITED]
+        revising = self.revising(draft)
         picked = read_answers(texts, questions)
         if picked is None:
             if questions and said:
                 draft.answer(" / ".join(q["question"] for q in questions), "\n\n".join(said))
             draft.revise([(words[-1][0], "You asked:\n\n" + question_list(questions)
-                           + "\n\nThe owner wrote:\n\n" + "\n\n".join(texts))])
-            reply = "Revising the plan."
+                           + "\n\nThe owner wrote:\n\n" + "\n\n".join(texts))],
+                         answering=True, request=filed.text())
+            reply = revising
         else:
             stands, lines = True, []
             for question, option in zip(questions, picked, strict=True):
@@ -179,8 +191,8 @@ class AskingSteps:
             if stands:
                 draft.settle(entry)
             else:
-                draft.revise([entry])
-                reply += " Revising the plan."
+                draft.revise([entry], answering=True)
+                reply += f" {revising}"
         draft.asked += [q["question"] for q in questions if q["question"] not in draft.asked]
         draft.save()
         request.state, request.failures = st.R_DRAFTING, 0
@@ -201,7 +213,8 @@ class AskingSteps:
         key, stamp = (request.target, request.issue), issue.get("updated_at")
         if stamp and looked.get(key) == stamp:
             return False  # nothing on the issue has changed since the last look
-        words, mark = self.new_words(request, hub, intake.parse_request(issue))
+        filed = intake.parse_request(issue)
+        words, mark = self.new_words(request, hub, filed)
         state = self.store.resume_state(request)
         news = [(at, body) for at, body in words if _plain(body).strip("`!") != RETRY]
         if not words or (state == st.R_BUILDING and news == words):
@@ -209,7 +222,7 @@ class AskingSteps:
             return False
         if news and state == st.R_DRAFTING:
             draft = self.draft(request)
-            draft.revise(news)
+            draft.revise(news, request=filed.text())
             draft.save()
         request.state = state
         request.failures, request.note = 0, "the owner started it again"

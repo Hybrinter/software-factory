@@ -15,6 +15,7 @@ REQUEST_LABEL = "factory-request"
 KINDS = ("feature", "refactor", "analysis", "explore")
 NO_RESPONSE = "_No response_"
 _HEADING = re.compile(r"^###\s+(.+?)\s*$", re.MULTILINE)
+_TICKED = re.compile(r"-\s*\[x\]", re.IGNORECASE)
 _SLUG_JUNK = re.compile(r"[^a-z0-9]+")
 
 
@@ -27,6 +28,7 @@ class Request:
     what: str
     why: str = ""
     constraints: str = ""
+    council: bool = False  # two planners write the plan together
     target: str | None = None  # named only where one repository holds several targets
 
     def text(self) -> str:
@@ -64,6 +66,7 @@ def parse_request(issue: dict) -> Request:
         what=form.get("what") or body.strip(),
         why=form.get("why", ""),
         constraints=form.get("constraints", ""),
+        council=bool(_TICKED.search(form.get("council", ""))),
         target=(form.get("target") or "").strip().lower() or None,
     )
 

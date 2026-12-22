@@ -5,14 +5,15 @@ agent run, and saves where it got to, so the daemon can stop between any two:
 
     new       -> the planner reads the request and the repository and drafts a plan
     questions -> an answer would change the plan, so the owner is asked on the issue
-    drafting  -> the acceptance author writes one check per row; the daemon shows each
-                 check fails on the trunk; a fresh planner session says what each check
+    drafting  -> a council plans on if the request asks for one, see `council.py`; the
+                 acceptance author writes one check per row; the daemon shows each check
+                 fails on the trunk; a fresh planner session says what each check
                  asserts without seeing its row; a third compares that with the row
     brief     -> the brief pull request is open and waits for the owner: Gate 1
 
 What the owner writes on the request's issue is heard in every one of these states, see
-`asking.py`. A check that does not fail on the trunk, or that does not say what its row says, goes
-back to its author. What is still different after that is stated in the brief.
+`asking.py`. A check that does not fail on the trunk, or that does not say what its row
+says, goes back to its author. What is still different after that is stated in the brief.
 """
 
 from __future__ import annotations
@@ -501,11 +502,59 @@ class RequestSteps:
         return lines
 
     # -- the planner ----------------------------------------------------------------
+    def planning_run(self, request: st.RequestState, view, stage: str, *, prompt: str,
+                     schema: dict, outcomes=None):
+        """One run of a planner, in a copy of the trunk. Its result, or what the step has to
+        return if there is none to use."""
+        target, workshop, _hub, tip, contract = view
+        extra = {}
+        scratch = Path(tempfile.mkdtemp(prefix="factory-plan-"))
+        try:
+            workshop.repo.export(workshop.repo.tree(tip), scratch / "work")
+            if mounts := self.data_mounts(target, contract):
+                extra["data"] = mounts
+            result = self.run_agent(request.target, request.slug, "-", stage, prompt=prompt,
+                                    schema=schema, outcomes=outcomes, worktree=scratch / "work",
+                                    image=self._images(workshop.repo, contract, tip),
+                                    attempt=request.failures + 1, **extra)
+        finally:
+            self.discard(scratch)
+        if result is None:
+            return False  # the vendor's queue is parked
+        who = "second planner" if stage == "council" else "planner"
+        if not result.ok:
+            return self.fail_request(request, f"The {who} gave no answer ({result.failure}): "
+                                     f"{result.summary}")
+        if self.scanner.scan(result.text, f"the {who}'s answer"):
+            self.stop_request(request, f"The {who}'s output held a credential, so it was "
+                              "discarded and the request was stopped.")
+            return True
+        return result
+
+    def usable_plan(self, request: st.RequestState, draft: Draft, view, answer: dict,
+                    problems: list[str] | None = None) -> dict | None:
+        """The plan in a planner's answer, or None if it declined or the plan has problems,
+        with the request stopped or the problems kept for its next try."""
+        if answer["outcome"] == "decline":
+            self.stop_request(request, "The planner says this request cannot be done here: "
+                              + str(answer.get("reason", ""))[:2000])
+            return None
+        _target, workshop, _hub, tip, contract = view
+        plan = normalise(answer)
+        problems = [*(problems or []), *check_draft(plan, request.kind, contract,
+                                                    set(workshop.repo.files(tip)))]
+        if problems:
+            draft.problems, draft.attempted = problems, plan
+            draft.save()
+            self.fail_request(request, "The plan has problems: " + " ".join(problems))
+            return None
+        return plan
+
     def plan_step(self, request: st.RequestState) -> bool:
         view = self.trunk_view(request)
         if view is None:
             return True
-        target, workshop, hub, tip, contract = view
+        _target, _workshop, hub, _tip, contract = view
         issue = hub.issue(request.issue)
         if issue is None:
             self.stop_request(request, "The request issue could not be read.")
@@ -529,37 +578,13 @@ class RequestSteps:
                                 problems=draft.problems or None,
                                 attempted=draft.attempted,
                                 others=self.other_plans(request) or None)
-        scratch = Path(tempfile.mkdtemp(prefix="factory-plan-"))
-        try:
-            workshop.repo.export(workshop.repo.tree(tip), scratch / "work")
-            result = self.run_agent(
-                request.target, request.slug, "-", "plan", prompt=prompt, schema=PLAN_SCHEMA,
-                outcomes=PLAN_OUTCOMES, worktree=scratch / "work",
-                image=self._images(workshop.repo, contract, tip),
-                attempt=request.failures + 1,
-                **({"data": mounts} if (mounts := self.data_mounts(target, contract)) else {}))
-        finally:
-            self.discard(scratch)
-        if result is None:
-            return False  # the vendor's queue is parked
-        if not result.ok:
-            return self.fail_request(request, f"The planner gave no plan ({result.failure}): "
-                                     f"{result.summary}")
-        if self.scanner.scan(result.text, "the planner's answer"):
-            self.stop_request(request, "The planner's output held a credential, so it was "
-                              "discarded and the request was stopped.")
+        result = self.planning_run(request, view, "plan", prompt=prompt, schema=PLAN_SCHEMA,
+                                   outcomes=PLAN_OUTCOMES)
+        if isinstance(result, bool):
+            return result
+        plan = self.usable_plan(request, draft, view, result.detail)
+        if plan is None:
             return True
-        answer = result.detail
-        if answer["outcome"] == "decline":
-            self.stop_request(request, "The planner says this request cannot be done here: "
-                              + str(answer.get("reason", ""))[:2000])
-            return True
-        plan = normalise(answer)
-        problems = check_draft(plan, request.kind, contract, set(workshop.repo.files(tip)))
-        if problems:
-            draft.problems, draft.attempted = problems, plan
-            draft.save()
-            return self.fail_request(request, "The plan has problems: " + " ".join(problems))
         draft.adopt(plan, asked.text())
         draft.save()
         request.state, request.failures = st.R_DRAFTING, 0
@@ -598,19 +623,24 @@ class RequestSteps:
         if draft.plan is None:
             return self.plan_step(request)
         _workshop, hub = self.sides(self.config.target(request.target))
-        issue = hub.issue(request.issue)
+        issue, asked = hub.issue(request.issue), None
         if issue is not None:
             if self.closed(request, issue):
                 return True
-            words, mark = self.new_words(request, hub, intake.parse_request(issue))
+            asked = intake.parse_request(issue)
+            words, mark = self.new_words(request, hub, asked)
             if words:
-                draft.revise(words)
+                reply = self.revising(draft)
+                draft.revise(words, request=asked.text())
                 draft.save()
                 request.note = REVISED
-                self.act_on_words(request, words, mark, "revision", "Revising the plan.")
+                self.act_on_words(request, words, mark, "revision", reply)
                 return True
-        if draft.unanswered():
-            return self.ask(request, draft)
+        moved = self.council_step(request, draft, asked)
+        if moved is not None:
+            return moved
+        if questions := draft.unanswered():
+            return self.ask(request, draft, questions)
         job = self.request_job(request)
         if job is None:
             return True
@@ -702,8 +732,8 @@ class RequestSteps:
         if issue is not None and self.closed(request, issue):
             return True
         on_brief = hub.owner_words(request.brief_pr, request.seen, target.owners)
-        on_issue, mark = self.new_words(request, hub, intake.parse_request(issue)) \
-            if issue is not None else ([], "")
+        asked = intake.parse_request(issue) if issue is not None else None
+        on_issue, mark = self.new_words(request, hub, asked) if asked else ([], "")
         words = sorted([*on_brief, *on_issue])
         approved = hub.approved(request.brief_pr, request.head, target.owners)
         if words and not (approved and words[-1][0] <= approved):  # the last word counts
@@ -724,7 +754,16 @@ class RequestSteps:
             self.note(request, request.note)
             return True
         if not approved:
-            return False
+            if asked is None or not asked.council or self.draft(request).council is not None:
+                return False
+            # The owner read the brief and ticked the box: the council starts from its plan.
+            request.state, request.note = st.R_DRAFTING, "the owner called a council"
+            with self.store.atomic():
+                self.store.save_request(request)
+                self.tell_owner(request, "A council is planning this. The brief will be revised.",
+                                decision=False)
+            self.note(request, request.note)
+            return True
         if on_issue:  # written before the approval, which settles it
             self.store.set_mark(self.heard_key(request), mark)
         verdict = self._gate(target, request.brief_pr)

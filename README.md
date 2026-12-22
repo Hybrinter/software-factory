@@ -56,7 +56,9 @@ the vendors' own command-line tools in containers.
 Install the daemon once inside WSL with `bash ops/phase4/install.sh`; it runs as a service,
 starts with the machine and picks up where it was after any stop. Then file an issue with the
 "Factory request" form. The planner asks on the issue about anything that would change the plan:
-reply `1b 2a`, in words, or `defaults`. Then it opens a brief, a pull request to approve. To
+reply `1b 2a`, in words, or `defaults`. Tick `Council` on the form to have
+planners from two vendors criticise each other and agree on one plan first. Then it opens a
+brief, a pull request to approve. To
 change anything before you approve, comment on either; to call it off, close the issue. Once it is approved the work is built and merged without you, and comes back as an evidence
 report to approve. If a decision is needed in between, it arrives as a small pull request with
 a recommendation. Once a week the daemon posts a report on a pinned issue.

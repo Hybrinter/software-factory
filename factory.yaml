@@ -45,6 +45,8 @@ routing:
   # The planner writes the brief, compares each row with what its check asserts, and
   # writes decisions.
   plan: {harness: claude, models: [claude-opus-5-6]}
+  # The second planner of a council. Never from the first one's vendor.
+  council: {harness: agy, models: [gemini-4-neon-high]}
   compare: {harness: claude, models: [claude-opus-5-6]}
   decide: {harness: claude, models: [claude-opus-5-6]}
   # An exploration is one agent with no gate behind it. Onboarding is one agent whose

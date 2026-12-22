@@ -88,6 +88,24 @@ the shared part.
    interface is asked on the request's issue before any check is written, and waits for you
    however long that takes. Reply `1b 2a`, in words, or `defaults`; if you keep the defaults the
    draft stands and no agent runs. The other questions go into the brief.
+   **A council, if you ask for one.** Ticking `Council` on the request has a second planner, from
+   another vendor, plan it too; code never decides this for you.
+   - *Apart.* Each plans without seeing the other's work.
+   - *Criticism.* Each reads both plans and says which to build on, or that neither is the right
+     direction, and what is missing or wrong. What both would ask you is asked in one go.
+   - *One shared plan, in turns.* The author of the plan both would build on writes it, or the
+     one who wants a new direction. The other signs it as it stands, or says what is wrong and
+     replaces it, and so on. Either may change the direction, or stop to ask you on the issue.
+   - *Consensus* is one planner signing, word for word, what the other wrote. No model judges it.
+
+   Code refuses a turn that leaves a criticism unanswered, and allows four turns. On the fourth
+   the plan is not replaced: what its reader will not sign is asked on the issue with both
+   sides, and `defaults` takes the plan. A comment, or an answer other than the default, goes to
+   both planners and the turns are counted again. That is five to seven runs after the first
+   plan, three if neither finds a fault in it, and one more each time a turn stops to ask. The
+   box can be ticked until you approve the brief, which then starts from the plan there is;
+   unticking it ends the council. It meets once per request. You approve the brief either way,
+   and it lists what one planner raised and gave up.
 3. **Acceptance checks.** A model from the vendor that will not build the component writes one
    executable check per acceptance row, in the repository's own test framework, working from
    the table and not from any code.
@@ -571,6 +589,7 @@ builder, and Opus 5.6 writes the checks for what it builds and reviews it.
 | Job | Default model | If that fails or runs out |
 | --- | --- | --- |
 | Planning, brief, back-translation, decisions | Claude Opus 5.6 | Planning waits; building continues |
+| The second planner of a council | Gemini 4 Neon | Waits for Google's window |
 | Building a `routine` component (**the default**) | Claude Sonnet 5.6, medium effort | Second and third attempts Opus 5.6 |
 | Its acceptance checks and its review | Gemini 4 Neon | Waits for Google's window |
 | Building a `core` component | Gemini Helium | Second attempt Helium, third Gemini 4 Neon |

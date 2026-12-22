@@ -47,6 +47,7 @@ from factory.asking import AskingSteps
 from factory.building import DEFAULT_PARK_SECONDS, BuildSteps
 from factory.config import Config, RepoConfig
 from factory.contract import ContractError
+from factory.council import CouncilSteps
 from factory.credentials import Scanner
 from factory.decisions import DecisionSteps
 from factory.explore import ExploreSteps
@@ -78,8 +79,8 @@ def transient(err: BaseException) -> bool:
     return isinstance(err, (urllib.error.URLError, TimeoutError, ConnectionError))
 
 
-class Daemon(RequestSteps, AskingSteps, CheckSteps, BuildSteps, DecisionSteps, LandingSteps,
-             UpkeepSteps, ExploreSteps, OnboardSteps):
+class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, DecisionSteps,
+             LandingSteps, UpkeepSteps, ExploreSteps, OnboardSteps):
     clock = staticmethod(time.time)
 
     def __init__(self, config: Config, store: st.Store, agents, *, scanner: Scanner,
