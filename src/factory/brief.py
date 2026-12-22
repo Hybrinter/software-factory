@@ -90,7 +90,7 @@ def render_brief(plan: Plan) -> str:
         lines.append("")
 
     for title, settled in (("Your answers", plan.answers),
-                           ("Settled between the two planners", plan.settled)):
+                           ("Raised by a planner and set aside", plan.set_aside)):
         if settled:
             lines += [f"## {title}", ""]
             lines += [f"- {_cell(a.question)} **{_cell(a.answer).rstrip('.')}.**"
@@ -151,7 +151,7 @@ def plan_document(draft: dict, slug: str, request: int | None, kind: str,
         document["questions"] = [
             {"question": str(q["question"]), "options": [str(o) for o in q.get("options", [])],
              "default": str(q["default"])} for q in draft["questions"]]
-    for key in ("answers", "settled"):
+    for key in ("answers", "set_aside"):
         if draft.get(key):
             document[key] = [{"question": str(a["question"]), "answer": str(a["answer"])}
                              for a in draft[key]]

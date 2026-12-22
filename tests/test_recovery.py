@@ -192,8 +192,8 @@ TALK = "Ask me first."  # in a request whose planner asks twice before it writes
 
 
 def planned(prompt: str) -> dict:
-    if "## What a second planner would do differently" in prompt:
-        return {**PLAN, "points": [{"id": "P1", "choice": "3", "reason": "The request says so."}]}
+    if "## The council" in prompt or "Criticise both plans." in prompt:
+        return counselled(prompt)
     if TALK not in prompt or "Second? The owner chose" in prompt:
         return PLAN
     text = "Second?" if "First? The owner chose" in prompt else "First?"
@@ -202,14 +202,24 @@ def planned(prompt: str) -> dict:
 
 
 def counselled(prompt: str) -> dict:
-    """A second planner with one objection, which it keeps to the end."""
-    if "## Differences code found" in prompt:
-        return {"accepted": re.findall(r"^- (D\d+): ", prompt, re.M), "points": [
-            {"question": "Which cube?", "options": ["3", "4"], "choice": "4",
-             "reason": "Why not?"}]}
-    if "In `votes`" in prompt:
-        return {"votes": [{"id": "P1", "choice": "4", "reason": "Still."}]}
-    return PLAN
+    """Two planners who each raise a point, ask the owner once, and never sign."""
+    if "Criticise both plans." in prompt:
+        return {"base": "A", "why": "Simpler.", "questions": [],
+                "points": [{"of": "both", "what": "No zero.", "why": "It has a cube."}]}
+    if "## The council" not in prompt:
+        return PLAN
+    if "Which cube? The owner chose" not in prompt:
+        return {"outcome": "ask", "questions": [
+            {"question": "Which cube?", "options": ["3", "4"], "default": "3"}]}
+    if "This is the last turn" in prompt:
+        return {"outcome": "split", "open": [
+            {"question": "Zero?", "options": ["no", "yes"], "choice": "yes", "why": "Why not?",
+             "about": "P1"}]}
+    waiting = re.findall(r"^- (P\d+), .*\n  - \*\*Open", prompt, re.M)
+    return {**PLAN, "summary": f"Cubes, after {len(waiting)} point(s) and "
+                               f"{prompt.count('Not taken.')} refused.",
+            "replies": [{"id": p, "taken": False, "why": "No need."} for p in waiting],
+            "points": [{"what": "Too long.", "why": "It is one function."}]}
 
 
 def explored(kw) -> dict:
@@ -264,7 +274,7 @@ def new_world(tmp: Path, fuse: Fuse, wrong_check: bool = False, kind: str = "fea
     world = World(Fixture(tmp / "repo"), tmp, feature=False)
     body = FORM.format(kind=kind)
     if council:
-        body += "\n### Council\n\nalways\n"
+        body += "\n### Council\n\n- [x] Plan this with a council\n"
     world.hub.file(7, "Add cube", body.replace("Volumes.", TALK) if talks else body)
     world.agents = Steady(wrong_check)
     for name in HUB_CALLS:
@@ -570,7 +580,7 @@ def test_what_the_owner_says_survives_a_stop_at_any_boundary(tmp_path, fuse):
 
 
 def test_a_council_survives_a_stop_at_any_boundary(tmp_path, fuse):
-    sweep(tmp_path, fuse, ["answer", "gate1", "gate2"], council=True)
+    sweep(tmp_path, fuse, ["answer", "answer", "gate1", "gate2"], council=True)
 
 
 def test_an_exploration_survives_a_stop_at_any_boundary(tmp_path, fuse):

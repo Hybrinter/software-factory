@@ -78,7 +78,7 @@ DEFAULT_ROUTES = {
     # The planner writes the brief, compares each row with what its check asserts, and
     # writes decisions.
     "plan": Route("claude", ("claude-opus-5-6",)),
-    # The second planner a larger request gets, from another vendor than the first.
+    # The second planner of a council, from another vendor than the first.
     "council": Route("agy", ("gemini-4-neon-high",)),
     "compare": Route("claude", ("claude-opus-5-6",)),
     "decide": Route("claude", ("claude-opus-5-6",)),

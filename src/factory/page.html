@@ -451,8 +451,8 @@ function card(f) {
     ${f.components.length ? `<div class="tb" data-table="${esc(key(f))}"><div class="g cols"><span class="c0"></span><span class="c0"></span><span class="c0"></span>${COLUMNS.map((c, i) => `<span class="c${i + 1}">${STAGE[c]}</span>`).join('')}</div>${table(f)}</div>` : ''}</section>`;
 }
 // Planning told the same way as building: a new line after something was sent back. A stage
-// done for each vendor's builders is two jobs side by side, and one cell. A council and the
-// plan it ends in are one cell too.
+// done for each vendor's builders is two jobs side by side, and one cell. A council is
+// one cell too, whichever planner's turn it is.
 const PLANNING = ['plan', 'acceptance', 'translate', 'compare'];
 function planCells(f) {
   const rounds = [];

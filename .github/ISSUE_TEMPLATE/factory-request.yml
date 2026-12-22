@@ -37,15 +37,15 @@ body:
       default: 0
     validations:
       required: true
-  - type: dropdown
+  - type: checkboxes
     id: council
     attributes:
       label: Council
       description: >
-        Whether a second planner, from another vendor, plans this too. What the two cannot
-        agree on is asked here. Auto asks one for large or uncertain work.
-      options: [auto, always, never]
-      default: 0
+        For work whose direction is open. Two models plan apart, criticise each other and agree
+        on one plan, asking here as they go. Can be ticked later, until the brief is approved.
+      options:
+        - label: Plan this with a council
   - type: dropdown
     id: target
     attributes:

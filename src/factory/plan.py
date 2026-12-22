@@ -129,7 +129,7 @@ class Plan:
     interfaces: str = ""  # names and signatures, so a check can be written without the code
     questions: tuple[Question, ...] = ()
     answers: tuple[Answer, ...] = ()
-    settled: tuple[Answer, ...] = ()  # points two planners first differed on, then agreed
+    set_aside: tuple[Answer, ...] = ()  # what one of two planners raised and gave up, and why
     assumptions: tuple[str, ...] = ()
     blast: Blast = Blast()
     judgements: tuple[Judgement, ...] = ()
@@ -215,7 +215,7 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
         reader.done()
     if len(questions) > MAX_QUESTIONS:
         problems.append(f"plan.yaml.questions: at most {MAX_QUESTIONS}")
-    replies: dict[str, list[Answer]] = {"answers": [], "settled": []}
+    replies: dict[str, list[Answer]] = {"answers": [], "set_aside": []}
     for key, found in replies.items():
         for index, item in enumerate(top.take(key, list, [])):
             reader = _Reader(item, f"{key}[{index}]", problems)
@@ -360,7 +360,7 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
         interfaces=interfaces,
         questions=tuple(questions),
         answers=tuple(replies["answers"]),
-        settled=tuple(replies["settled"]),
+        set_aside=tuple(replies["set_aside"]),
         assumptions=assumptions,
         blast=shown,
         judgements=tuple(judgements),

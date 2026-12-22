@@ -233,8 +233,10 @@ class FakeAgents:
             if detail is None:
                 detail = {"outcome": "written", "summary": "Wrote the checks."}
         elif job == "council":  # by default, a second planner who is content with the plan
-            detail = {"outcome": "plan"} if "outcome" in kw["schema"]["properties"] else {
-                "points": [], "accepted": re.findall(r"^- (D\d+): ", kw["prompt"], re.M)}
+            detail = {"base": "A", "why": "It is fine.", "points": [], "questions": []} \
+                if "base" in kw["schema"]["properties"] else {"outcome": "plan"} \
+                if "decline" in kw["schema"]["properties"]["outcome"]["enum"] \
+                else {"outcome": "sign"}
         elif job == "translate":  # by default, a reader who says something for each
             detail = {"rows": [{"row": row, "asserts": f"what {row}'s code asserts"}
                                for row in re.findall(r"^### (\w+): ", kw["prompt"], re.M)]}

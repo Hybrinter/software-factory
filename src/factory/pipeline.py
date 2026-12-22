@@ -5,7 +5,7 @@ agent run, and saves where it got to, so the daemon can stop between any two:
 
     new       -> the planner reads the request and the repository and drafts a plan
     questions -> an answer would change the plan, so the owner is asked on the issue
-    drafting  -> for larger work a second planner has its say, see `council.py`; the
+    drafting  -> a council plans on if the request asks for one, see `council.py`; the
                  acceptance author writes one check per row; the daemon shows each check
                  fails on the trunk; a fresh planner session says what each check
                  asserts without seeing its row; a third compares that with the row
@@ -503,21 +503,19 @@ class RequestSteps:
 
     # -- the planner ----------------------------------------------------------------
     def planning_run(self, request: st.RequestState, view, stage: str, *, prompt: str,
-                     schema: dict, outcomes=None, reads: bool = True):
-        """One run of a planner, in a copy of the trunk if it `reads`. Its result, or what
-        the step has to return if there is none to use."""
+                     schema: dict, outcomes=None):
+        """One run of a planner, in a copy of the trunk. Its result, or what the step has to
+        return if there is none to use."""
         target, workshop, _hub, tip, contract = view
         extra = {}
         scratch = Path(tempfile.mkdtemp(prefix="factory-plan-"))
         try:
-            if reads:
-                workshop.repo.export(workshop.repo.tree(tip), scratch / "work")
-                extra = {"worktree": scratch / "work",
-                         "image": self._images(workshop.repo, contract, tip)}
-                if mounts := self.data_mounts(target, contract):
-                    extra["data"] = mounts
+            workshop.repo.export(workshop.repo.tree(tip), scratch / "work")
+            if mounts := self.data_mounts(target, contract):
+                extra["data"] = mounts
             result = self.run_agent(request.target, request.slug, "-", stage, prompt=prompt,
-                                    schema=schema, outcomes=outcomes,
+                                    schema=schema, outcomes=outcomes, worktree=scratch / "work",
+                                    image=self._images(workshop.repo, contract, tip),
                                     attempt=request.failures + 1, **extra)
         finally:
             self.discard(scratch)
@@ -632,16 +630,17 @@ class RequestSteps:
             asked = intake.parse_request(issue)
             words, mark = self.new_words(request, hub, asked)
             if words:
-                draft.revise(words)
+                reply = self.revising(draft)
+                draft.revise(words, request=asked.text())
                 draft.save()
                 request.note = REVISED
-                self.act_on_words(request, words, mark, "revision", "Revising the plan.")
+                self.act_on_words(request, words, mark, "revision", reply)
                 return True
         moved = self.council_step(request, draft, asked)
         if moved is not None:
             return moved
-        if draft.unanswered():
-            return self.ask(request, draft)
+        if questions := draft.unanswered():
+            return self.ask(request, draft, questions)
         job = self.request_job(request)
         if job is None:
             return True
@@ -733,8 +732,8 @@ class RequestSteps:
         if issue is not None and self.closed(request, issue):
             return True
         on_brief = hub.owner_words(request.brief_pr, request.seen, target.owners)
-        on_issue, mark = self.new_words(request, hub, intake.parse_request(issue)) \
-            if issue is not None else ([], "")
+        asked = intake.parse_request(issue) if issue is not None else None
+        on_issue, mark = self.new_words(request, hub, asked) if asked else ([], "")
         words = sorted([*on_brief, *on_issue])
         approved = hub.approved(request.brief_pr, request.head, target.owners)
         if words and not (approved and words[-1][0] <= approved):  # the last word counts
@@ -755,7 +754,16 @@ class RequestSteps:
             self.note(request, request.note)
             return True
         if not approved:
-            return False
+            if asked is None or not asked.council or self.draft(request).council is not None:
+                return False
+            # The owner read the brief and ticked the box: the council starts from its plan.
+            request.state, request.note = st.R_DRAFTING, "the owner called a council"
+            with self.store.atomic():
+                self.store.save_request(request)
+                self.tell_owner(request, "A council is planning this. The brief will be revised.",
+                                decision=False)
+            self.note(request, request.note)
+            return True
         if on_issue:  # written before the approval, which settles it
             self.store.set_mark(self.heard_key(request), mark)
         verdict = self._gate(target, request.brief_pr)

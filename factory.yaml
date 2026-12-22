@@ -45,7 +45,7 @@ routing:
   # The planner writes the brief, compares each row with what its check asserts, and
   # writes decisions.
   plan: {harness: claude, models: [claude-opus-5-6]}
-  # The second planner a larger request gets. Never from the first one's vendor.
+  # The second planner of a council. Never from the first one's vendor.
   council: {harness: agy, models: [gemini-4-neon-high]}
   compare: {harness: claude, models: [claude-opus-5-6]}
   decide: {harness: claude, models: [claude-opus-5-6]}
