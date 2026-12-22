@@ -90,9 +90,10 @@ the shared part.
    draft stands and no agent runs. The other questions go into the brief.
    **A council, if you ask for one.** Ticking `Council` on the request has a second planner, from
    another vendor, plan it too; code never decides this for you.
-   - *Apart.* Each plans without seeing the other's work.
+   - *Apart.* Each plans without seeing the other's work, both at the same time.
    - *Criticism.* Each reads both plans and says which to build on, or that neither is the right
-     direction, and what is missing or wrong. What both would ask you is asked in one go.
+     direction, and what is missing or wrong, again at the same time. What both would ask you is
+     asked in one go.
    - *One shared plan, in turns.* The author of the plan both would build on writes it, or the
      one who wants a new direction. The other signs it as it stands, or says what is wrong and
      replaces it, and so on. Either may change the direction, or stop to ask you on the issue.

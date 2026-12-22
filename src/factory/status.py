@@ -223,11 +223,11 @@ class Status:
             slot = {"target": target or None, "slug": slug or None,
                     "component": component or None, "started_at": work["started_at"]}
             doing = work.get("doing")
-            run = next((r for r in running if (r["target"], r["slug"]) == (target, slug)
-                        and (r["component"] == component if component
-                             else r["component"] == "-")), None)
-            if run:
-                slot.update(kind="agent", run=run["id"], started_at=run["started_at"])
+            going = sorted((r for r in running if (r["target"], r["slug"]) == (target, slug)
+                            and r["component"] == (component or "-")), key=lambda r: r["id"])
+            if going:  # the planners of a council are two runs in one slot
+                slot.update(kind="agent", run=going[0]["id"], runs=[r["id"] for r in going],
+                            started_at=min(r["started_at"] for r in going))
             elif doing:
                 slot.update(kind=doing["what"], started_at=doing["started_at"],
                             target=doing.get("target") or slot["target"], pr=doing.get("pr"),

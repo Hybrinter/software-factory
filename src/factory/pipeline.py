@@ -504,10 +504,12 @@ class RequestSteps:
         return lines
 
     # -- the planner ----------------------------------------------------------------
-    def planning_run(self, request: st.RequestState, view, stage: str, *, prompt: str,
-                     schema: dict, outcomes=None):
-        """One run of a planner, in a copy of the trunk. Its result, or what the step has to
-        return if there is none to use."""
+    def planner_run(self, request: st.RequestState, view, stage: str, job: str, *, prompt: str,
+                    schema: dict, outcomes=None, image: str | None = None):
+        """One run of a planner, in a copy of the trunk, or None if its vendor's queue is
+        parked. It changes nothing about the request, so two can go at the same time."""
+        if self.store.parked(self.config.routes[job].harness) is not None:
+            return None
         target, workshop, _hub, tip, contract = view
         extra = {}
         scratch = Path(tempfile.mkdtemp(prefix="factory-plan-"))
@@ -515,15 +517,21 @@ class RequestSteps:
             workshop.repo.export(workshop.repo.tree(tip), scratch / "work")
             if mounts := self.data_mounts(target, contract):
                 extra["data"] = mounts
-            result = self.run_agent(request.target, request.slug, "-", stage, prompt=prompt,
-                                    schema=schema, outcomes=outcomes, worktree=scratch / "work",
-                                    image=self._images(workshop.repo, contract, tip),
-                                    attempt=request.failures + 1, **extra)
+            return self.run_agent(request.target, request.slug, "-", stage, job=job,
+                                  prompt=prompt, schema=schema, outcomes=outcomes,
+                                  worktree=scratch / "work",
+                                  image=image or self._images(workshop.repo, contract, tip),
+                                  attempt=request.failures + 1, **extra)
         finally:
             self.discard(scratch)
+
+    def planning_run(self, request: st.RequestState, view, stage: str = "plan",
+                     job: str = "plan", who: str = "planner", **asked):
+        """One run of one planner. Its result, or what the step has to return if there is
+        none to use."""
+        result = self.planner_run(request, view, stage, job, **asked)
         if result is None:
             return False  # the vendor's queue is parked
-        who = "second planner" if stage == "council" else "planner"
         if not result.ok:
             return self.fail_request(request, f"The {who} gave no answer ({result.failure}): "
                                      f"{result.summary}")
@@ -541,16 +549,18 @@ class RequestSteps:
             self.stop_request(request, "The planner says this request cannot be done here: "
                               + str(answer.get("reason", ""))[:2000])
             return None
-        _target, workshop, _hub, tip, contract = view
         plan = normalise(answer)
-        problems = [*(problems or []), *check_draft(plan, request.kind, contract,
-                                                    set(workshop.repo.files(tip)))]
+        problems = [*(problems or []), *self.plan_problems(request, view, plan)]
         if problems:
             draft.problems, draft.attempted = problems, plan
             draft.save()
             self.fail_request(request, "The plan has problems: " + " ".join(problems))
             return None
         return plan
+
+    def plan_problems(self, request: st.RequestState, view, plan: dict) -> list[str]:
+        _target, workshop, _hub, tip, contract = view
+        return check_draft(plan, request.kind, contract, set(workshop.repo.files(tip)))
 
     def plan_step(self, request: st.RequestState) -> bool:
         view = self.trunk_view(request)
@@ -567,20 +577,23 @@ class RequestSteps:
         draft = self.draft(request)
         words, mark = self.new_words(request, hub, asked)
         if words:
+            reply = self.revising(draft)
             draft.revise(words)
             draft.save()
             if request.state == st.R_NEW:  # part of the request: there is no plan to revise
                 self.store.set_mark(self.heard_key(request), mark)
             else:
                 request.note = REVISED
-                self.act_on_words(request, words, mark, "revision", "Revising the plan.")
+                self.act_on_words(request, words, mark, "revision", reply)
+        if self.council_called(request, draft, asked):
+            return self.apart_step(request, draft, view, asked.text())
         prompt = planner_prompt(contract, request.kind, asked.text(), previous=draft.previous,
                                 said=[body for _at, body in draft.said],
                                 comments="\n\n".join(body for _at, body in draft.comments),
                                 problems=draft.problems or None,
                                 attempted=draft.attempted,
                                 others=self.other_plans(request) or None)
-        result = self.planning_run(request, view, "plan", prompt=prompt, schema=PLAN_SCHEMA,
+        result = self.planning_run(request, view, prompt=prompt, schema=PLAN_SCHEMA,
                                    outcomes=PLAN_OUTCOMES)
         if isinstance(result, bool):
             return result

@@ -4,11 +4,14 @@ and what reaches the owner."""
 from __future__ import annotations
 
 import re
+import threading
+import time
 
 import pytest
 
 from factory import council, intake
 from factory import store as st
+from factory.agents import AgentResult
 from factory.contract import load_contract
 from factory.plan import load_plan
 from fakes import World, write
@@ -48,8 +51,14 @@ def scripts(world: World, a: list, b: list) -> None:
 
 
 def ran(world: World) -> str:
-    return "".join({"plan": "A", "council": "B"}.get(call["job"], "")
-                   for call in world.agents.task_calls)
+    """Whose runs there were. Those of the two that go at once are given as `AB`, whichever
+    of them started first."""
+    order = "".join({"plan": "A", "council": "B"}.get(call["job"], "")
+                    for call in world.agents.task_calls)
+    for at in (0, 2):
+        if order[at:at + 2] == "BA":
+            order = order[:at] + "AB" + order[at + 2:]
+    return order
 
 
 def prompts(world: World, job: str) -> list[str]:
@@ -135,12 +144,71 @@ def test_the_planners_revise_one_plan_until_one_signs_what_the_other_wrote(world
     assert ran(world) == "ABABABAA" and "set aside" not in brief(world)  # it meets once
 
 
-def test_the_second_planner_is_not_shown_what_the_first_said_before_it_speaks(world):
-    scripts(world, [view(ZERO, questions=(ASK,)), PLAN], [view()])
+def test_neither_planner_is_shown_what_the_other_said_before_it_speaks(world):
+    scripts(world, [view(ZERO, questions=(ASK,)), PLAN], [view(NAME)])
     world.run()
-    seen = prompts(world, "council")[1]
-    assert "You are planner B" in seen and "No row covers zero." not in seen
-    assert "- Which name?" in seen and "at most 4" in seen
+    for job, name in (("plan", "A"), ("council", "B")):
+        seen = prompts(world, job)[1]
+        assert f"You are planner {name}" in seen and "at most 3" in seen
+        assert not any(said in seen for said in ("No row covers zero.", "The name is long.",
+                                                 "Which name?"))
+
+
+def test_the_planners_plan_and_criticise_at_the_same_time(world):
+    """Each waits inside its run for the other to be in its own: one after the other would
+    never get past the barrier."""
+    both = threading.Barrier(2, timeout=10)
+
+    def at_once(answer: dict):
+        def script(_kw):
+            both.wait()
+            return answer
+        return script
+
+    world.agents.tasks["plan"] = [at_once(PLAN), at_once(view(ZERO)), shared("One.", taken="1")]
+    world.agents.tasks["council"] = [at_once(PLAN), at_once(view()), SIGN]
+    world.run()
+    assert ran(world) == "ABABAB" and "One." in brief(world)
+    planning = [r for r in world.store.runs("fix", SLUG) if r["stage"] in ("plan", "council")]
+    assert [r["stage"] for r in planning] == ["council"] * 6  # both sit on it, as the page says
+    assert sorted(r["harness"] for r in planning) == ["agy"] * 3 + ["claude"] * 3
+
+
+@pytest.mark.parametrize("first", [0, 1])
+def test_the_order_they_finish_in_changes_nothing(world, first):
+    done = [threading.Event(), threading.Event()]
+
+    def ends(by: int, answer: dict):
+        def script(_kw):
+            if by != first:
+                done[first].wait(10)
+                time.sleep(0.05)
+            done[by].set()
+            return answer
+        return script
+
+    scripts(world, [ends(0, view(ZERO, questions=(ASK,)))],
+            [ends(1, view(NAME, questions=({**ASK, "question": "which name?"},)))])
+    world.run()
+    now = world.daemon.draft(request(world)).council
+    assert [(p["id"], p["by"]) for p in now["points"]] == [("P1", 0), ("P2", 1)]
+    assert [q["question"] for q in now["questions"]] == ["Which name?"]  # asked once
+
+
+def test_one_planners_failure_does_not_repeat_the_others_run(world):
+    failed = AgentResult("agy", "neon", failure="timeout", summary="too long")
+    world.agents.tasks["plan"] = [PLAN, view(ZERO), shared("One.", taken="1")]
+    world.agents.tasks["council"] = [failed, PLAN, failed, view(), SIGN]
+    world.run()
+    jobs = [call["job"] for call in world.agents.task_calls]
+    assert jobs.count("plan") == 3 and jobs.count("council") == 5 and "One." in brief(world)
+
+
+def test_a_first_plan_with_problems_is_sent_back_to_its_planner_alone(world):
+    world.agents.tasks["plan"] = [{**PLAN, "rows": []}, PLAN, view()]
+    world.run()
+    assert "needs at least one acceptance row" in prompts(world, "plan")[1]
+    assert len(prompts(world, "council")) == 2 and "Cube" in brief(world)
 
 
 @pytest.mark.parametrize("bases, writer", [
@@ -328,6 +396,10 @@ def test_googles_limit_makes_the_council_wait(world):
     world.store.park("agy", 4e9, "used up")
     world.run()
     assert request(world).state == st.R_DRAFTING and ran(world) == "A"
+    world.store.park("agy", 0, "over")
+    world.agents.tasks["plan"] = [view()]
+    world.run()
+    assert request(world).state == st.R_BRIEF and len(world.agents.calls("plan")) == 2
 
 
 def test_the_prompt_of_a_turn_offers_only_what_the_turn_can_do(world):
