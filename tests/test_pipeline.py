@@ -144,6 +144,51 @@ def test_the_report_leaves_out_what_an_earlier_features_check_measured(world):
     assert "an older feature" not in report
 
 
+class Later(Exception):
+    """The clock reached the end of the test."""
+
+
+def rests(world: World, monkeypatch, seconds: int) -> None:
+    """Run the daemon as the service does, for this long on a clock only its rests move."""
+    clock = [time.monotonic()]
+    end = clock[0] + seconds
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    def rest(for_seconds):
+        clock[0] += for_seconds
+        if clock[0] > end:
+            raise Later
+
+    monkeypatch.setattr(world.daemon.live, "rest", rest)
+    world.daemon.poll_seconds = 15
+    with pytest.raises(Later):
+        world.daemon.run()
+
+
+def test_the_owner_hears_that_a_request_was_taken_on(world):
+    to_brief(world)
+    first = next(body for number, body in world.hub.comments if number == 7)
+    assert first.startswith("Planning this.") and world.hub.said(7).count("Planning this.") == 1
+
+
+def test_a_waiting_brief_is_looked_at_every_fifteen_seconds(world, monkeypatch):
+    brief = to_brief(world)
+    looks, pull, gates = [], world.hub.pull, world.gate_calls
+    world.hub.pull = lambda number: looks.append(number) or pull(number)
+    rests(world, monkeypatch, 120)
+    assert set(looks) == {brief} and 8 <= len(looks) <= 9 and world.gate_calls == gates
+
+
+def test_a_gate_that_cannot_decide_is_not_asked_as_often_as_github(world, monkeypatch):
+    """A look costs nothing and a gate run does: only the look is made more often."""
+    brief = to_brief(world)
+    world.approve(brief)
+    runs = []
+    world.daemon._judge = lambda target, number: runs.append(number) or {"state": "error"}
+    rests(world, monkeypatch, 240)
+    assert set(runs) == {brief} and 4 <= len(runs) <= 5
+
+
 def test_only_an_owners_issue_is_a_request(world):
     world.hub.issues.clear()
     world.hub.file(8, "Add cube", FORM.format(kind="feature"), author="stranger")

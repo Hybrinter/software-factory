@@ -597,7 +597,8 @@ def test_an_exploration_answers_on_the_issue_and_merges_nothing(world):
     assert world.read(f"work/{slug}/explore", ".mcp.json") is None
     assert world.fx.repo.commit("refs/heads/trunk") == trunk and not world.hub.pulls
     said = world.hub.said(9)
-    assert said.startswith("**Findings.** The values sum to 12, so yes.")
+    assert said.startswith("Exploring this.") and said.count("Exploring this.") == 1
+    assert "\n\n**Findings.** The values sum to 12, so yes." in said
     assert "- `explore/sum.sh` adds the four values: 12." in said
     assert f"[`work/{slug}/explore`](https://github.com/o/r/tree/work/{slug}/explore)" in said
     assert "- Kind: `analysis`\n- Title: Report the sum" in said
@@ -641,7 +642,8 @@ def test_an_exploration_stopped_before_its_reply_replies_once_without_running_ag
     daemon.explore_reply = lambda request, found: (_ for _ in ()).throw(KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
         world.run()
-    assert world.store.request("fix", 9).state == st.R_NEW and not world.hub.said(9)
+    assert world.store.request("fix", 9).state == st.R_NEW
+    assert "**Findings.**" not in world.hub.said(9)
     daemon.explore_reply = usual
     world.daemon = world.start()  # the daemon starts again
     world.run()

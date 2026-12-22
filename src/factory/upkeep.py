@@ -23,7 +23,6 @@ from factory import store as st
 from factory.service import Kind, classify
 
 NIGHTLY_LABEL = "nightly-failed"
-OWNER_POLL_SECONDS = 60
 
 
 def week_of(moment: float) -> str:
@@ -60,7 +59,7 @@ class UpkeepSteps:
         behind. It is asked once for each commit, and once more when an owner approves
         that commit: without the approval it only says what is needed, with it the gate
         runs the checks and merges."""
-        if time.monotonic() - getattr(self, "_owner_polled", -1e9) < OWNER_POLL_SECONDS:
+        if time.monotonic() - getattr(self, "_owner_polled", -1e9) < self.poll_seconds:
             return False
         self._owner_polled = time.monotonic()
         moved = False

@@ -17,7 +17,8 @@ from factory import store as st
 from factory.agents import AgentResult
 from factory.building import remove_placeholders
 from factory.service import REVIEW_BLOCK, REVIEW_PASS
-from fakes import TOKEN, World, two_at_once, write
+from factory.sides import Hub
+from fakes import TARGET, TOKEN, World, two_at_once, write
 
 
 @pytest.fixture
@@ -368,3 +369,40 @@ def test_github_client_etag_304_caching_and_invalidation(monkeypatch):
     client.request("POST", "/issues/1/comments", {"body": "hi"})
     third = client.get("/pulls")
     assert third == {"items": [1]} and seen_headers[2] is None
+
+
+def test_looking_again_at_what_has_not_changed_is_not_counted_by_github(monkeypatch):
+    """Every look a waiting request takes says which version it has. GitHub answers 304,
+    which does not count against the hourly limit, and the caller sees no difference."""
+    counted = []
+    replies = {"/repos/o/r/pulls/5": {"state": "open", "head": {"sha": "abc"}},
+               "/repos/o/r/issues/7": {"number": 7, "title": "Add cube"},
+               "/repos/o/r/pulls/5/reviews?per_page=100": []}
+
+    def fake_call_raw(method, path, *, token=None, body=None, accept="", extra_headers=None):
+        if path not in replies:
+            return 200, [], {"etag": '"empty"'}
+        if (extra_headers or {}).get("If-None-Match") == f'"{path}"':
+            return 304, None, {}
+        counted.append(path)
+        return 200, replies[path], {"etag": f'"{path}"'}
+
+    monkeypatch.setattr(github, "_call_raw", fake_call_raw)
+    hub = Hub(TARGET, github.Client("o/r", "tok"))
+    looks = [(hub.pull(5), hub.issue(7), hub.owner_words(5, None, ["owner"])) for _ in range(3)]
+    assert looks[0] == looks[1] == looks[2] and looks[0][0]["head"] == "abc"
+    assert sorted(counted) == sorted(replies)
+
+
+def test_an_error_is_not_kept_as_the_answer(monkeypatch):
+    replies = [(404, {"message": "Not Found"}, {"etag": '"gone"'}), (200, {"number": 7}, {})]
+    sent = []
+
+    def fake_call_raw(method, path, *, extra_headers=None, **_kwargs):
+        sent.append(extra_headers)
+        return replies.pop(0)
+
+    monkeypatch.setattr(github, "_call_raw", fake_call_raw)
+    client = github.Client("o/r", "tok")
+    assert client.request("GET", "/issues/7")[0] == 404
+    assert client.request("GET", "/issues/7") == (200, {"number": 7}) and sent == [None, None]
