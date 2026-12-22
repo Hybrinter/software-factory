@@ -293,14 +293,15 @@ class Client:
     def open_pulls(self) -> list[dict]:
         return self.pages("/pulls?state=open")
 
-    def approving_logins(self, number: int, head_sha: str) -> set[str]:
-        """Logins whose latest review is an approval of exactly `head_sha`."""
+    def approving_logins(self, number: int, head_sha: str) -> dict[str, str]:
+        """Logins whose latest review is an approval of exactly `head_sha`, and when each
+        approved."""
         latest: dict[str, dict] = {}
         for review in self.pages(f"/pulls/{number}/reviews"):
             if review.get("user") and review["state"] in ("APPROVED", "CHANGES_REQUESTED",
                                                            "DISMISSED"):
                 latest[review["user"]["login"]] = review
-        return {login for login, review in latest.items()
+        return {login: review["submitted_at"] for login, review in latest.items()
                 if review["state"] == "APPROVED" and review["commit_id"] == head_sha}
 
     def status_state(self, sha: str, name: str) -> bool | None:

@@ -84,8 +84,10 @@ the shared part.
 
 1. **Read.** The planner (Claude Fable 5.2) reads the request, the repository and its contract.
 2. **Ask and draft together.** It writes up to five questions, each with options and a default,
-   into the brief, and drafts the brief on those defaults. If it cannot choose a default without
-   guessing the purpose of the request, it posts the questions alone and waits.
+   and drafts the whole plan on those defaults. A question whose answer would change a row or an
+   interface is asked on the request's issue before any check is written, and waits for you
+   however long that takes. Reply `1b 2a`, in words, or `defaults`; if you keep the defaults the
+   draft stands and no agent runs. The other questions go into the brief.
 3. **Acceptance checks.** A model from the vendor that will not build the component writes one
    executable check per acceptance row, in the repository's own test framework, working from
    the table and not from any code.
@@ -97,6 +99,13 @@ the shared part.
    its author, or is stated in the brief as a known gap. Both lines sit beside the row, so you
    can compare them too.
 5. **Gate 1.** You approve the brief PR, or comment and the planner revises.
+
+Until Gate 1, the request's issue is always listened to. A comment on it, or an edit of its text,
+revises the plan or the brief, and rows it does not touch keep their checks. An approval newer
+than the comment wins. The planner sees everything you have said, and the brief lists your
+answers. Closing the issue stops the request and closes its brief. A stopped request says why on
+the issue and starts again when you comment there; after Gate 1 only the word `retry` does that.
+Builders read the request as the approved plan read it, not as the issue stands.
 
 The brief is at most two pages:
 

@@ -460,9 +460,7 @@ def cmd_daemon_retry(args: argparse.Namespace) -> int:
     if request is None or request.state != st.R_STOPPED:
         print(f"{args.slug} is not a stopped request")
         return 1
-    # It resumes where its pull requests show it had got to.
-    request.state = st.R_BUILDING if store.components(target.name, args.slug) \
-        or (target.name, args.slug) in store.features() else st.R_DRAFTING
+    request.state = store.resume_state(request)
     request.failures, request.note = 0, "put back in the queue by the owner"
     store.save_request(request)
     store.incident("intervention", f"retry {target.name}/{args.slug}")

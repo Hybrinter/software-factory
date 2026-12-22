@@ -43,6 +43,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from factory import store as st
+from factory.asking import AskingSteps
 from factory.building import DEFAULT_PARK_SECONDS, BuildSteps
 from factory.config import Config, RepoConfig
 from factory.contract import ContractError
@@ -77,8 +78,8 @@ def transient(err: BaseException) -> bool:
     return isinstance(err, (urllib.error.URLError, TimeoutError, ConnectionError))
 
 
-class Daemon(RequestSteps, CheckSteps, BuildSteps, DecisionSteps, LandingSteps, UpkeepSteps,
-             ExploreSteps, OnboardSteps):
+class Daemon(RequestSteps, AskingSteps, CheckSteps, BuildSteps, DecisionSteps, LandingSteps,
+             UpkeepSteps, ExploreSteps, OnboardSteps):
     clock = staticmethod(time.time)
 
     def __init__(self, config: Config, store: st.Store, agents, *, scanner: Scanner,
@@ -476,7 +477,7 @@ class Daemon(RequestSteps, CheckSteps, BuildSteps, DecisionSteps, LandingSteps, 
         """The step a request is due, or None while it is being built."""
         if request.kind == "explore":  # one step and no gates
             return self.explore_step
-        return {st.R_NEW: self.plan_step, st.R_QUESTIONS: self.plan_step,
+        return {st.R_NEW: self.plan_step, st.R_QUESTIONS: self.answer_step,
                 st.R_DRAFTING: self.draft_step, st.R_BRIEF: self.brief_step,
                 st.R_SYNC: self.sync_step, st.R_ACCEPTANCE: self.acceptance_step
                 }.get(request.state)

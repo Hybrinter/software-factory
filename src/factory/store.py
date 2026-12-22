@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS requests (
     revisions INTEGER NOT NULL DEFAULT 0, -- times the owner sent the brief back
     brief_pr INTEGER, sync_pr INTEGER, acceptance_pr INTEGER,
     head TEXT,                            -- the commit of whichever pull request is open
-    seen TEXT,                            -- the newest owner comment already acted on
+    seen TEXT,                            -- the newest comment on it already acted on
     note TEXT, updated_at TEXT,
     PRIMARY KEY (target, issue));
 CREATE TABLE IF NOT EXISTS decisions (
@@ -280,6 +280,18 @@ class Store:
                  request.failures, request.revisions, request.brief_pr, request.sync_pr,
                  request.acceptance_pr, request.head, request.seen, request.note,
                  time.strftime("%Y-%m-%dT%H:%M:%S%z")))
+
+    def drop_request(self, request: RequestState) -> None:
+        """Forget a request that was refused as filed, so that it can be taken on."""
+        with self.atomic():
+            self.db.execute("DELETE FROM requests WHERE target = ? AND issue = ?",
+                            (request.target, request.issue))
+
+    def resume_state(self, request: RequestState) -> str:
+        """Where a stopped request takes up again: after Gate 1 if its brief has merged."""
+        built = self.components(request.target, request.slug) \
+            or (request.target, request.slug) in self.features()
+        return R_BUILDING if built else R_DRAFTING
 
     # -- decisions ---------------------------------------------------------------
     def _decision(self, row) -> Decision:
