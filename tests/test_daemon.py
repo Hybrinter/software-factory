@@ -213,7 +213,8 @@ def test_the_request_is_passed_as_background_and_the_trusted_rules_by_file(world
     assert rules["text"] == "Use tabs.\n"
 
 
-def test_components_build_in_dependency_order(world):
+def test_components_build_in_dependency_order(world, monkeypatch):
+    monkeypatch.setattr("factory.plan.SMALL_FEATURE", 1)  # so that two components stay mixed
     quad = '. src/calc/quad.sh\n[ "$(quad 2)" = 16 ]\n'
     digest = {name: hashlib.sha256(text.encode()).hexdigest()
               for name, text in (("a1", A1_CHECK), ("a2", quad))}

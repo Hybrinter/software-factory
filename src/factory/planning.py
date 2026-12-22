@@ -21,7 +21,7 @@ from factory.plan import (
     MAX_QUESTIONS,
     SPECS_DIR,
     Plan,
-    class_of,
+    classes_of,
     holds_output,
 )
 from factory.prompts import PLANNABLE_ROW_KINDS
@@ -290,9 +290,9 @@ def draft_from_plan(plan: Plan) -> dict:
 
 def draft_class(plan: dict, name: str, contract: Contract) -> str:
     """The class a draft's component will have once its plan is approved."""
-    declared = next((c.get("class") for c in plan["components"] if c["name"] == name), None)
-    return class_of(declared, ((r["kind"], r["check"]) for r in plan["rows"]
-                               if r["component"] == name), contract)
+    return classes_of({c["name"]: c.get("class") for c in plan["components"]},
+                      [(r["component"], r["kind"], r["check"]) for r in plan["rows"]],
+                      contract).get(name, "routine")
 
 
 def unchanged_rows(old: dict | None, new: dict) -> set[str]:

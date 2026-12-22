@@ -3,7 +3,7 @@ import pytest
 from conftest import A1_CHECK, CONTRACT, plan_yaml
 from factory.contract import ContractError, load_contract, parse_duration
 from factory.globs import GlobError, compile_glob, matches
-from factory.plan import PlanError, load_plan
+from factory.plan import PlanError, classes_of, load_plan
 
 
 @pytest.mark.parametrize("pattern, path, expected", [
@@ -144,6 +144,16 @@ def test_component_class_follows_the_rows_unless_the_planner_says():
     assert load_plan(marked, "cube", contract).component_class("cube", contract) == "core"
     with pytest.raises(PlanError, match="routine or core"):
         load_plan(text.replace("{name: cube,", "{name: cube, class: vital,"), "cube", contract)
+
+
+def test_one_core_component_makes_a_small_feature_core_and_leaves_a_large_one_mixed():
+    contract = load_contract(CONTRACT)
+    rows = [("a", "tolerance", "tests"), ("b", "exact", "tests")]
+    three = dict.fromkeys(["a", "b", "c"])
+    assert classes_of(three, rows, contract) == dict.fromkeys(three, "core")
+    assert classes_of(three, rows[1:], contract) == dict.fromkeys(three, "routine")
+    assert classes_of({**three, "d": None}, rows, contract) == {
+        "a": "core", "b": "routine", "c": "routine", "d": "routine"}
 
 
 def test_red_run_parsing_validation_and_for_red():

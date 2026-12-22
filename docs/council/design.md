@@ -14,7 +14,7 @@ reasoning from it. Sources are in section 7.
    **acceptance table**: one row for each thing that will be true when the work is done, with
    numbers.
 3. You approve the brief, or comment and it is revised. This is **Gate 1**.
-4. Agents build the feature as **components** of a few hundred lines each. A component merges
+4. Agents build the feature as **components** of a few hundred lines each, as few as will hold it. A component merges
    into the feature's branch with no human review when the **gate**, a deterministic program on
    your PC, confirms that your repository's own checks pass on it, unmodified.
 5. If something you approved has to change (a tolerance cannot be met, a check is wrong), you get
@@ -130,6 +130,8 @@ checks can judge alone. The repository says what a natural unit is (`components.
 large a change may be (`max_changed_lines`, default 400 outside tests). The plan gives each
 component its paths, its dependencies, and the acceptance rows it must turn green. In a feature
 every component owns at least one row; a piece with none is merged into its neighbour.
+The planner uses one component unless the size cap, a part only the owner can merge, or the
+report of an analysis forces more: each component costs a builder, a gate run and often a review.
 
 Components compose on the feature branch in dependency order. The last is usually the wiring and
 carries the rows that span the feature. Before Gate 2 the gate runs every check, including the
@@ -578,7 +580,8 @@ builder, and Opus 5.6 writes the checks for what it builds and reviews it.
 
 A component is `core` when any of its rows is a `tolerance`, `convergence`, `invariant` or
 `statistical` row or is judged by a proof check; the planner may also mark one by hand.
-Everything else is `routine`.
+Everything else is `routine`. In a feature of at most three components, one `core` component
+makes the others `core` too, so that one vendor builds it all and one author writes its checks.
 
 **No vendor judges its own work.** A component's checks are written and approved before it is
 built, and stay the same for every attempt. So every attempt at a class goes to one vendor, and
