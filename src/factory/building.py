@@ -3,6 +3,7 @@ runs, the gate judges the pull request, and the reviewer reads the change."""
 
 from __future__ import annotations
 
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -11,13 +12,8 @@ from factory import store as st
 from factory.config import judge_job
 from factory.globs import matches_any
 from factory.plan import holds_output
-from factory.prompts import (
-    CONDENSE_SCHEMA,
-    builder_prompt,
-    condense_prompt,
-)
+from factory.prompts import builder_prompt
 from factory.reviewing import GROUNDS, reviewer_prompt
-from factory.sandbox import PROXY_IMAGE
 from factory.service import REVIEW_BLOCK, REVIEW_PASS
 from factory.sides import Feature
 
@@ -25,8 +21,32 @@ RUN_MARKER = "<!-- factory:run target={target} slug={slug} component={component}
 INLINE_DIFF_BYTES = 60_000
 MAX_REVIEW_FAILURES = 3
 DEFAULT_PARK_SECONDS = 3600  # when a vendor does not say when its window reopens
-CONDENSE_FROM_BYTES = 4000  # a failed check's output is condensed when longer than this
-CONDENSE_MAX_BYTES = 60_000
+LONG_OUTPUT_BYTES = 4000  # of a failed check's output longer than this, only parts are shown
+RAW_END = 1500  # characters of its end that are shown as they are
+FAILURE_CHARS = 4000  # and at most this much of what it says about failures before that
+_FAILURE = re.compile(r"error|fail|panic|exception|traceback|fatal|assert|mismatch|^E\s",
+                      re.IGNORECASE)
+_NO_FAILURE = re.compile(r"\bPASSED\b|\bok$|\b0 (errors?|fail(ed|ures?))\b")
+
+
+def failure_lines(output: str) -> str:
+    """The lines of a check's output that speak of a failure, each with two lines either
+    side, up to `FAILURE_CHARS`. The first failures are kept: later ones often follow
+    from them."""
+    lines = output.splitlines()
+    shown: list[str] = []
+    size, last = 0, -1
+    for at, line in enumerate(lines):
+        if not _FAILURE.search(line) or _NO_FAILURE.search(line):
+            continue
+        for near in range(max(last + 1, at - 2), min(len(lines), at + 3)):
+            text = ("...\n" if near > last + 1 else "") + lines[near][:300]
+            size += len(text) + 1
+            if size > FAILURE_CHARS:
+                return "\n".join([*shown, "..."])
+            shown.append(text)
+            last = near
+    return "\n".join(shown)
 
 
 def remove_placeholders(worktree: Path, known: set[str], keep) -> list[str]:
@@ -301,38 +321,21 @@ class BuildSteps:
         return True
 
     def check_output(self, state: st.ComponentState, check: dict) -> str:
-        """What a failed check printed, for the builder's next attempt. Long output is
-        condensed first by a small model; the end of the raw output is always
-        kept (design section 2.6.4)."""
+        """What a failed check printed, for the builder's next attempt. Of a long output it
+        gets the lines about failures and the raw end (design section 2.6.4)."""
         raw = f"Output of `{check['id']}`:\n\n```\n{check['tail']}\n```"
         full = check["tail"]
         path = check.get("log")
         if path and Path(path).is_file():
-            with Path(path).open("rb") as handle:
-                handle.seek(max(0, Path(path).stat().st_size - CONDENSE_MAX_BYTES))
-                full = handle.read().decode("utf-8", "replace")
-        if len(full.encode()) <= CONDENSE_FROM_BYTES:
+            full = Path(path).read_bytes().decode("utf-8", "replace")
+        if len(full.encode()) <= LONG_OUTPUT_BYTES:
             return raw
-        short = self.condense(state, check["id"], full)
-        if not short:
+        found = failure_lines(full[:-RAW_END])
+        if not found or self.scanner.scan(found, "a check's output"):
             return raw
-        return (f"What `{check['id']}` reported, condensed from {len(full.encode())} bytes of "
-                f"output:\n\n{short}\n\nThe end of the raw output:\n\n```\n"
-                f"{check['tail'][-1500:]}\n```")
-
-    def condense(self, state: st.ComponentState, check_id: str, output: str) -> str | None:
-        scratch = Path(tempfile.mkdtemp(prefix="factory-condense-"))
-        try:
-            result = self.run_agent(state.target, state.slug, state.component, "condense",
-                                    prompt=condense_prompt(check_id, output),
-                                    schema=CONDENSE_SCHEMA, worktree=scratch,
-                                    image=PROXY_IMAGE)
-        finally:
-            self.discard(scratch)
-        if result is None or not result.ok:
-            return None
-        short = str(result.detail.get("summary", "")).strip()[:3000]
-        return None if not short or self.scanner.scan(short, "a condensed log") else short
+        return (f"What `{check['id']}` printed about failures, from {len(full.encode())} bytes "
+                f"of output:\n\n```\n{found}\n```\n\nThe end of the output:\n\n```\n"
+                f"{full[-RAW_END:]}\n```")
 
     def resync(self, feature: Feature, state: st.ComponentState) -> bool:
         """The feature branch moved under an open pull request: put the change on top."""

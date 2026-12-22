@@ -565,7 +565,6 @@ builder, and Opus 5.6 writes the checks for what it builds and reviews it.
 | Its acceptance checks and its review | Claude Opus 5.6 | Waits for Claude's window |
 | Back-translating the checks Opus wrote | Gemini 4 Neon | Waits for Google's window |
 | Explorations | Gemini Helium | Waits for Google's window |
-| Condensing check logs for a retry | Gemini 4 Hydrogen | The builder gets the end of the raw output |
 
 A component is `core` when any of its rows is a `tolerance`, `convergence`, `invariant` or
 `statistical` row or is judged by a proof check; the planner may also mark one by hand.

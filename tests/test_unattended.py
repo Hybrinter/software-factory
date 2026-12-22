@@ -17,6 +17,7 @@ from conftest import CUBE
 from factory import credentials, proxy, report, service
 from factory import store as st
 from factory.agents import AgentResult
+from factory.building import FAILURE_CHARS, failure_lines
 from factory.gate import State
 from factory.sandbox import Sandbox
 from factory.service import REVIEW_PASS, REVIEW_SAME_VENDOR, GateService
@@ -216,19 +217,31 @@ def test_the_review_waits_when_googles_window_is_used_up(world):
     assert world.store.parked("agy")
 
 
-def test_long_check_output_is_condensed_and_its_end_is_kept(world):
-    world.agents.tasks["condense"] = [
-        {"outcome": "done", "summary": "test_cube fails: cube 3 gives 0, not 27."}]
-    long = "\n".join(f"noise line {n}" for n in range(900)) + "\nFAILED test_cube"
-    text = world.daemon.check_output(world.state(), {"id": "tests", "tail": long})
-    assert "condensed from" in text and "cube 3 gives 0, not 27." in text
-    assert text.rstrip().endswith("FAILED test_cube\n```")
-    [call] = world.agents.calls("condense")
-    assert call["model"] == "gemini-4-hydrogen-low" and "noise line 5" in call["prompt"]
+def test_a_long_check_output_is_cut_to_its_failures_and_its_end(world, tmp_path):
+    noise = [f"tests/test_{n}.py::test_error_{n} PASSED" for n in range(900)]
+    lines = [*noise[:400], "    def test_cube():", ">       assert cube(3) == 27",
+             "E       assert 0 == 27", "", "tests/test_cube.py:4: AssertionError", *noise[400:],
+             "1 failed, 900 passed"]
+    log = tmp_path / "check.log"
+    log.write_text("\n".join(lines), encoding="utf-8")
+    check = {"id": "tests", "tail": "\n".join(lines)[-6000:], "log": str(log)}
+    text = world.daemon.check_output(world.state(), check)
+    assert "E       assert 0 == 27" in text and "tests/test_cube.py:4: AssertionError" in text
+    assert "    def test_cube():" in text  # the lines around a failure come with it
+    assert "test_error_100 " not in text  # a passing test is not one, whatever its name
+    assert text.endswith("1 failed, 900 passed\n```") and len(text) < 3000
+    assert not world.agents.task_calls
+
     short = world.daemon.check_output(world.state(), {"id": "tests", "tail": "FAILED x"})
-    assert "condensed" not in short and len(world.agents.calls("condense")) == 1
-    raw = world.daemon.check_output(world.state(), {"id": "tests", "tail": long})
-    assert raw.startswith("Output of `tests`:")  # nothing was scripted: the raw output stands
+    assert short == "Output of `tests`:\n\n```\nFAILED x\n```"
+    quiet = {"id": "tests", "tail": "\n".join(noise)}  # nothing in it speaks of a failure
+    assert world.daemon.check_output(world.state(), quiet).startswith("Output of `tests`:")
+
+
+def test_the_first_failures_are_kept_when_there_are_too_many():
+    text = failure_lines("\n".join(f"error {n}: " + "x" * 500 for n in range(100)))
+    assert text.startswith("error 0:") and text.endswith("\n...") and "error 99" not in text
+    assert len(text) <= FAILURE_CHARS + 4
 
 
 def test_the_api_key_and_every_login_token_are_searched_for(tmp_path, monkeypatch):
