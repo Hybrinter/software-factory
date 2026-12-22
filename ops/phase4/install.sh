@@ -18,6 +18,11 @@ VENV="$HOME_DIR/venv"
 UNIT_DIR="$HOME/.config/systemd/user"
 UNIT="factory-daemon.service"
 export PATH="$HOME/.local/bin:$PATH"
+# The versions the factory was last tried on. Both tools update themselves when somebody
+# runs them by hand, so the daemon uses its own copies. To move to a newer one, try it,
+# change the number here, and run this script again.
+CLAUDE_VERSION=2.1.348
+AGY_VERSION=1.6.1
 
 for tool in git uv podman systemctl; do
     command -v "$tool" >/dev/null || { echo "$tool is not installed"; exit 1; }
@@ -27,7 +32,23 @@ for file in apps/agent.json apps/gate.json secrets/claude-oauth-token; do
         || { echo "missing ~/.config/software-factory/$file (see ops/phase0/README.md)"; exit 1; }
 done
 
-mkdir -p "$HOME_DIR" "$UNIT_DIR"
+mkdir -p "$HOME_DIR/tools" "$UNIT_DIR"
+pin() {  # keep a copy of tool $1 at version $2, taken from the one installed for this user
+    local kept="$HOME_DIR/tools/$1-$2" have
+    [ -x "$kept" ] && return
+    command -v "$1" >/dev/null || { echo "$1 is not installed"; exit 1; }
+    have="$(DISABLE_AUTOUPDATER=1 AGY_CLI_DISABLE_AUTO_UPDATE=true "$1" --version \
+        | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)"
+    [ "$have" = "$2" ] || { echo "$1 is at ${have:-an unknown version} and the factory was" \
+        "tried on $2. Install $2, or try $have and change its number in this script."; exit 1; }
+    cp --reflink=auto "$(readlink -f "$(command -v "$1")")" "$kept.new"
+    chmod 755 "$kept.new"
+    mv "$kept.new" "$kept"
+    echo "Kept a copy of $1 $2 for the daemon."
+}
+pin claude "$CLAUDE_VERSION"
+pin agy "$AGY_VERSION"
+
 old=""
 if [ -d "$APP/.git" ]; then
     old="$(git -C "$APP" rev-parse --quiet --verify HEAD || true)"
@@ -57,6 +78,8 @@ Type=simple
 WorkingDirectory=$APP
 Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=FACTORY_CONFIG=$APP/factory.yaml
+Environment=FACTORY_CLAUDE_BIN=$HOME_DIR/tools/claude-$CLAUDE_VERSION
+Environment=FACTORY_AGY_BIN=$HOME_DIR/tools/agy-$AGY_VERSION
 Environment=FACTORY_REVISION=${new:0:12}
 Environment=PYTHONUNBUFFERED=1
 ExecStart=$VENV/bin/factory daemon run

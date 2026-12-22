@@ -83,11 +83,13 @@ def _landing_paragraph(landing: dict, plan: Plan) -> str:
             "needed), but not every condition for acceptance holds, so nothing lands.")
 
 
-def measured(row: str, evidence: list[dict]) -> str:
-    """The numbers a row's check reported, each beside its limit."""
+def measured(path: str, evidence: list[dict]) -> str:
+    """The numbers the check at `path` reported, each beside its limit. The checks of
+    earlier features run too, and theirs have the same row IDs, so an ID is not enough."""
     parts = []
     for item in evidence:
-        if item.get("row") != row:
+        # A check that takes the path from `__file__` gives it from the root down.
+        if not f"/{item.get('file', '')}".endswith(f"/{path}"):
             continue
         text = f"{item.get('name') or 'value'} {_number(item['value'])}"
         if item.get("limit") is not None:
@@ -274,14 +276,14 @@ def report(repo: Repo, base: str, head: str, plan: Plan, contract: Contract, *, 
             kinds.add(judge.kind)
             passed = next((o.passed for o in outcomes if o.check_id == judge.id), None)
             result = {True: "passes", False: "**fails**", None: "not run"}[passed]
-            numbers = measured(row.row, evidence)
+            numbers = measured(row.final, evidence)
             lines.append(
                 f"| {row.row} | {_cell(row.statement)} | {row.kind} | {_cell(row.threshold)} | "
                 f"{result}{': ' + _cell(numbers) if numbers else ''} | "
                 f"{before.get(row.row, 'no record')} | `{judge.id}` ({judge.kind}) |")
         lines += ["", "What a pass means, by the kind of check that judged the row:", ""]
         lines += [f"- `{kind}`: {KIND_MEANING[kind]}." for kind in sorted(kinds)]
-        unmeasured = [row.row for row in plan.acceptance if not measured(row.row, evidence)]
+        unmeasured = [row.row for row in plan.acceptance if not measured(row.final, evidence)]
         if unmeasured:
             lines += ["", f"No number was reported for {', '.join(unmeasured)}: the check "
                       "passes or fails without stating a measurement."]

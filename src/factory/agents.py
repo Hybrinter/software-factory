@@ -66,7 +66,8 @@ def claude_model(name: str) -> list[str]:
 
 
 def claude_binary() -> Path:
-    """The pinned Claude Code binary, resolved through its version symlink."""
+    """Claude Code. `ops/phase4/install.sh` points the daemon at its own copy of the version
+    the factory was tried on, because both tools replace themselves when run by hand."""
     path = Path(os.environ.get("FACTORY_CLAUDE_BIN", Path.home() / ".local" / "bin" / "claude"))
     return path.resolve()
 
