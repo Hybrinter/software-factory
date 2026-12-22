@@ -82,6 +82,7 @@ class Job:
     progress: Callable[[str], None]  # a step succeeded
     log: Callable[[str], None]
     replan: Callable[[list[str]], bool] | None = None  # the planner must hear of this
+    change: str | None = None  # what the owner asked for, if the feature is being built
 
 
 class CheckSteps:
@@ -164,7 +165,7 @@ class CheckSteps:
                     env[contract.environment.seed_env] = str(int(time.time()) % 2**31)
                 result = self.run_agent(
                     job.target.name, job.slug, job.component, stage,
-                    prompt=author_prompt(contract, draft.plan, batch, feedback),
+                    prompt=author_prompt(contract, draft.plan, batch, feedback, job.change),
                     schema=AUTHOR_SCHEMA, tools=BUILDER_TOOLS, worktree=worktree, env=env,
                     image=image,
                     cpus=contract.environment.cpus, memory_gb=contract.environment.memory_gb + 2,
@@ -287,19 +288,20 @@ class CheckSteps:
                 draft.save()
                 return job.fail(f"The check for row {row['id']} could not be tried: "
                                 f"{'it timed out' if outcome.timed_out else outcome.error}")
-            why = (f"With this file at `{row['final']}` and the feature absent, the check "
+            absent = "change" if job.change else "feature"
+            why = (f"With this file at `{row['final']}` and the {absent} absent, the check "
                    f"`{judge.id}` still passes. Either the file is not collected by "
-                   f"`{judge.run}`, or it asserts nothing the missing feature would fail.")
+                   f"`{judge.run}`, or it asserts nothing the missing {absent} would fail.")
             if not self.send_back(job, row, why):
                 draft.save()
                 problem = (f"No check could be written for row {row['id']} that fails before "
-                           f"the feature exists. {why}")
+                           f"the {absent} exists. {why}")
                 if job.replan:  # the row or its path may be at fault, so the planner hears
                     return job.replan([problem])
                 job.stop(problem)
                 return True
         draft.save()
-        job.progress("every new check fails before the feature exists, as it must")
+        job.progress("every new check fails, as it must for now")
         return True
 
     def translate_step(self, job: Job, stage: str, rows: list[dict]) -> bool:

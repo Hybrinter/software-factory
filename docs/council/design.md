@@ -18,7 +18,8 @@ reasoning from it. Sources are in section 7.
    into the feature's branch with no human review when the **gate**, a deterministic program on
    your PC, confirms that your repository's own checks pass on it, unmodified.
 5. If something you approved has to change (a tolerance cannot be met, a check is wrong), you get
-   a **decision**: options, a recommendation, one approval.
+   a **decision**: options, a recommendation, one approval. If you want something different
+   yourself, comment on the request (2.3.3).
 6. You accept the finished feature from an **evidence report** that shows the measured number
    beside each acceptance row. This is **Gate 2**. The feature then lands on `main`.
 
@@ -119,13 +120,13 @@ the shared part.
    can compare them too.
 5. **Gate 1.** You approve the brief PR, or comment and the planner revises.
 
-The factory says `Planning this.` on the issue when it takes a request on. Until Gate 1, the
-issue is always listened to. A comment on it, or an edit of its text, revises the plan or the
-brief, and rows it does not touch keep their checks. An approval newer than the comment wins.
+The factory says `Planning this.` on the issue when it takes a request on, and listens to the
+issue until the work lands. Until Gate 1, a comment on it, or an edit of its text, revises the
+plan or the brief, and rows it does not touch keep their checks. An approval newer than the comment wins.
 The planner sees everything you have said, and the brief lists your answers. Closing
-the issue stops the request and closes its brief. A stopped request says why on the issue and
-starts again when you comment there; after Gate 1 only the word `retry` does that.
-Builders read the request as the approved plan read it, not as the issue stands.
+the issue stops the request at any time and closes its open pull request. A stopped request says
+why on the issue and starts again when you comment there; after Gate 1 only the word `retry`
+does that, and whatever else you wrote is then read as in 2.3.3. Builders read the request as the approved plan read it, not as the issue stands.
 
 The brief is at most two pages:
 
@@ -196,6 +197,29 @@ They may not edit or delete an existing test unless the approved blast radius li
 **The limit, stated plainly.** You approve prose and numbers, and trust that the check encodes
 the row. The back-translation and the red-to-green requirement defend that trust; they do not
 replace it.
+
+#### 2.3.3 When you change your mind after Gate 1
+
+Comment on the request, or on the acceptance PR, or edit the request. The approved brief is not
+changed by words alone. The planner reads them beside the plan and the code that has merged, and
+does one of two things:
+
+- *It replies* on the issue, if nothing has to be built differently or it has to ask you which of
+  two things you mean. The work goes on as it was.
+- *It writes the plan as it would then be.* Rows that change or are new get their checks as before
+  Gate 1; the others keep theirs. You get one pull request that shows the rows before and after
+  and which components are built again. Approve it, comment to alter it, or close it to leave the
+  brief as it was.
+
+Until that is settled no component is started and nothing lands; a run already going finishes.
+A component that has not merged can be changed, dropped or added. One that has merged is built
+again when a row of its own changes or is new: the pull request takes the old promoted check
+away, and the new one has to fail on the code as it is and pass when the component merges the
+second time. If the planner cannot produce a change the gate accepts in three tries, you are told
+and the work goes on with the brief as approved.
+
+While a decision (2.5.1) waits for you, an answer to it written on the request reaches it too. A
+change that touches the component the decision is about settles that decision.
 
 ### 2.4 Verification and the auto-merge rule
 
@@ -389,7 +413,7 @@ kind:
 | PR | Green if and only if |
 | --- | --- |
 | Brief, into a new `feature/<slug>` | It changes only `specs/<slug>/**`; `plan.yaml` is valid and its hashes match the staged files; and an approver's review exists on that commit |
-| Decision | An approver's review exists on that exact commit; `plan.yaml` matches any amended check; and the per-component checks pass on its tree |
+| Decision | An approver's review exists on that exact commit; `plan.yaml` matches any amended check; it changes only `specs/<slug>/**`, except that the promoted check of a row that changed or went is deleted, and no other; and the per-component checks pass on its tree |
 | Sync, `main` into `feature/<slug>` | Its tree equals the merge the gate computes itself, and the per-component checks pass on it |
 | Acceptance, `feature/<slug>` into `main` | The branch is up to date with `main`; every component has merged; every per-component and `feature`-stage check passes on it; and every promoted check has its red-then-green record, or `not shown red` where only an external `status` check judges it. GitHub separately requires your review |
 
@@ -428,6 +452,7 @@ the trust will come mainly from `numeric` and `property` checks.
 | --- | --- | --- |
 | Gate 1 | Once per feature, before code | The brief |
 | Decision | Only when an approved file must change, a change falls in review mode, the reviewer blocks twice, or retries run out | Options, a recommendation, and a small PR that enacts it. Approving the PR picks the recommendation; replying picks another |
+| Change | Only when you ask for one after Gate 1 (2.3.3) | The rows before and after, and what is built again |
 | Gate 2 | Once per feature | The evidence report |
 
 You are interrupted at no other time. On paths the checks cover, that is two touches per feature

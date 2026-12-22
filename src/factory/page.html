@@ -290,6 +290,7 @@ function ofComponent(f, c) {
   if (s) return running(s, c.runs);
   if (c.state === 'merged') return {st: 'ok', ic: 'ok'};
   if (c.decision) return {st: 'you', ic: 'you', what: 'Decision', why: CAUSE[c.decision.cause] || plain(c.decision.cause), ...c.decision};
+  if (f.change) return {st: 'wait', ic: f.change.number ? 'you' : 'none', on: 'brief', label: 'Change'};
   const deps = c.depends_on.filter(d => part(f, d) && part(f, d).state !== 'merged');
   if (deps.length) return {st: 'wait', ic: 'dep', on: 'dep', label: deps.join(', ')};
   if (['new', 'questions', 'drafting', 'brief'].includes(f.state)) return {st: 'wait', ic: 'you', on: 'brief', label: 'Brief'};
@@ -303,6 +304,7 @@ function ofRequest(f) { // while no component carries it
   if (f.state === 'stopped') return you('Stopped', f.finished_at);
   if (f.state === 'questions') return you('Questions', f.asked_at);
   if (f.state === 'brief') return you('Brief', f.brief && f.brief.opened_at, f.brief);
+  if (f.change) return f.change.number ? you('Change', f.change.since, f.change) : waits(f.waiting);
   if (f.accepting) return you('Accept', f.acceptance && f.acceptance.opened_at, f.acceptance);
   if (f.state === 'building') return f.components.some(c => ofComponent(f, c).st === 'run') ? {st: 'run', ic: 'run'} : {st: 'wait', ic: 'none'};
   return waits(f.waiting);
@@ -319,6 +321,10 @@ function phases(f) {
   return order.map((k, j) => {
     const p = {k, name: names[k], ...(j < i ? {st: 'ok', ic: 'ok'} : j === i ? me : {st: 'none', ic: 'none'})};
     if (k === 'plan') p.note = spent;
+    if (f.change && f.change.number) { // it is the brief that waits, not what is built to it
+      if (k === 'brief') Object.assign(p, me);
+      else if (j === i) Object.assign(p, {st: 'wait', ic: 'you', what: '', label: 'Change'});
+    }
     if (k === 'build' && f.components.length) p.note = `${f.components.filter(c => c.state === 'merged').length}/${f.components.length}`;
     p.pr = {brief: f.brief, sync: f.sync, accept: f.acceptance}[k];
     return p;
@@ -338,11 +344,13 @@ function attempts(f, c) {
     ...(c.decided ? [{k: 'you', at: c.decided[0], sec: c.decided[1] - c.decided[0]}] : [])].sort((a, b) => a.at - b.at);
   for (const {k: kind, at, run, gate, sec} of events) {
     let a = out[out.length - 1];
-    if (!a || (kind === 'build' && a.n !== run.attempt)) out.push(a = {n: kind === 'build' ? run.attempt : 1, cells: {}, steps: []});
+    // Built again after it merged, for a changed brief: its attempts count from one again.
+    if (!a || (kind === 'build' && (a.n !== run.attempt || a.merged))) out.push(a = {n: kind === 'build' ? run.attempt : 1, cells: {}, steps: []});
     if (kind === 'you') { a.steps.push({k: 'you', at, sec, st: 'you'}); continue; }
     const step = {k: kind === 'gate' && a.cells.review ? 'merge' : kind, at, run, sec: run ? (run.finished_at ? run.finished_at - at : null) : gate.seconds};
     step.st = step.sec == null ? 'run' : run ? (failedRun(run) ? 'bad' : 'ok') : {refused: 'bad', owner: 'you'}[gate.outcome] || 'ok';
     step.why = step.st === 'bad' ? (run ? whyRun(run) : gate.why) : '';
+    a.merged = a.merged || Boolean(gate && gate.outcome === 'merged');
     a.cells[step.k] = step;
     a.steps.push(step);
   }
@@ -405,7 +413,7 @@ function rail() {
     if (s.st === 'wait' && s.label) next.push({f, s});
     for (const c of f.components) { const z = ofComponent(f, c); if (z.st === 'wait' && WAIT[z.on]) next.push({f, c, s: z}); }
   }
-  const frees = {Decision: () => 'Merge', Brief: f => f.components.length + (f.components.length === 1 ? ' component' : ' components'), Accept: () => 'Land', Questions: () => 'Plan', Stopped: () => 'Restart'};
+  const frees = {Decision: () => 'Merge', Brief: f => f.components.length + (f.components.length === 1 ? ' component' : ' components'), Accept: () => 'Land', Change: () => 'Build', Questions: () => 'Plan', Stopped: () => 'Restart'};
   const section = (name, n, c, h) => `<section class="sec" aria-label="${name}"><h2 class="sh ${c}">${name} <span class="n ${c ? '' : 'm'}">${n}</span></h2>${h}</section>`;
   return section('You', you.length, you.length ? 'you' : '', you.map(x => link(x.url, `<span class="f you">${ic('you')}<span class="b">${x.what}</span><span class="m el">${esc(x.f.target)}</span><span class="sp">${live(x.since, 'dur', 'b')}</span></span><span class="f"><span class="nm2 el">${esc(x.c ? x.c.name : x.f.title)}</span></span><span class="f m"><span class="n">#${x.f.issue}</span>${ic('go', 'v')}<span>${frees[x.what](x.f)}</span><span class="sp f n">#${x.number}${ic('out', 'v')}</span></span>`, 'card rc y')).join(''))
     + section('Running', `${D.slots.length}/${D.concurrency}`, '', Array.from({length: Math.max(D.concurrency, D.slots.length)}, (_, i) => slotCard(D.slots[i])).join(''))

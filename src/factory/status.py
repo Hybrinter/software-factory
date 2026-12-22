@@ -343,7 +343,8 @@ class Status:
             # Landed without the owner under `landing: auto`: there was no wait.
             "acceptance": pull(row["acceptance_pr"], last("Gate 2: every check passed")
                                if waits or "gate2" in touched else None, touched.get("gate2")),
-            "accepting": waits, "planning": planning, "components": [], "waiting": None}
+            "accepting": waits, "change": None, "planning": planning, "components": [],
+            "waiting": None}
         busy = {(s["slug"], s["component"]) for s in found["slots"] if s["target"] == target}
         free = len(found["slots"]) < found["concurrency"]
 
@@ -366,6 +367,13 @@ class Status:
             "SELECT * FROM components WHERE target = ? AND slug = ?", where)}
         asked: dict[str, sqlite3.Row] = {r["component"]: r for r in db.execute(
             "SELECT * FROM decisions WHERE target = ? AND slug = ? ORDER BY id", where)}
+        # A change the owner asked for holds the build. It has a number once it waits for them.
+        change = asked.pop("-", None)
+        if change is not None and change["state"] in st.D_ACTIVE and state in st.R_ACTIVE:
+            number = change["pr"] if change["state"] == st.D_OPEN else None
+            request["change"] = {
+                "number": number, "url": self._url(target, "pull", number),
+                "since": last(f"change D{change['number']} is open") if number else None}
         gating = any(s["slug"] == slug and s["target"] == target and s["kind"] == "gate"
                      for s in found["slots"])
         for part in (plan or {}).get("components") or self._guessed(rows, runs):

@@ -409,13 +409,17 @@ def evaluate_component(repo: Repo, base: str, head: str, slug: str, component_na
 
 
 def spec_problems(repo: Repo, base: str, head: str, slug: str, contract: Contract,
-                  what: str) -> tuple[Plan | None, list[str]]:
+                  what: str, removable: frozenset[str] = frozenset()
+                  ) -> tuple[Plan | None, list[str]]:
     """Whether a pull request that changes a feature's specification is well formed: it
     touches nothing else, its plan is valid, its staged checks match the plan's hashes,
-    and its brief is exactly the plan rendered for a person."""
+    and its brief is exactly the plan rendered for a person. `removable` are files outside
+    the specification that it may delete, and not change."""
     reasons = []
     prefix = f"{SPECS_DIR}/{slug}/"
     for entry in repo.diff(base, head):
+        if entry.deleted and entry.path in removable:
+            continue
         if not entry.path.startswith(prefix):
             reasons.append(f"`{entry.path}`: {what} may only change {prefix}")
         elif not entry.regular:
@@ -490,6 +494,33 @@ def failing(outcomes: list[Outcome]) -> list[str]:
             for o in outcomes if not o.passed]
 
 
+def promoted_problems(repo: Repo, base: str, head: str, old: Plan, new: Plan) -> list[str]:
+    """Whether a decision leaves each promoted check as its plan says. A check whose row
+    stands stays where it is. One whose row changed or went is taken away, so that its
+    component is built again and has to promote the new check, red before and green after."""
+    reasons = []
+    promoted = {a.final for a in old.acceptance if repo.entry_at(base, a.final) is not None}
+    stands = set()
+    for acceptance in new.acceptance:
+        final = repo.entry_at(base, acceptance.final)
+        staged = repo.entry_at(head, acceptance.staged)
+        if final is None or staged is None:
+            continue
+        if final[1] == staged[1]:
+            stands.add(acceptance.final)
+        elif acceptance.final not in promoted:
+            reasons.append(f"Row {acceptance.row}: `{acceptance.final}` already exists and is "
+                           "not this feature's check.")
+    for path in sorted(promoted):
+        there = repo.entry_at(head, path) is not None
+        if path in stands and not there:
+            reasons.append(f"`{path}`: its row did not change, so this check may not be removed.")
+        elif path not in stands and there:
+            reasons.append(f"`{path}`: its row changed or went, so the promoted copy of the "
+                           "check has to be removed with it.")
+    return reasons
+
+
 def evaluate_decision(repo: Repo, base: str, head: str, slug: str, runner_factory,
                       approved: bool, status_lookup=None) -> Verdict:
     """A decision pull request into a feature branch: a change to what the owner
@@ -507,15 +538,10 @@ def evaluate_decision(repo: Repo, base: str, head: str, slug: str, runner_factor
         return failed(title, [f"Invalid contract or plan: {p}" for p in err.problems])
     if old is None:
         return failed(title, [f"No approved plan at {plan_path(slug)} on the feature branch."])
-    plan, reasons = spec_problems(repo, base, head, slug, contract, "a decision")
+    plan, reasons = spec_problems(repo, base, head, slug, contract, "a decision",
+                                  frozenset(a.final for a in old.acceptance))
     if plan is not None:
-        for acceptance in plan.acceptance:
-            final = repo.entry_at(base, acceptance.final)
-            staged = repo.entry_at(head, acceptance.staged)
-            if final is not None and staged is not None and final[1] != staged[1]:
-                reasons.append(f"Row {acceptance.row}: its check has already been promoted to "
-                               f"`{acceptance.final}`. Amending a promoted check is not "
-                               "supported.")
+        reasons += promoted_problems(repo, base, head, old, plan)
     if reasons:
         return failed(title, reasons)
     if not approved:
@@ -576,12 +602,18 @@ def evaluate_sync(repo: Repo, base: str, head: str, trunk: str, runner_factory,
 
 
 def merge_records(records: list[dict], slug: str) -> dict[str, dict]:
-    """The gate's record of each component it merged for a feature, newest last."""
-    merged = {}
+    """The gate's record of each component it merged for a feature. One that was built again
+    for a changed brief has the newest record, with what the gate saw of its other checks
+    when they were promoted, and every pull request in `prs`."""
+    merged: dict[str, dict] = {}
     for record in records:
         if (record.get("kind") == "component" and record.get("slug") == slug
                 and record.get("merged") and record.get("state") == State.GREEN.value):
-            merged[record.get("component")] = record
+            before = merged.get(record.get("component")) or {}
+            merged[record.get("component")] = {
+                **record, "rows": [*(record.get("rows") or []), *(before.get("rows") or [])],
+                "approved": record.get("approved") or before.get("approved"),
+                "prs": [*before.get("prs", []), *([record["pr"]] if record.get("pr") else [])]}
     return merged
 
 

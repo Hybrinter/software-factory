@@ -34,6 +34,7 @@ from factory import planning
 from factory import store as st
 from factory.sides import Workshop
 from fakes import FakeAgents, FakeHub, World, two_at_once, write
+from test_changes import C1_LOUD, LOUD, SHOUT
 from test_pipeline import AMEND, C1, C1_PATH, C1_WRONG, FORM, GOOD, OBJECTION, PLAN, SLUG
 
 HUB_CALLS = ("ensure_pr", "update_pr", "post_review", "comment", "label", "unlabel",
@@ -171,7 +172,8 @@ class Steady(FakeAgents):
 
     def build(self, **kw):
         staged = kw["worktree"] / f"specs/{SLUG}/acceptance/test_c1.sh.staged"
-        self.builds = [OBJECTION if staged.read_text() == C1_WRONG else GOOD]
+        self.builds = [{C1_WRONG: OBJECTION, C1_LOUD: write({"src/calc/cube.sh": LOUD})}.get(
+            staged.read_text(), GOOD)]
         return super().build(**kw)
 
     def claude_task(self, **kw):
@@ -183,7 +185,8 @@ class Steady(FakeAgents):
     def agy_task(self, **kw):
         self.tasks["council"] = [counselled(kw["prompt"])]
         wrong = self.wrong_check and "Compare with 27." not in kw["prompt"]
-        self.tasks["acceptance"] = [write({C1_PATH: C1_WRONG if wrong else C1})]
+        self.tasks["acceptance"] = [write({
+            C1_PATH: C1_WRONG if wrong else C1_LOUD if SHOUT["what"] in kw["prompt"] else C1})]
         self.tasks["explore"] = [explored]
         return super().agy_task(**kw)
 
@@ -191,7 +194,12 @@ class Steady(FakeAgents):
 TALK = "Ask me first."  # in a request whose planner asks twice before it writes the brief
 
 
+LATER = "I may think again."  # in a request whose owner changes the finished work
+
+
 def planned(prompt: str) -> dict:
+    if "## What was approved" in prompt:
+        return {"outcome": "reply", "reply": "It is 0."} if "And of 0?" in prompt else SHOUT
     if "## The council" in prompt or "Criticise both plans." in prompt:
         return counselled(prompt)
     if TALK not in prompt or "Second? The owner chose" in prompt:
@@ -269,13 +277,14 @@ def around(fuse: Fuse, call, name: str):
 
 
 def new_world(tmp: Path, fuse: Fuse, wrong_check: bool = False, kind: str = "feature",
-              talks: bool = False, council: bool = False) -> World:
+              talks: bool = False, council: bool = False, changes: bool = False) -> World:
     """A world with one request filed, and the fuse on its GitHub, gate and agents."""
     world = World(Fixture(tmp / "repo"), tmp, feature=False)
     body = FORM.format(kind=kind)
     if council:
         body += "\n### Council\n\n- [x] Plan this with a council\n"
-    world.hub.file(7, "Add cube", body.replace("Volumes.", TALK) if talks else body)
+    body = body.replace("Volumes.", TALK if talks else LATER if changes else "Volumes.")
+    world.hub.file(7, "Add cube", body)
     world.agents = Steady(wrong_check)
     for name in HUB_CALLS:
         setattr(world.hub, name, around(fuse, getattr(world.hub, name), name))
@@ -291,7 +300,8 @@ def owner(world: World, trunk_moves: bool) -> bool:
     """What the owner does when the factory has gone quiet: approve what is waiting,
     once. With `trunk_moves`, something else lands on the trunk before Gate 1. One who
     talks answers two rounds of questions, the second with its defaults, and then changes
-    the brief from the issue."""
+    the brief from the issue. One who thinks again changes the finished work, and then has a
+    question about it."""
     request = world.store.request("fix", 7)
     if "### Council" in world.hub.issues[7]["body"] and request.state == st.R_QUESTIONS:
         world.hub.say(7, "defaults")
@@ -300,6 +310,12 @@ def owner(world: World, trunk_moves: bool) -> bool:
         said = [body for _n, _at, body in world.hub.words]
         due = ["1b", "defaults"][len(said):][:1] if request.state == st.R_QUESTIONS \
             else ["Say more."] if request.state == st.R_BRIEF and len(said) == 2 else []
+        if due:
+            world.hub.say(7, due[0])
+            return True
+    if LATER in world.hub.issues[7]["body"] and request.state == st.R_ACCEPTANCE \
+            and not any(d.state == st.D_OPEN for d in world.store.decisions()):
+        due = ["Loud.", "And of 0?"][len(world.hub.words):][:1]
         if due:
             world.hub.say(7, due[0])
             return True
@@ -534,7 +550,8 @@ def _dispatch_tasks(fn, tasks: list) -> list:
 
 
 def sweep(tmp: Path, fuse: Fuse, wanted_touches: list[str], **scenario) -> None:
-    world_kw = {k: v for k, v in scenario.items() if k in ("wrong_check", "talks", "council")}
+    world_kw = {k: v for k, v in scenario.items()
+                if k in ("wrong_check", "talks", "council", "changes")}
     drive_kw = {k: v for k, v in scenario.items() if k == "trunk_moves"}
     fuse.set()
     whole = new_world(tmp / "whole", fuse, **world_kw)
@@ -577,6 +594,10 @@ def test_a_sync_with_the_trunk_survives_a_stop_at_any_boundary(tmp_path, fuse):
 
 def test_what_the_owner_says_survives_a_stop_at_any_boundary(tmp_path, fuse):
     sweep(tmp_path, fuse, ["answer", "answer", "revision", "gate1", "gate2"], talks=True)
+
+
+def test_a_change_to_finished_work_survives_a_stop_at_any_boundary(tmp_path, fuse):
+    sweep(tmp_path, fuse, ["gate1", "change", "change", "change", "gate2"], changes=True)
 
 
 def test_a_council_survives_a_stop_at_any_boundary(tmp_path, fuse):

@@ -259,8 +259,10 @@ def test_after_gate_1_only_retry_starts_a_stopped_request_again(world):
     assert "The trunk conflicts.\n\nComment `retry` to start it again." in world.hub.said(7)
     say(world, 7, "I will look at it tomorrow.")
     assert request(world).state == st.R_STOPPED
+    world.agents.tasks["plan"] = [{"outcome": "reply", "reply": "Good luck."}]
     say(world, 7, "`retry`")
     assert request(world).state == st.R_ACCEPTANCE
+    assert "Good luck." in world.hub.said(7)  # what was written meanwhile was read too
 
 
 def test_a_request_refused_as_filed_is_taken_on_once_it_is_corrected(world):
