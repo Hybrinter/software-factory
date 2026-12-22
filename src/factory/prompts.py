@@ -206,7 +206,7 @@ PLAN_SCHEMA = {
             "type": "object",
             "properties": {"name": {"type": "string"}, "purpose": {"type": "string"},
                            "paths": _STRINGS, "depends_on": _STRINGS,
-                           "class": {"type": "string", "enum": ["routine", "core"]}},
+                           "class": {"type": "string", "enum": ["core"]}},
             "required": ["name", "purpose", "paths"]}},
         "blast_radius": {"type": "object", "properties": {
             "deleted": _STRINGS, "dependencies": _STRINGS, "changed_tests": _STRINGS,
