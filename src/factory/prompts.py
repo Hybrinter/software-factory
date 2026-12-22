@@ -424,7 +424,6 @@ def critique_prompt(request: str, said: list[str], council: dict, by: int, most:
                     problems: list[str] | None = None) -> str:
     """One of two planners reads both plans. `most` is how many questions it may ask."""
     mine, other = "AB"[by], "AB"[1 - by]
-    asked = [q["question"] for q in council["questions"]]
     parts = [
         "Two planners planned the same request for a software factory without seeing each "
         f"other's work. You are planner {mine}, and plan {mine} is yours. Criticise both plans. "
@@ -455,10 +454,10 @@ def critique_prompt(request: str, said: list[str], council: dict, by: int, most:
         f"- `questions`: at most {most}. What only the owner can settle and the shared plan "
         "turns on, from the plans' own questions or new, each with its `options` in a few words "
         "and the `default` you would take, which is one of them. They are asked before the "
-        "shared plan is written. Leave out what the repository can tell you and what the owner "
-        "has answered."
-        + (" These are being asked already:\n\n" + "\n".join(f"  - {q}" for q in asked)
-           if asked else "")]
+        "shared plan is written, together with the other planner's. If a plan already asks it, "
+        "copy that question and its options word for word, plan A's if both ask it, so that the "
+        "owner is not asked twice. Leave out what the repository can tell you and what the owner "
+        "has answered."]
     if problems:
         parts.append("## Problems with your last answer\n\nThe factory could not use it:\n\n"
                      + "\n".join(f"- {problem}" for problem in problems))

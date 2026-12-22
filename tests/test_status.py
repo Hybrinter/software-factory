@@ -196,6 +196,30 @@ def test_what_two_builders_are_doing_shows_while_they_do_it(fx, tmp_path):
     assert activity == {}  # nothing is kept of a run that has ended
 
 
+def test_a_councils_two_planners_show_as_one_piece_of_work_with_two_runs(fx, tmp_path):
+    seen: list[dict] = []
+    both, looked = threading.Barrier(2, timeout=10), threading.Event()
+
+    def planning(_kw):
+        if both.wait() == 0:
+            seen.append(status.snapshot(fresh=True))
+            looked.set()
+        looked.wait(10)
+        return {"outcome": "decline", "reason": "Enough seen."}
+
+    world = World(fx, tmp_path, feature=False)
+    world.hub.file(7, "Add cube", "### What\n\nA cube.\n\n### Kind\n\nfeature\n\n"
+                   "### Council\n\n- [x] Plan this with a council\n")
+    world.agents.tasks = {"plan": [planning], "council": [planning]}
+    status = on_disk(world)
+    world.run()
+    [found] = seen
+    [slot], [shown] = found["slots"], found["requests"]
+    assert slot["kind"] == "agent" and slot["runs"] == [r["id"] for r in shown["planning"]]
+    assert [r["stage"] for r in shown["planning"]] == ["council", "council"]
+    assert {r["harness"] for r in shown["planning"]} == {"claude", "agy"}
+
+
 def test_a_claude_runs_tools_are_read_as_they_are_used(world):
     status = on_disk(world)
     world.store.save_request(st.RequestState("fix", 7, SLUG, "feature", state=st.R_DRAFTING))

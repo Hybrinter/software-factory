@@ -368,13 +368,14 @@ class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, De
 
     def run_agent(self, target: str, slug: str, component: str, stage: str, *, prompt: str,
                   schema: dict, outcomes=None, worktree: Path | None = None,
-                  tools: str | None = None, attempt: int = 1, **extra):
+                  tools: str | None = None, attempt: int = 1, job: str | None = None, **extra):
         """One run that answers in a schema, on whichever vendor the stage is routed to,
         recorded like any other run. None when that vendor's queue is parked, or this run
         met the usage limit and parked it. `worktree` is a copy the agent may read and,
-        with the tools for it, change. `extra` goes to the run as it is: image, limits,
-        environment, data mounts."""
-        route = self.config.routes[stage]
+        with the tools for it, change. `job` names the route when it is not the stage's
+        own. `extra` goes to the run as it is: image, limits, environment, data mounts."""
+        job = job or stage
+        route = self.config.routes[job]
         ready, before = self.agent_ready(route.harness)
         if not ready:
             return None
@@ -385,7 +386,7 @@ class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, De
         log = self.state_root / "runs" / f"{run_id:05d}-{stage}-{slug}.{suffix}"
         log.parent.mkdir(parents=True, exist_ok=True)
         self._log(f"{time.strftime('%H:%M:%S')} {target}/{slug}: {stage} with {model}")
-        asked = dict(job=stage, model=model, prompt=prompt, schema=schema, outcomes=outcomes,
+        asked = dict(job=job, model=model, prompt=prompt, schema=schema, outcomes=outcomes,
                      log=log, **extra)
         if route.harness == "claude":
             result = self.agents.claude_task(worktree=worktree, **asked,

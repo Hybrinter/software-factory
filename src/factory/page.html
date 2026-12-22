@@ -275,7 +275,14 @@ const slotOf = (f, c) => D.slots.find(s => s.target === f.target && s.slug === f
 const finished = f => Boolean(f.finished_at) && !(f.state === 'stopped' && D.requests.indexOf(f) < openCount());
 // The server puts the open requests first; a stopped one is open while it still needs the owner.
 const openCount = () => { const i = D.requests.findIndex(f => f.state === 'done' || f.closed); return i < 0 ? D.requests.length : i; };
-const running = (s, runs) => { const run = runs.find(r => r.id === s.run); return {st: 'run', ic: 'run', stage: run ? run.stage : s.kind, since: s.started_at, run, checks: s.checks}; };
+const running = (s, runs) => { const all = runs.filter(r => (s.runs || []).includes(r.id)), run = all[0]; return {st: 'run', ic: 'run', stage: run ? run.stage : s.kind, since: s.started_at, run, all, checks: s.checks}; };
+// Runs that went at the same time, together: a council's two planners take as long as the slower one.
+const packs = runs => runs.slice().sort((a, b) => a.started_at - b.started_at).reduce((out, r) => {
+  const p = out[out.length - 1], end = r.finished_at || now();
+  if (p && r.started_at < p.end) { p.runs.push(r); p.end = Math.max(p.end, end); } else out.push({at: r.started_at, end, runs: [r]});
+  return out;
+}, []);
+const took = runs => packs(runs).reduce((s, p) => s + p.end - p.at, 0);
 const waits = w => w ? {st: 'wait', ic: WAIT[w.on], on: w.on, label: w.label} : {st: 'none', ic: 'none'};
 
 function ofComponent(f, c) {
@@ -302,7 +309,7 @@ function ofRequest(f) { // while no component carries it
 }
 function phases(f) {
   const me = ofRequest(f);
-  const spent = f.planning.length && f.planning.every(r => r.finished_at) ? dur(f.planning.reduce((s, r) => s + r.finished_at - r.started_at, 0)) : '';
+  const spent = f.planning.length && f.planning.every(r => r.finished_at) ? dur(took(f.planning)) : '';
   if (f.kind === 'explore') return [{k: 'plan', name: 'Explore', ...me, note: spent}];
   const order = ['plan', 'brief', 'build', ...(f.sync ? ['sync'] : []), 'accept'];
   const names = {plan: 'Plan', brief: 'Brief', build: 'Build', sync: 'Sync', accept: 'Accept'};
@@ -404,15 +411,16 @@ function rail() {
     + section('Running', `${D.slots.length}/${D.concurrency}`, '', Array.from({length: Math.max(D.concurrency, D.slots.length)}, (_, i) => slotCard(D.slots[i])).join(''))
     + section('Next', next.length, '', next.map(({f, c, s}) => `<div class="nx"><span class="m">${ic(s.ic)}</span><span class="two"><span class="f"><span class="el">${esc(c ? c.name : f.title)}</span>${issue(f)}</span><span class="f m"><span class="el">${esc(f.target)}</span>${s.on === 'slot' ? '' : `<span class="nw">${esc(s.label)}</span>`}</span></span></div>`).join(''));
 }
+const lastStep = a => a ? `<span class="f stp"><span class="nw">${esc(a.tools[a.tools.length - 1][0])}</span><span class="n m el" style="flex:1 1 0">${esc(a.tools[a.tools.length - 1][1])}</span><span class="n m" style="flex:none">${steps(a)}</span></span>` : '';
 function slotCard(s) {
   if (!s) return `<div class="card rc e"><span class="f"><i class="seat"></i>Free</span></div>`;
   const f = D.requests.find(f => f.target === s.target && f.slug === s.slug), c = f && s.component && part(f, s.component);
-  const z = running(s, f ? (c ? c.runs : f.planning) : []), a = z.run && z.run.activity;
+  const z = running(s, f ? (c ? c.runs : f.planning) : []), pair = z.all.length > 1;
   // Work with no request behind it: the owner's own pull request, or the nightly stage.
   const name = f ? hit(key(f, c), 'nm2 el', esc(c ? c.name : f.title)) : link(s.url, s.pr ? '#' + s.pr : esc(s.slug || s.target || 'Upkeep'), `nm2 ${s.url ? 'lk' : ''}`);
   return `<div class="card rc r st"><span class="f run">${ic('spin')}<span class="b nw">${STAGE[z.stage] || esc(z.stage)}</span><span class="m el">${esc(s.target)}</span><span class="sp">${live(z.since, 'clk', 'b')}</span></span><span class="f">${name}</span>
-    <span class="f">${z.run ? `${vendor(z.run)}<span class="nw">${esc(model(z.run.model))}</span>${z.run.attempt > 1 ? `<span class="n m">${z.run.attempt}/${D.max_attempts}</span>` : ''}` : `<span class="f" style="gap:2px 8px;flex-wrap:wrap">${checkList(z.checks || [])}</span>`}<span class="sp">${f ? issue(f) : ''}</span></span>
-    ${a ? `<span class="f stp"><span class="nw">${esc(a.tools[a.tools.length - 1][0])}</span><span class="n m el" style="flex:1 1 0">${esc(a.tools[a.tools.length - 1][1])}</span><span class="n m" style="flex:none">${steps(a)}</span></span>` : ''}</div>`;
+    ${z.run ? z.all.map((r, i) => `<span class="f">${vendor(r)}<span class="nw">${esc(model(r.model))}</span>${r.attempt > 1 ? `<span class="n m">${r.attempt}/${D.max_attempts}</span>` : ''}${pair ? `<span class="m">${live(r.started_at)}</span>` : ''}<span class="sp">${f && !i ? issue(f) : ''}</span></span>${lastStep(r.activity)}`).join('')
+    : `<span class="f"><span class="f" style="gap:2px 8px;flex-wrap:wrap">${checkList(z.checks || [])}</span><span class="sp">${f ? issue(f) : ''}</span></span>`}</div>`;
 }
 function head() {
   const group = (l, h) => `<span class="sw" role="group" aria-label="${l}">${h}</span>`, n = D.nightly;
@@ -452,7 +460,7 @@ function card(f) {
 }
 // Planning told the same way as building: a new line after something was sent back. A stage
 // done for each vendor's builders is two jobs side by side, and one cell. A council is
-// one cell too, whichever planner's turn it is.
+// one cell too, however many runs it takes.
 const PLANNING = ['plan', 'acceptance', 'translate', 'compare'];
 function planCells(f) {
   const rounds = [];
@@ -468,7 +476,7 @@ function planCells(f) {
     const l = a[k];
     if (!l) return '<span class="cell"></span>';
     const going = l.find(r => !r.finished_at), st = going ? 'run' : l.some(failedRun) ? 'bad' : 'ok';
-    return `<span class="cell ${i < rounds.length - 1 ? 'old' : ''} ${st === 'ok' ? 'm' : st}" title="${esc(l.flatMap(r => [model(r.model), whyRun(r)]).filter(Boolean).join(' · '))}">${ic(going ? 'spin' : st)}${going ? live(going.started_at) : `<span class="n">${dur(l.reduce((s, r) => s + r.finished_at - r.started_at, 0))}</span>`}</span>`;
+    return `<span class="cell ${i < rounds.length - 1 ? 'old' : ''} ${st === 'ok' ? 'm' : st}" title="${esc(l.flatMap(r => [model(r.model), whyRun(r)]).filter(Boolean).join(' · '))}">${ic(going ? 'spin' : st)}${going ? live(going.started_at) : `<span class="n">${dur(took(l))}</span>`}</span>`;
   }).join('')).join('');
 }
 function planPart(f, p) {
@@ -527,6 +535,12 @@ function runSeg(r) {
   const end = r.finished_at || now(), bad = failedRun(r), name = (STAGE[r.stage] || r.stage) + (r.attempt > 1 ? ' ' + r.attempt : '');
   return seg('a ' + (!r.finished_at ? 'run' : bad ? 'bad' : ''), r.started_at, end, (bad ? ic('bad') : '') + esc(name), words(name, model(r.model), dur(end - r.started_at), hm(r.started_at), bad && (whyRun(r) || plain(r.outcome))));
 }
+// Two at once share one bar, and its tip says how long each took.
+function packSeg(p) {
+  if (p.runs.length === 1) return runSeg(p.runs[0]);
+  const bad = p.runs.some(failedRun), name = STAGE[p.runs[0].stage] || p.runs[0].stage;
+  return seg('a ' + (p.runs.some(r => !r.finished_at) ? 'run' : bad ? 'bad' : ''), p.at, p.end, (bad ? ic('bad') : '') + esc(name), words(name, ...p.runs.map(r => `${model(r.model)} ${dur((r.finished_at || now()) - r.started_at)}`), hm(p.at)));
+}
 function gateSeg(g, name = 'Gate') {
   const end = g.seconds == null ? now() : g.started_at + g.seconds, bad = g.outcome === 'refused';
   return seg('g_ ' + (g.seconds == null ? 'run' : bad ? 'bad' : ''), g.started_at, end, (bad ? ic('bad') : '') + name, words(name, dur(end - g.started_at), hm(g.started_at), {passed: 'passed', owner: 'needs the owner', refused: 'refused', merged: 'merged'}[g.outcome], g.why));
@@ -548,7 +562,7 @@ function lane(f, c) {
 function requestLane(f) {
   const s = ofRequest(f), b = f.brief, a = f.acceptance, start = buildStart(f);
   let h = '', t = f.created_at;
-  for (const r of f.planning) { h += gap(t, r.started_at) + runSeg(r); t = r.finished_at || now(); }
+  for (const p of packs(f.planning)) { h += gap(t, p.at) + packSeg(p); t = p.end; }
   if (b && b.opened_at && b.closed_at > b.opened_at) { h += wait(b.opened_at, b.closed_at, 'Brief'); t = b.closed_at; }
   if (start) h += gap(t, start);
   if (a && a.opened_at && a.closed_at) h += wait(a.opened_at, a.closed_at, 'Accept');
