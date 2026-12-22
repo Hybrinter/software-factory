@@ -175,7 +175,7 @@ class Steady(FakeAgents):
         return super().build(**kw)
 
     def claude_task(self, **kw):
-        answer = {"plan": PLAN, "decide": AMEND}.get(kw["job"])
+        answer = {"plan": planned(kw["prompt"]), "decide": AMEND}.get(kw["job"])
         if answer is not None:
             self.tasks[kw["job"]] = [answer]
         return super().claude_task(**kw)
@@ -185,6 +185,17 @@ class Steady(FakeAgents):
         self.tasks["acceptance"] = [write({C1_PATH: C1_WRONG if wrong else C1})]
         self.tasks["explore"] = [explored]
         return super().agy_task(**kw)
+
+
+TALK = "Ask me first."  # in a request whose planner asks twice before it writes the brief
+
+
+def planned(prompt: str) -> dict:
+    if TALK not in prompt or "Second? The owner chose" in prompt:
+        return PLAN
+    text = "Second?" if "First? The owner chose" in prompt else "First?"
+    return {**PLAN, "questions": [{"question": text, "options": ["yes", "no"],
+                                   "default": "yes", "blocking": True}]}
 
 
 def explored(kw) -> dict:
@@ -233,10 +244,12 @@ def around(fuse: Fuse, call, name: str):
     return wrapped
 
 
-def new_world(tmp: Path, fuse: Fuse, wrong_check: bool = False, kind: str = "feature") -> World:
+def new_world(tmp: Path, fuse: Fuse, wrong_check: bool = False, kind: str = "feature",
+              talks: bool = False) -> World:
     """A world with one request filed, and the fuse on its GitHub, gate and agents."""
     world = World(Fixture(tmp / "repo"), tmp, feature=False)
-    world.hub.file(7, "Add cube", FORM.format(kind=kind))
+    body = FORM.format(kind=kind)
+    world.hub.file(7, "Add cube", body.replace("Volumes.", TALK) if talks else body)
     world.agents = Steady(wrong_check)
     for name in HUB_CALLS:
         setattr(world.hub, name, around(fuse, getattr(world.hub, name), name))
@@ -250,8 +263,17 @@ def new_world(tmp: Path, fuse: Fuse, wrong_check: bool = False, kind: str = "fea
 
 def owner(world: World, trunk_moves: bool) -> bool:
     """What the owner does when the factory has gone quiet: approve what is waiting,
-    once. With `trunk_moves`, something else lands on the trunk before Gate 1."""
+    once. With `trunk_moves`, something else lands on the trunk before Gate 1. One who
+    talks answers two rounds of questions, the second with its defaults, and then changes
+    the brief from the issue."""
     request = world.store.request("fix", 7)
+    if TALK in world.hub.issues[7]["body"]:
+        said = [body for _n, _at, body in world.hub.words]
+        due = ["1b", "defaults"][len(said):][:1] if request.state == st.R_QUESTIONS \
+            else ["Say more."] if request.state == st.R_BRIEF and len(said) == 2 else []
+        if due:
+            world.hub.say(7, due[0])
+            return True
     waiting = [decision.pr for decision in world.store.decisions()
                if decision.state == st.D_OPEN and decision.pr]
     if request.state == st.R_BRIEF:
@@ -483,7 +505,7 @@ def _dispatch_tasks(fn, tasks: list) -> list:
 
 
 def sweep(tmp: Path, fuse: Fuse, wanted_touches: list[str], **scenario) -> None:
-    world_kw = {k: v for k, v in scenario.items() if k == "wrong_check"}
+    world_kw = {k: v for k, v in scenario.items() if k in ("wrong_check", "talks")}
     drive_kw = {k: v for k, v in scenario.items() if k == "trunk_moves"}
     fuse.set()
     whole = new_world(tmp / "whole", fuse, **world_kw)
@@ -522,6 +544,10 @@ def test_a_decision_survives_a_stop_at_any_boundary(tmp_path, fuse):
 
 def test_a_sync_with_the_trunk_survives_a_stop_at_any_boundary(tmp_path, fuse):
     sweep(tmp_path, fuse, ["gate1", "gate2"], trunk_moves=True)
+
+
+def test_what_the_owner_says_survives_a_stop_at_any_boundary(tmp_path, fuse):
+    sweep(tmp_path, fuse, ["answer", "answer", "revision", "gate1", "gate2"], talks=True)
 
 
 def test_an_exploration_survives_a_stop_at_any_boundary(tmp_path, fuse):

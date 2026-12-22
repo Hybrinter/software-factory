@@ -73,7 +73,7 @@ class UpkeepSteps:
                     continue
                 key = f"owner-pr:{target.name}:{pull['number']}"
                 approved = hub.approved(pull["number"], pull["sha"], target.owners)
-                mark = f"{pull['sha']}:{int(approved)}"
+                mark = f"{pull['sha']}:{int(bool(approved))}"
                 if self.store.mark(key) == mark:
                     continue
                 verdict = self._gate(target, pull["number"])

@@ -124,7 +124,9 @@ class BuildSteps:
 
         start, restart_note = self.start_tree(feature, state)
         feedback = "\n\n".join(x for x in (restart_note, state.feedback) if x) or None
-        request = hub.issue_text(plan.request) if plan.request else None
+        # The request as the approved plan read it: the issue may have been edited since.
+        request = (self.draft_at(feature.target.name, state.slug).request
+                   or hub.issue_text(plan.request)) if plan.request else None
         prompt = builder_prompt(contract, plan, component.name, feature.brief, request, feedback)
         image = self._images(repo, contract, feature.tip)
         mounts = self.data_mounts(feature.target, contract)

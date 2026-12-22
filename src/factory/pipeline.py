@@ -4,12 +4,14 @@ These are the daemon's steps before Gate 1. Each step does one thing, usually on
 agent run, and saves where it got to, so the daemon can stop between any two:
 
     new       -> the planner reads the request and the repository and drafts a plan
+    questions -> an answer would change the plan, so the owner is asked on the issue
     drafting  -> the acceptance author writes one check per row; the daemon shows each
                  check fails on the trunk; a fresh planner session says what each check
                  asserts without seeing its row; a third compares that with the row
     brief     -> the brief pull request is open and waits for the owner: Gate 1
 
-A check that does not fail on the trunk, or that does not say what its row says, goes
+What the owner writes on the request's issue is heard in every one of these states, see
+`asking.py`. A check that does not fail on the trunk, or that does not say what its row says, goes
 back to its author. What is still different after that is stated in the brief.
 """
 
@@ -25,6 +27,7 @@ from pathlib import Path
 from factory import intake
 from factory import store as st
 from factory.agents import BUILDER_TOOLS
+from factory.asking import DECISION_LABEL
 from factory.brief import brief_path, plan_document, render_brief, staged_path
 from factory.config import RepoConfig, judge_job
 from factory.contract import Contract
@@ -49,11 +52,12 @@ MAX_FAILURES = 3  # agent runs in a row that gave nothing usable, before the own
 MAX_AUTHOR_ROUNDS = 2  # times a check goes back to its author
 MAX_CHECK_BYTES = 200_000
 ROWS_PER_AUTHOR = 3  # checks one author run writes when several can run at once
-DECISION_LABEL = "decision-needed"
+REVISED = "the owner changed the request while it was being planned"
+NO_TARGET = "The request does not say which target it is for."
 BRIEF_FOOTER = ("\n---\n\n**Gate 1.** Approve this pull request to accept the brief; the build "
-                "starts then. To change anything, including a default, reply with a comment "
-                "and the brief is revised. The gate has confirmed that this text is the plan "
-                "it will enforce.\n")
+                "starts then. To change anything, including a default, comment here or on "
+                "the request and the brief is revised. The gate has confirmed that this text is "
+                "the plan it will enforce.\n")
 
 
 def now_utc() -> str:
@@ -377,26 +381,41 @@ class RequestSteps:
             hub = self.sides(targets[0])[1]
             for issue in hub.open_requests():
                 request = intake.parse_request(issue)
-                if any(self.store.request(t.name, request.number) for t in targets):
+                known = next((r for t in targets
+                              if (r := self.store.request(t.name, request.number))), None)
+                if known is not None and known.state != st.R_STOPPED:
                     continue
                 named = [t for t in targets if t.name == request.target]
                 target = named[0] if named else targets[0] if len(targets) == 1 else None
                 owners = {o.lower() for t in ([target] if target else targets) for o in t.owners}
                 if request.author.lower() not in owners:
                     continue  # anyone can open an issue; only an owner can start work
+                if known is not None:
+                    if known.kind in intake.KINDS \
+                            and not (known.note or "").startswith(NO_TARGET):
+                        found |= self.resume(known, hub, issue)
+                        continue
+                    if target is None or request.kind not in intake.KINDS:
+                        continue  # it was refused as filed, and still would be
                 found = True
                 state = st.RequestState((target or targets[0]).name, request.number,
                                         intake.slug_for(request.title, request.number),
                                         request.kind)
                 if target is None:
-                    self.stop_request(state, "The request does not say which target it is for. "
-                                      "Name one of: " + ", ".join(t.name for t in targets) + ".")
+                    self.stop_request(state, f"{NO_TARGET} Edit it to name one of: "
+                                      + ", ".join(t.name for t in targets) + ".", again=False)
                 elif request.kind not in intake.KINDS:
-                    self.stop_request(state, f"`{request.kind}` is not a kind of request. The "
-                                      "factory takes: " + ", ".join(intake.KINDS) + ".")
+                    self.stop_request(state, f"`{request.kind}` is not a kind of request. Edit "
+                                      "it to name one of: " + ", ".join(intake.KINDS) + ".",
+                                      again=False)
                 else:
                     with self.store.atomic():
+                        if known is not None:
+                            self.store.drop_request(known)
+                            self.store.queue(state.target, "unlabel", state.issue,
+                                             DECISION_LABEL)
                         self.store.save_request(state)
+                        self.store.set_mark(self.heard_key(state), self.heard_mark("", request))
                         # For the status page, until there is a plan with a title.
                         self.store.set_mark(f"title:{state.target}/{state.slug}",
                                             request.title)
@@ -409,8 +428,11 @@ class RequestSteps:
         self._log(f"{time.strftime('%H:%M:%S')} {request.target}/{request.slug}: {text}")
         self.store.event(request.target, request.slug, None, text)
 
+    def draft_at(self, target: str, slug: str) -> Draft:
+        return Draft(self.state_root / "drafts" / target / slug / "draft.json")
+
     def draft(self, request: st.RequestState) -> Draft:
-        return Draft(self.state_root / "drafts" / request.target / request.slug / "draft.json")
+        return self.draft_at(request.target, request.slug)
 
     def tell_owner(self, request: st.RequestState, body: str, decision: bool = True) -> None:
         """Have a comment posted on the request issue. It is saved with whatever else
@@ -424,11 +446,17 @@ class RequestSteps:
             if decision:
                 self.store.queue(request.target, "label", request.issue, DECISION_LABEL)
 
-    def stop_request(self, request: st.RequestState, why: str) -> None:
+    def stop_request(self, request: st.RequestState, why: str, again: bool = True) -> None:
+        """Stop, and tell the owner why and, with `again`, how to start it again."""
         request.state, request.note = st.R_STOPPED, why
+        how = ""
+        if again and request.kind != "explore":
+            built = self.store.resume_state(request) == st.R_BUILDING
+            how = "\n\nComment `retry`" + ("" if built else ", or what to change,") \
+                + " to start it again."
         with self.store.atomic():
             self.store.save_request(request)
-            self.tell_owner(request, why)
+            self.tell_owner(request, why + how)
         self.note(request, f"stopped: {why[:300]}")
 
     def fail_request(self, request: st.RequestState, what: str) -> bool:
@@ -484,17 +512,23 @@ class RequestSteps:
         if issue is None:
             self.stop_request(request, "The request issue could not be read.")
             return True
-        if issue.get("state") == "closed":
-            request.state, request.note = st.R_STOPPED, "the request was closed"
-            self.store.save_request(request)
-            self.note(request, request.note)
+        if self.closed(request, issue):
             return True
         asked = intake.parse_request(issue)
         draft = self.draft(request)
-        if request.state == st.R_QUESTIONS and not draft.comments:
-            return self.await_answer(request, hub)
+        words, mark = self.new_words(request, hub, asked)
+        if words:
+            draft.revise(words)
+            draft.save()
+            if request.state == st.R_NEW:  # part of the request: there is no plan to revise
+                self.store.set_mark(self.heard_key(request), mark)
+            else:
+                request.note = REVISED
+                self.act_on_words(request, words, mark, "revision", "Revising the plan.")
         prompt = planner_prompt(contract, request.kind, asked.text(), previous=draft.previous,
-                                comments=draft.comments, problems=draft.problems or None,
+                                said=[body for _at, body in draft.said],
+                                comments="\n\n".join(body for _at, body in draft.comments),
+                                problems=draft.problems or None,
                                 attempted=draft.attempted,
                                 others=self.other_plans(request) or None)
         scratch = Path(tempfile.mkdtemp(prefix="factory-plan-"))
@@ -522,61 +556,19 @@ class RequestSteps:
             self.stop_request(request, "The planner says this request cannot be done here: "
                               + str(answer.get("reason", ""))[:2000])
             return True
-        if answer["outcome"] == "questions":
-            plan = normalise(answer)
-            lines = [f"{n}. {q['question']}" + (f" Options: {'; '.join(q['options'])}."
-                                               if q["options"] else "")
-                     + (f" If you have no view, the default would be: {q['default']}."
-                        if q["default"] else "")
-                     for n, q in enumerate(plan["questions"], 1)]
-            if not lines:
-                return self.fail_request(request, "The planner asked to ask questions and "
-                                         "gave none.")
-            draft.previous, draft.problems, draft.attempted = plan, [], None
-            draft.save()
-            with self.store.atomic():
-                self.tell_owner(
-                    request, "Before a brief can be written, the planner needs to know:\n\n"
-                    + "\n".join(lines) + "\n\n" + str(answer.get("reason", ""))
-                    + "\n\nReply here and the brief follows.")
-                # Anything the owner writes from now on is the answer.
-                request.state, request.seen, request.failures = st.R_QUESTIONS, self.now(), 0
-                request.note = "the planner asked the owner"
-                self.store.save_request(request)
-            self.note(request, f"the planner asked {len(lines)} question(s)")
-            return True
-
         plan = normalise(answer)
         problems = check_draft(plan, request.kind, contract, set(workshop.repo.files(tip)))
         if problems:
             draft.problems, draft.attempted = problems, plan
             draft.save()
             return self.fail_request(request, "The plan has problems: " + " ".join(problems))
-        draft.adopt(plan)
+        draft.adopt(plan, asked.text())
         draft.save()
         request.state, request.failures = st.R_DRAFTING, 0
         request.note = (f"planned: {len(plan['components'])} component(s), "
                         f"{len(plan['rows'])} row(s)")
         self.store.save_request(request)
         self.note(request, request.note)
-        return True
-
-    def await_answer(self, request: st.RequestState, hub) -> bool:
-        """The planner asked; nothing moves until the owner replies on the issue."""
-        owners = self.config.target(request.target).owners
-        words = hub.owner_words(request.issue, request.seen, owners)
-        if not words:
-            return False
-        draft = self.draft(request)
-        draft.comments = "\n\n".join(body for _at, body in words)
-        draft.save()
-        request.seen = max(at for at, _body in words)
-        with self.store.atomic():
-            self.store.save_request(request)
-            self.store.touch(request.target, request.slug, "answer",
-                             f"#{request.issue}@{request.seen}")
-            self.store.queue(request.target, "unlabel", request.issue, DECISION_LABEL)
-        self.note(request, "the owner answered the planner's questions")
         return True
 
     # -- drafting -------------------------------------------------------------------
@@ -604,8 +596,23 @@ class RequestSteps:
                    replan=replan)
 
     def draft_step(self, request: st.RequestState) -> bool:
-        if self.draft(request).plan is None:
+        draft = self.draft(request)
+        if draft.plan is None:
             return self.plan_step(request)
+        _workshop, hub = self.sides(self.config.target(request.target))
+        issue = hub.issue(request.issue)
+        if issue is not None:
+            if self.closed(request, issue):
+                return True
+            words, mark = self.new_words(request, hub, intake.parse_request(issue))
+            if words:
+                draft.revise(words)
+                draft.save()
+                request.note = REVISED
+                self.act_on_words(request, words, mark, "revision", "Revising the plan.")
+                return True
+        if draft.unanswered():
+            return self.ask(request, draft)
         job = self.request_job(request)
         if job is None:
             return True
@@ -693,24 +700,35 @@ class RequestSteps:
             self.store.save_request(request)
             self.note(request, request.note)
             return True
-        words = hub.owner_words(request.brief_pr, request.seen, target.owners)
-        if words:
+        issue = hub.issue(request.issue)
+        if issue is not None and self.closed(request, issue):
+            return True
+        on_brief = hub.owner_words(request.brief_pr, request.seen, target.owners)
+        on_issue, mark = self.new_words(request, hub, intake.parse_request(issue)) \
+            if issue is not None else ([], "")
+        words = sorted([*on_brief, *on_issue])
+        approved = hub.approved(request.brief_pr, request.head, target.owners)
+        if words and not (approved and words[-1][0] <= approved):  # the last word counts
             draft = self.draft(request)
-            if draft.plan is not None:  # None when this step ran before and was cut off
-                draft.previous, draft.plan = draft.plan, None
-            draft.comments = "\n\n".join(body for _at, body in words)
+            draft.revise(words)
             draft.save()
             request.state, request.revisions = st.R_DRAFTING, request.revisions + 1
-            request.seen = max(at for at, _body in words)
             request.note = "the owner asked for changes to the brief"
+            if on_brief:
+                request.seen = on_brief[-1][0]
+            if on_issue:
+                self.act_on_words(request, on_issue, mark, "revision", "Revising the brief.")
+                return True
             with self.store.atomic():
                 self.store.save_request(request)
                 self.store.touch(request.target, request.slug, "revision",
                                  f"#{request.brief_pr}@{request.seen}")
             self.note(request, request.note)
             return True
-        if not hub.approved(request.brief_pr, request.head, target.owners):
+        if not approved:
             return False
+        if on_issue:  # written before the approval, which settles it
+            self.store.set_mark(self.heard_key(request), mark)
         verdict = self._gate(target, request.brief_pr)
         if verdict.get("state") == "green" and verdict.get("merged"):
             return self.brief_merged(request)

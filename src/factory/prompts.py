@@ -156,7 +156,7 @@ _STRINGS = {"type": "array", "items": {"type": "string"}}
 PLAN_SCHEMA = {
     "type": "object",
     "properties": {
-        "outcome": {"type": "string", "enum": ["plan", "questions", "decline"]},
+        "outcome": {"type": "string", "enum": ["plan", "decline"]},
         "reason": {"type": "string"},
         "title": {"type": "string"},
         "summary": {"type": "string"},
@@ -164,8 +164,9 @@ PLAN_SCHEMA = {
         "questions": {"type": "array", "items": {
             "type": "object",
             "properties": {"question": {"type": "string"}, "options": _STRINGS,
-                           "default": {"type": "string"}},
-            "required": ["question", "default"]}},
+                           "default": {"type": "string"},
+                           "blocking": {"type": "boolean"}},
+            "required": ["question", "options", "default", "blocking"]}},
         "assumptions": _STRINGS,
         "rows": {"type": "array", "items": {
             "type": "object",
@@ -213,10 +214,12 @@ def _checks(contract: Contract, behavioural_only: bool = False) -> str:
 
 
 def planner_prompt(contract: Contract, kind: str, request: str, *, previous: dict | None = None,
-                   comments: str | None = None, problems: list[str] | None = None,
-                   attempted: dict | None = None, others: list[str] | None = None) -> str:
-    """`request` is the issue as its author wrote it. On a revision, `previous` is the
-    last draft and `comments` what the owner said about it. `problems` are what the
+                   said: list[str] | None = None, comments: str = "",
+                   problems: list[str] | None = None, attempted: dict | None = None,
+                   others: list[str] | None = None) -> str:
+    """`request` is the issue as its author wrote it. `said` is what the owner has written
+    since that an earlier draft took into account, and `comments` what none has yet; on a
+    revision, `previous` is the draft they were about. `problems` are what the
     factory found wrong with the last answer, which is `attempted`. `others` describes
     features in progress."""
     protected = _list([*contract.protected, ".factory/**", ".github/**", "specs/**", "CODEOWNERS"])
@@ -306,20 +309,28 @@ def planner_prompt(contract: Contract, kind: str, request: str, *, previous: dic
             "- Say in `summary` which data the analysis uses and what it will not settle.")
     parts.append(
         "## Questions and defaults\n\nIf the request leaves a choice open, do not stop: pick a "
-        "sensible default, plan on it, and list the choice in `questions` with its options and "
-        "the default you took. At most five. The owner can change one by replying. Record "
-        "smaller choices in `assumptions`.\n\nUse `outcome: questions`, with the questions "
-        "alone, only if you cannot choose a default without guessing what the request is for. "
-        "Use `outcome: decline`, with a `reason`, if the request cannot be done in this "
-        "repository at all.")
+        "sensible default, plan all of the work on it, and list the choice in `questions` with "
+        "its `options` in a few words each and the `default` you took, which is one of them. At "
+        "most five. Set `blocking` to true if another answer would change an acceptance row or "
+        "an interface: the owner is then asked before any check is written. The owner sees the "
+        "others in the brief and can change one there. Settle what the repository can tell you "
+        "by reading it, record smaller choices in `assumptions`, and do not ask again what the "
+        "owner has answered.\n\nUse `outcome: decline`, with a `reason`, if the request cannot "
+        "be done in this repository at all.")
     if others:
         parts.append("## Other work in progress\n\nThese features are being built now. If this "
                      "request must change the same files, say so in `blast_radius.notes`.\n\n"
                      + "\n".join(f"- {line}" for line in others))
+    if said:
+        parts.append("## What the owner has said since\n\nOldest first. It overrides the request "
+                     "where they differ.\n\n<said>\n" + "\n\n".join(said) + "\n</said>")
+    if comments and previous is None:
+        parts.append("## What the owner has added\n\nIt overrides the request where they "
+                     "differ.\n\n<comments>\n" + comments.strip() + "\n</comments>")
     if previous is not None:
         parts.append(
             "## Your previous draft\n\n```json\n" + json.dumps(previous, indent=1) + "\n```\n\n"
-            "## What the owner said about it\n\n<comments>\n" + (comments or "").strip()
+            "## What the owner said about it\n\n<comments>\n" + comments.strip()
             + "\n</comments>\n\nRevise the draft to answer the comments. For every row the "
             "comments do not affect, keep its `id`, `statement`, `threshold`, `check` and "
             "`final` exactly as they are: an unchanged row keeps the check already written "

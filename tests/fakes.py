@@ -49,6 +49,7 @@ class FakeHub:
         self.labels: list[tuple[int, str]] = []
         self.issues: dict[int, dict] = {}
         self.approvals: dict[int, str] = {}  # the commit the owner approved on each pull
+        self.approved_at: dict[int, str] = {}  # when; if not here, just now
         self.words: list[tuple[int, str, str]] = []  # what the owner wrote: number, time, text
         self.clock = 0
         self.pinned: int | None = None
@@ -79,7 +80,7 @@ class FakeHub:
                 "head": self.heads.get(number, ""), "body": self.bodies.get(number, "")}
 
     def approved(self, number, sha, owners):
-        return self.approvals.get(number) == sha
+        return self.approved_at.get(number, "9999") if self.approvals.get(number) == sha else None
 
     def owner_words(self, number, since, owners):
         return sorted((at, body) for n, at, body in self.words if n == number
@@ -142,7 +143,10 @@ class FakeHub:
         return number
 
     def close_issue(self, number):
-        self.issues[number]["state"] = "closed"
+        if number in self.pulls:  # GitHub closes both with the same call
+            self.closed.add(number)
+        else:
+            self.issues[number]["state"] = "closed"
 
     # -- what a test does as the owner, or reads ------------------------------------
     def file(self, number, title, body, author="owner", labels=("factory-request",)):
@@ -364,6 +368,7 @@ class World:
 
     def approve(self, number: int) -> None:
         """The owner approves a pull request as it stands now."""
+        self.hub.approved_at[number] = self.hub.tick()
         self.hub.approvals[number] = self.fx.repo.commit(f"refs/heads/{self.hub.pulls[number][0]}")
 
     def commit(self, branch: str, files: dict, message: str = "change") -> str:

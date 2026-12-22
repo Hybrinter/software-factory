@@ -80,10 +80,7 @@ class ExploreSteps:
         if issue is None:
             self.stop_request(request, "The request issue could not be read.")
             return True
-        if issue.get("state") == "closed":
-            request.state, request.note = st.R_STOPPED, "the request was closed"
-            self.store.save_request(request)
-            self.note(request, request.note)
+        if self.closed(request, issue):
             return True
         asked = intake.parse_request(issue)
         branch = target.work_branch(request.slug, "explore")

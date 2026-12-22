@@ -264,23 +264,6 @@ def test_the_owners_comment_on_the_brief_revises_it_and_keeps_unchanged_checks(w
     assert world.read(f"feat/{SLUG}", "tests/acceptance/test_c2.sh") == C2
 
 
-def test_a_planner_that_cannot_choose_asks_and_waits(world):
-    world.agents.tasks["plan"].insert(0, {
-        "outcome": "questions", "reason": "The answer changes the interface.",
-        "questions": [{"question": "Integers only?", "options": ["yes", "no"], "default": "yes"}]})
-    world.run()
-    assert request(world).state == st.R_QUESTIONS
-    assert "Integers only? Options: yes; no." in world.hub.said(7)
-    assert (7, "decision-needed") in world.hub.labels
-    world.run()
-    assert len(world.agents.calls("plan")) == 1  # it waits; it does not ask again
-    world.hub.say(7, "Integers only, yes.")
-    world.run()
-    assert request(world).state == st.R_BRIEF
-    assert "Integers only, yes." in world.agents.calls("plan")[1]["prompt"]
-    assert touches(world) == ["answer"] and (7, "decision-needed") not in world.hub.labels
-
-
 def test_a_plan_the_gate_would_refuse_goes_back_to_the_planner_with_the_reasons(world):
     bad = {**PLAN, "rows": [{**ROW_C1, "final": "src/calc/test_c1.sh", "check": "lint"}]}
     world.agents.tasks["plan"].insert(0, bad)

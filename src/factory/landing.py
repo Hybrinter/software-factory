@@ -125,7 +125,7 @@ class LandingSteps:
         # The gate runs every check, so it is called only when something changed: a new
         # commit, or the owner's approval of this one.
         approved = hub.approved(request.acceptance_pr, tip, target.owners)
-        mark = f"{tip}:{int(approved)}"
+        mark = f"{tip}:{int(bool(approved))}"
         if request.head == mark:
             return False
         first = request.head is None

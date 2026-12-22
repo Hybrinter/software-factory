@@ -5,8 +5,8 @@ body:
   - type: markdown
     attributes:
       value: >
-        The planner reads this and replies with a brief: a pull request you approve or
-        comment on. Nothing is built before you approve it. Only requests filed by an
+        The planner reads this, asks here if an answer would change the plan, and opens a
+        brief: a pull request you approve. Comment here or there to change it. Nothing is built before you approve it. Only requests filed by an
         owner of the target are taken on.
   - type: textarea
     id: what

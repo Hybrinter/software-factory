@@ -13,6 +13,7 @@ import os
 import re
 from pathlib import Path
 
+from factory.asking import MAX_OPTIONS
 from factory.contract import Contract
 from factory.globs import GlobError, compile_glob, matches_any
 from factory.plan import (
@@ -48,7 +49,8 @@ def normalise(raw: dict) -> dict:
         "interfaces": str(raw.get("interfaces", "")).strip(),
         "questions": [
             {"question": str(q.get("question", "")).strip(),
-             "options": _strings(q.get("options")), "default": str(q.get("default", "")).strip()}
+             "options": _strings(q.get("options")), "default": str(q.get("default", "")).strip(),
+             "blocking": q.get("blocking") is True}
             for q in raw.get("questions") or [] if isinstance(q, dict)],
         "assumptions": _strings(raw.get("assumptions")),
         "rows": [
@@ -111,6 +113,9 @@ def check_draft(draft: dict, kind: str, contract: Contract, existing: set[str]) 
     for question in draft["questions"]:
         if not question["question"] or not question["default"]:
             problems.append("Every question needs its text and the default you took.")
+        if len(question["options"]) > MAX_OPTIONS:
+            problems.append(f"A question has {len(question['options'])} options; at most "
+                            f"{MAX_OPTIONS}.")
 
     components = draft["components"]
     names = [c["name"] for c in components]
@@ -265,6 +270,7 @@ def draft_from_plan(plan: Plan) -> dict:
         "interfaces": plan.interfaces.strip(),
         "questions": [{"question": q.question, "options": list(q.options),
                        "default": q.default} for q in plan.questions],
+        "answers": [{"question": a.question, "answer": a.answer} for a in plan.answers],
         "assumptions": list(plan.assumptions),
         "rows": [{"id": a.row, "statement": a.statement, "kind": a.kind,
                   "threshold": a.threshold, "source": a.source, "component": a.component,
@@ -299,24 +305,29 @@ def unchanged_rows(old: dict | None, new: dict) -> set[str]:
 class Draft:
     """A request's work in progress before Gate 1, kept on disk between steps.
 
-    `plan` is the planner's checked draft. While it is being revised, `previous` is the
-    draft the owner commented on and `comments` what they said; `attempted` is an answer
-    the factory could not use, with the reasons in `problems`. For each row, `checks`
-    holds the text of its acceptance check, `authors` the vendor's harness that wrote it,
-    `preflight` whether that check fails on the trunk as it must, `asserts` the
-    back-translation and `verdicts` the comparison. A row with a check that was rejected
-    has the old text in `rejected` and the reason in `feedback`."""
+    `plan` is the planner's checked draft and `request` the text it was planned from. While
+    it is being revised, `previous` is the draft the owner commented on; `attempted` is an
+    answer the factory could not use, with the reasons in `problems`. `comments` is what the
+    owner has written that no plan takes into account yet, and `said` what earlier plans
+    did, each as [time, text]. `asking` is the questions as they were last put to the owner,
+    `asked` the text of every one the owner has replied to and `answers` the replies, for
+    the brief. For each row, `checks` holds the text of its acceptance check, `authors` the
+    vendor's harness that wrote it, `preflight` whether that check fails on the trunk as it
+    must, `asserts` the back-translation and `verdicts` the comparison. A row with a check
+    that was rejected has the old text in `rejected` and the reason in `feedback`."""
 
-    FIELDS = {"plan": None, "previous": None, "comments": None, "problems": [],
-              "attempted": None, "checks": {}, "authors": {},
-              "rejected": {}, "feedback": {}, "rounds": {}, "preflight": {}, "asserts": {},
-              "verdicts": {}, "gaps": {}}
+    FIELDS = {"plan": None, "request": None, "previous": None, "comments": [], "said": [],
+              "asking": [], "asked": [], "answers": [], "problems": [], "attempted": None,
+              "checks": {}, "authors": {}, "rejected": {}, "feedback": {}, "rounds": {},
+              "preflight": {}, "asserts": {}, "verdicts": {}, "gaps": {}}
 
     def __init__(self, path: Path) -> None:
         self.path = path
         data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         for key, default in self.FIELDS.items():
             setattr(self, key, data.get(key, json.loads(json.dumps(default))))
+        if not isinstance(self.comments, list):  # as drafts were kept before `said`
+            self.comments = [["", self.comments]] if self.comments else []
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -338,7 +349,28 @@ class Draft:
         for store in (self.authors, self.preflight, self.asserts, self.verdicts, self.gaps):
             store.pop(row, None)
 
-    def adopt(self, plan: dict) -> None:
+    def revise(self, words: list[tuple[str, str]]) -> None:
+        """Have the planner plan again with what the owner wrote. Safe to repeat."""
+        if self.plan is not None:
+            self.previous, self.plan = self.plan, None
+        self.comments += [[at, body] for at, body in words if [at, body] not in self.comments]
+
+    def settle(self, word: tuple[str, str]) -> None:
+        """Keep something the owner wrote that the plan already agrees with."""
+        if list(word) not in self.said:
+            self.said.append(list(word))
+
+    def answer(self, question: str, answer: str) -> None:
+        self.answers = [a for a in self.answers if a["question"] != question]
+        self.answers.append({"question": question, "answer": answer})
+
+    def unanswered(self) -> list[dict]:
+        """The questions the owner has to settle before checks are written. Each is put to
+        them once, whatever the planner marks later."""
+        return [q for q in (self.plan or {}).get("questions", [])
+                if q.get("blocking") and q["question"] not in self.asked]
+
+    def adopt(self, plan: dict, request: str | None = None) -> None:
         """Take a new plan. Rows that did not change keep their checks."""
         same = unchanged_rows(self.plan or self.previous or self.attempted, plan)
         for row in list(self.checks):
@@ -348,12 +380,18 @@ class Draft:
             for row in list(store):
                 if row not in same:
                     store.pop(row)
-        self.plan, self.previous, self.comments = plan, None, None
+        self.plan, self.previous, self.request = plan, None, request
+        self.said, self.comments = self.said + self.comments, []
         self.problems, self.attempted = [], None
 
     def with_translations(self) -> dict:
-        """The plan with each row's back-translation and known gap filled in."""
+        """The plan with each row's back-translation and known gap filled in, and the
+        questions the owner answered told apart from the defaults."""
         plan = json.loads(json.dumps(self.plan))
+        if self.answers:
+            settled = {a["question"] for a in self.answers}
+            plan["answers"] = self.answers
+            plan["questions"] = [q for q in plan["questions"] if q["question"] not in settled]
         for row in plan["rows"]:
             row["asserts"] = self.asserts.get(row["id"], "")
             if self.gaps.get(row["id"]):

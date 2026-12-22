@@ -246,10 +246,11 @@ class Hub:
         return {"state": data["state"], "merged": bool(data.get("merged")),
                 "head": data["head"]["sha"], "body": data.get("body") or ""}
 
-    def approved(self, number: int, sha: str, owners) -> bool:
-        """Whether an owner's latest review approves exactly this commit."""
-        approving = {login.lower() for login in self.client.approving_logins(number, sha)}
-        return bool(approving & {owner.lower() for owner in owners})
+    def approved(self, number: int, sha: str, owners) -> str | None:
+        """When an owner approved exactly this commit, if their latest review does."""
+        names = {owner.lower() for owner in owners}
+        return max((at for login, at in self.client.approving_logins(number, sha).items()
+                    if login.lower() in names), default=None)
 
     def owner_words(self, number: int, since: str | None, owners) -> list[tuple[str, str]]:
         """What the owners wrote on an issue or pull request after `since`, oldest first,

@@ -89,6 +89,10 @@ def render_brief(plan: Plan) -> str:
         lines += [f"| {j.row} | {_cell(j.statement)} |" for j in plan.judgements]
         lines.append("")
 
+    if plan.answers:
+        lines += ["## Your answers", ""]
+        lines += [f"- {_cell(a.question)} **{_cell(a.answer).rstrip('.')}.**"
+                  for a in plan.answers] + [""]
     if plan.questions:
         lines += ["## Questions, and the defaults taken", "",
                   "The plan below assumes each default. Reply on this pull request to change one.",
@@ -145,6 +149,9 @@ def plan_document(draft: dict, slug: str, request: int | None, kind: str,
         document["questions"] = [
             {"question": str(q["question"]), "options": [str(o) for o in q.get("options", [])],
              "default": str(q["default"])} for q in draft["questions"]]
+    if draft.get("answers"):
+        document["answers"] = [{"question": str(a["question"]), "answer": str(a["answer"])}
+                               for a in draft["answers"]]
     if draft.get("assumptions"):
         document["assumptions"] = [str(a) for a in draft["assumptions"]]
     rows = draft.get("rows") or []
