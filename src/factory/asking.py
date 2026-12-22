@@ -31,13 +31,15 @@ def _plain(text: str) -> str:
     return " ".join(text.lower().split()).rstrip(".")
 
 
+def match_option(text: str, options: list[str]) -> int | None:
+    return next((n for n, option in enumerate(options) if _plain(option) == _plain(text)), None)
+
+
 def options_of(question: dict) -> tuple[list[str], int]:
     """A question's options, and which of them is the default."""
     options = list(question["options"])
-    for index, option in enumerate(options):
-        if _plain(option) == _plain(question["default"]):
-            return options, index
-    return [question["default"], *options], 0
+    default = match_option(question["default"], options)
+    return (options, default) if default is not None else ([question["default"], *options], 0)
 
 
 def question_list(questions: list[dict]) -> str:
@@ -49,6 +51,9 @@ def question_list(questions: list[dict]) -> str:
                   + (" **(default)**" if index == default else "")
                   for index, (letter, option) in enumerate(
                       zip(ascii_lowercase, options, strict=False))]
+        # Where two planners differed, what each chose and why.
+        lines += [f"   - {who} chose {ascii_lowercase[option]}: {why}"
+                  for who, option, why in question.get("views", [])]
     return "\n".join(lines)
 
 
@@ -164,7 +169,8 @@ class AskingSteps:
             if questions and said:
                 draft.answer(" / ".join(q["question"] for q in questions), "\n\n".join(said))
             draft.revise([(words[-1][0], "You asked:\n\n" + question_list(questions)
-                           + "\n\nThe owner wrote:\n\n" + "\n\n".join(texts))])
+                           + "\n\nThe owner wrote:\n\n" + "\n\n".join(texts))],
+                         answering=True)
             reply = "Revising the plan."
         else:
             stands, lines = True, []
@@ -179,7 +185,7 @@ class AskingSteps:
             if stands:
                 draft.settle(entry)
             else:
-                draft.revise([entry])
+                draft.revise([entry], answering=True)
                 reply += " Revising the plan."
         draft.asked += [q["question"] for q in questions if q["question"] not in draft.asked]
         draft.save()

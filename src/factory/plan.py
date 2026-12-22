@@ -100,7 +100,7 @@ class Question:
 
 @dataclass(frozen=True)
 class Answer:
-    """What the owner replied when a question was put to them before the brief."""
+    """A question that was settled before the brief, and how."""
 
     question: str
     answer: str
@@ -129,6 +129,7 @@ class Plan:
     interfaces: str = ""  # names and signatures, so a check can be written without the code
     questions: tuple[Question, ...] = ()
     answers: tuple[Answer, ...] = ()
+    settled: tuple[Answer, ...] = ()  # points two planners first differed on, then agreed
     assumptions: tuple[str, ...] = ()
     blast: Blast = Blast()
     judgements: tuple[Judgement, ...] = ()
@@ -214,12 +215,13 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
         reader.done()
     if len(questions) > MAX_QUESTIONS:
         problems.append(f"plan.yaml.questions: at most {MAX_QUESTIONS}")
-    answers: list[Answer] = []
-    for index, item in enumerate(top.take("answers", list, [])):
-        reader = _Reader(item, f"answers[{index}]", problems)
-        answers.append(Answer(question=str(reader.take("question", str, "", required=True)),
-                              answer=str(reader.take("answer", str, "", required=True))))
-        reader.done()
+    replies: dict[str, list[Answer]] = {"answers": [], "settled": []}
+    for key, found in replies.items():
+        for index, item in enumerate(top.take(key, list, [])):
+            reader = _Reader(item, f"{key}[{index}]", problems)
+            found.append(Answer(question=str(reader.take("question", str, "", required=True)),
+                                answer=str(reader.take("answer", str, "", required=True))))
+            reader.done()
 
     components: list[Component] = []
     for index, item in enumerate(top.take("components", list, [], required=True)):
@@ -357,7 +359,8 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
         summary=summary,
         interfaces=interfaces,
         questions=tuple(questions),
-        answers=tuple(answers),
+        answers=tuple(replies["answers"]),
+        settled=tuple(replies["settled"]),
         assumptions=assumptions,
         blast=shown,
         judgements=tuple(judgements),

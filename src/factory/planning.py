@@ -271,6 +271,7 @@ def draft_from_plan(plan: Plan) -> dict:
         "questions": [{"question": q.question, "options": list(q.options),
                        "default": q.default} for q in plan.questions],
         "answers": [{"question": a.question, "answer": a.answer} for a in plan.answers],
+        "settled": [{"question": a.question, "answer": a.answer} for a in plan.settled],
         "assumptions": list(plan.assumptions),
         "rows": [{"id": a.row, "statement": a.statement, "kind": a.kind,
                   "threshold": a.threshold, "source": a.source, "component": a.component,
@@ -309,17 +310,18 @@ class Draft:
     it is being revised, `previous` is the draft the owner commented on; `attempted` is an
     answer the factory could not use, with the reasons in `problems`. `comments` is what the
     owner has written that no plan takes into account yet, and `said` what earlier plans
-    did, each as [time, text]. `asking` is the questions as they were last put to the owner,
-    `asked` the text of every one the owner has replied to and `answers` the replies, for
-    the brief. For each row, `checks` holds the text of its acceptance check, `authors` the
+    did, each as [time, text]. `council` is how far a second planner has got and what was
+    settled with it; see `council.py`. `asking` is the questions as they were last put to
+    the owner, `asked` the text of every one they have replied to and `answers` the replies,
+    for the brief. For each row, `checks` holds the text of its acceptance check, `authors` the
     vendor's harness that wrote it, `preflight` whether that check fails on the trunk as it
     must, `asserts` the back-translation and `verdicts` the comparison. A row with a check
     that was rejected has the old text in `rejected` and the reason in `feedback`."""
 
     FIELDS = {"plan": None, "request": None, "previous": None, "comments": [], "said": [],
-              "asking": [], "asked": [], "answers": [], "problems": [], "attempted": None,
-              "checks": {}, "authors": {}, "rejected": {}, "feedback": {}, "rounds": {},
-              "preflight": {}, "asserts": {}, "verdicts": {}, "gaps": {}}
+              "council": None, "asking": [], "asked": [], "answers": [], "problems": [],
+              "attempted": None, "checks": {}, "authors": {}, "rejected": {}, "feedback": {},
+              "rounds": {}, "preflight": {}, "asserts": {}, "verdicts": {}, "gaps": {}}
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -349,8 +351,12 @@ class Draft:
         for store in (self.authors, self.preflight, self.asserts, self.verdicts, self.gaps):
             store.pop(row, None)
 
-    def revise(self, words: list[tuple[str, str]]) -> None:
-        """Have the planner plan again with what the owner wrote. Safe to repeat."""
+    def revise(self, words: list[tuple[str, str]], answering: bool = False) -> None:
+        """Have the planner plan again with what the owner wrote. Safe to repeat. Unless it
+        answers a question, what a second planner had settled may no longer hold: a council
+        that is over is not called again, and one that is not starts again."""
+        if self.council is not None and not answering:
+            self.council = {"stage": "off"} if self.council["stage"] in ("off", "done") else None
         if self.plan is not None:
             self.previous, self.plan = self.plan, None
         self.comments += [[at, body] for at, body in words if [at, body] not in self.comments]
@@ -392,6 +398,8 @@ class Draft:
             settled = {a["question"] for a in self.answers}
             plan["answers"] = self.answers
             plan["questions"] = [q for q in plan["questions"] if q["question"] not in settled]
+        if self.council and self.council.get("settled"):
+            plan["settled"] = self.council["settled"]
         for row in plan["rows"]:
             row["asserts"] = self.asserts.get(row["id"], "")
             if self.gaps.get(row["id"]):

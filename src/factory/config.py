@@ -78,6 +78,8 @@ DEFAULT_ROUTES = {
     # The planner writes the brief, compares each row with what its check asserts, and
     # writes decisions.
     "plan": Route("claude", ("claude-opus-5-6",)),
+    # The second planner a larger request gets, from another vendor than the first.
+    "council": Route("agy", ("gemini-4-neon-high",)),
     "compare": Route("claude", ("claude-opus-5-6",)),
     "decide": Route("claude", ("claude-opus-5-6",)),
     # An `explore` request: one agent on a scratch branch that never merges.
@@ -98,6 +100,9 @@ def check_independence(routes: dict[str, Route]) -> None:
     """Refuse a table in which a vendor would judge its own work."""
     problems = [f"{job}: unknown harness '{route.harness}'" for job, route in routes.items()
                 if route.harness not in HARNESSES]
+    if "council" in routes and "plan" in routes \
+            and routes["council"].harness == routes["plan"].harness:
+        problems.append("council and plan are the same vendor: the second planner must be another")
     for job, route in routes.items():
         if not job.startswith("build."):
             continue

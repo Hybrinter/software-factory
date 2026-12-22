@@ -88,6 +88,15 @@ the shared part.
    interface is asked on the request's issue before any check is written, and waits for you
    however long that takes. Reply `1b 2a`, in words, or `defaults`; if you keep the defaults the
    draft stands and no agent runs. The other questions go into the brief.
+   **Larger work gets a second planner.** Code asks for one when the plan has three questions,
+   seven rows or four components, is an analysis, or needs a new dependency or a changed test;
+   the request's `Council` field overrides it. The second planner is from another vendor and
+   plans without seeing the first plan. It then lists what it would build differently, and must
+   account for every difference code finds between the two. The planner answers each point and
+   revises its plan, and the second chooses once more on what is still open: two to four runs in
+   all. They agree when both chose the same option on every point; no model judges that. What
+   stays open is asked on the issue with both reasons. You approve the brief either way, and it
+   lists what the two settled between them.
 3. **Acceptance checks.** A model from the vendor that will not build the component writes one
    executable check per acceptance row, in the repository's own test framework, working from
    the table and not from any code.
@@ -571,6 +580,7 @@ builder, and Opus 5.6 writes the checks for what it builds and reviews it.
 | Job | Default model | If that fails or runs out |
 | --- | --- | --- |
 | Planning, brief, back-translation, decisions | Claude Opus 5.6 | Planning waits; building continues |
+| The second planner of larger work | Gemini 4 Neon | Waits for Google's window |
 | Building a `routine` component (**the default**) | Claude Sonnet 5.6, medium effort | Second and third attempts Opus 5.6 |
 | Its acceptance checks and its review | Gemini 4 Neon | Waits for Google's window |
 | Building a `core` component | Gemini Helium | Second attempt Helium, third Gemini 4 Neon |

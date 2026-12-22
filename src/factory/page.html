@@ -235,7 +235,7 @@ const SAID = {spin: 'Running', run: 'Running', ok: 'Done', bad: 'Failed', you: '
 const ic = (k, c = '') => `<svg class="i ${c} ${k === 'spin' ? 'spin' : ''}" viewBox="0 0 24 24" ${SAID[k] ? `role="img" aria-label="${SAID[k]}"` : 'aria-hidden="true"'}>${ICONS[k] || ICONS.none}</svg>`;
 const vendor = run => run ? ic(run.harness, 'v') : '';
 const WAIT = {vendor: 'vendor', gate: 'slot', slot: 'slot', retry: 'slot'};
-const STAGE = {plan: 'Plan', acceptance: 'Checks', translate: 'Read back', compare: 'Compare', build: 'Build',
+const STAGE = {plan: 'Plan', council: 'Council', acceptance: 'Checks', translate: 'Read back', compare: 'Compare', build: 'Build',
   review: 'Review', gate: 'Gate', merge: 'Merge', explore: 'Explore', onboard: 'Onboard', decide: 'Decide',
   condense: 'Condense', proof: 'Try checks', nightly: 'Nightly', work: 'Working', you: 'Owner'};
 const CAUSE = {check_wrong: 'Wrong check', blocked: 'Blocked', exhausted: 'Attempts spent', blocked_twice: 'Blocked twice',
@@ -451,15 +451,18 @@ function card(f) {
     ${f.components.length ? `<div class="tb" data-table="${esc(key(f))}"><div class="g cols"><span class="c0"></span><span class="c0"></span><span class="c0"></span>${COLUMNS.map((c, i) => `<span class="c${i + 1}">${STAGE[c]}</span>`).join('')}</div>${table(f)}</div>` : ''}</section>`;
 }
 // Planning told the same way as building: a new line after something was sent back. A stage
-// done for each vendor's builders is two jobs side by side, and one cell.
+// done for each vendor's builders is two jobs side by side, and one cell. A council and the
+// plan it ends in are one cell too.
 const PLANNING = ['plan', 'acceptance', 'translate', 'compare'];
 function planCells(f) {
   const rounds = [];
   let a = null;
   for (const r of f.planning) {
-    const later = a && PLANNING.some((k, i) => a[k] && i > PLANNING.indexOf(r.stage));
-    if (!a || later || (a[r.stage] || []).some(x => x.job === r.job || failedRun(x))) rounds.push(a = {});
-    (a[r.stage] ||= []).push(r);
+    const cell = r.stage === 'council' ? 'plan' : r.stage;
+    const later = a && PLANNING.some((k, i) => a[k] && i > PLANNING.indexOf(cell)), before = a && a[cell] || [];
+    const met = cell === 'plan' && (cell !== r.stage || before.some(x => x.stage === 'council'));
+    if (!a || later || before.some(x => !met && x.job === r.job || failedRun(x))) rounds.push(a = {});
+    (a[cell] ||= []).push(r);
   }
   return rounds.map((a, i) => PLANNING.map(k => {
     const l = a[k];

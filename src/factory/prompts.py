@@ -195,6 +195,26 @@ PLAN_SCHEMA = {
     },
     "required": ["outcome"],
 }
+_CHOICES = {"type": "array", "items": {
+    "type": "object",
+    "properties": {"id": {"type": "string"}, "choice": {"type": "string"},
+                   "reason": {"type": "string"}},
+    "required": ["id", "choice", "reason"]}}
+# The council (design section 2.2): the second planner's points, the planner's answer to
+# them with its revised plan, and the second's last word.
+OBJECT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "points": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"question": {"type": "string"}, "options": _STRINGS,
+                           "choice": {"type": "string"}, "reason": {"type": "string"},
+                           "about": _STRINGS},
+            "required": ["question", "options", "choice", "reason"]}},
+        "accepted": _STRINGS},
+    "required": ["points", "accepted"]}
+ANSWER_SCHEMA = {**PLAN_SCHEMA, "properties": {**PLAN_SCHEMA["properties"], "points": _CHOICES}}
+VOTE_SCHEMA = {"type": "object", "properties": {"votes": _CHOICES}, "required": ["votes"]}
 PLAN_OUTCOMES = tuple(PLAN_SCHEMA["properties"]["outcome"]["enum"])
 
 
@@ -215,11 +235,13 @@ def _checks(contract: Contract, behavioural_only: bool = False) -> str:
 
 def planner_prompt(contract: Contract, kind: str, request: str, *, previous: dict | None = None,
                    said: list[str] | None = None, comments: str = "",
+                   points: list[dict] | None = None,
                    problems: list[str] | None = None, attempted: dict | None = None,
                    others: list[str] | None = None) -> str:
     """`request` is the issue as its author wrote it. `said` is what the owner has written
     since that an earlier draft took into account, and `comments` what none has yet; on a
-    revision, `previous` is the draft they were about. `problems` are what the
+    revision, `previous` is the draft they were about, and `points` what a second planner
+    would do differently. `problems` are what the
     factory found wrong with the last answer, which is `attempted`. `others` describes
     features in progress."""
     protected = _list([*contract.protected, ".factory/**", ".github/**", "specs/**", "CODEOWNERS"])
@@ -336,9 +358,18 @@ def planner_prompt(contract: Contract, kind: str, request: str, *, previous: dic
     if previous is not None:
         parts.append(
             "## Your previous draft\n\n```json\n" + json.dumps(previous, indent=1) + "\n```\n\n"
-            "## What the owner said about it\n\n<comments>\n" + comments.strip()
-            + "\n</comments>\n\nRevise the draft to answer the comments. For every row the "
-            "comments do not affect, keep its `id`, `statement`, `threshold`, `check` and "
+            + ("## What a second planner would do differently\n\nAnother planner read the same "
+               "request without seeing your draft, then your draft. The first option of each "
+               "point is what your draft does.\n\n" + _points(points) + "\n\nAnswer each in "
+               "`points` with its `id`, the option you now choose, word for word, and one "
+               "sentence of `reason`. Check what it says against the repository. Take its option "
+               "where it is better and keep yours where it is not: agreeing is not the aim, and "
+               "the owner settles what stays open. Do not repeat a point in `questions`. Then "
+               "revise the draft to what you chose." if points else
+               "## What the owner said about it\n\n<comments>\n" + comments.strip()
+               + "\n</comments>\n\nRevise the draft to answer the comments.")
+            + " For every row this does "
+            "not affect, keep its `id`, `statement`, `threshold`, `check` and "
             "`final` exactly as they are: an unchanged row keeps the check already written "
             "for it.")
     if problems:
@@ -357,6 +388,70 @@ def planner_prompt(contract: Contract, kind: str, request: str, *, previous: dic
         "`class: core` only if it is numerically delicate and none of its rows already says "
         "so. The whole brief should fit on two pages.")
     return "\n\n".join(parts) + "\n"
+
+
+# -- the council (design section 2.2) -------------------------------------------------------
+
+
+def _points(points: list[dict]) -> str:
+    return "\n\n".join(
+        f"### {p['id']}: {p['question']}\n\n" + "\n".join(f"- {o}" for o in p["options"])
+        + (f"\n\nThe first planner chose: {p['options'][p['first']]}. {p['first_why']}"
+           if p["first_why"] else "")
+        + f"\n\nThe second planner chose: {p['options'][p['second']]}. {p['second_why']}"
+        for p in points)
+
+
+def _asked(request: str, said: list[str]) -> str:
+    return f"## The request\n\n<request>\n{request.strip()}\n</request>" + (
+        "\n\nWhat the owner has said since, oldest first. It overrides the request where they "
+        "differ.\n\n<said>\n" + "\n\n".join(said) + "\n</said>" if said else "")
+
+
+def _refused(problems: list[str] | None) -> list[str]:
+    return ["## Problems with your last answer\n\nThe factory could not use it:\n\n"
+            + "\n".join(f"- {problem}" for problem in problems)] if problems else []
+
+
+def object_prompt(request: str, said: list[str], first: dict, second: dict,
+                  known: dict[str, str], most: int, problems: list[str] | None = None) -> str:
+    """The second planner sees the first plan. `known` is the differences code found."""
+    return "\n\n".join([
+        "Two planners planned the same request for a software factory without seeing each "
+        "other's work. The second plan below is yours. The first will be built unless you say "
+        "what is wrong with it. The working directory is a copy of the repository; read it to "
+        "check what you say.",
+        _asked(request, said),
+        "## The first plan\n\n```json\n" + json.dumps(first, indent=1) + "\n```",
+        "## The second plan, yours\n\n```json\n" + json.dumps(second, indent=1) + "\n```",
+        "## Differences code found\n\n" + ("\n".join(f"- {k}: {v}" for k, v in known.items())
+                                          or "None."),
+        "## Your answer\n\n"
+        "- `points`: where the first plan would give the owner something worse or different: "
+        "behaviour, a number, an interface, a dependency, a changed test, a missing row, or work "
+        "nobody asked for. Names, wording, file layout and how rows are divided are not points. "
+        f"Give the fewest that matter, at most {most}, and none if you would be content to see "
+        "the first plan built.\n"
+        "- For each point: a `question` the owner could answer, two to four `options` of a few "
+        "words with **what the first plan does first**, your `choice` word for word, one "
+        "sentence of `reason`, and in `about` the IDs of the differences it covers.\n"
+        "- `accepted`: the ID of every other difference above.",
+        *_refused(problems)]) + "\n"
+
+
+def vote_prompt(request: str, said: list[str], points: list[dict],
+                problems: list[str] | None = None) -> str:
+    """The second planner's last word on the points the first did not take."""
+    return "\n\n".join([
+        "Two planners differ on the points below. You are the second. The first has read your "
+        "reasons and kept its choice. Everything you need is here; there are no files to read.",
+        _asked(request, said),
+        "## The points\n\n" + _points(points),
+        "## Your answer\n\nIn `votes`, give for each point its `id`, the option you choose now, "
+        "word for word, and one sentence of `reason`. Change your choice if the first planner's "
+        "reason is the better one, and keep it if not: the owner settles what stays open, and "
+        "reads both reasons.",
+        *_refused(problems)]) + "\n"
 
 
 # -- acceptance checks (design sections 2.2 and 2.3.2) -----------------------------------

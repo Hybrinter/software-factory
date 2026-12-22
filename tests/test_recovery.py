@@ -181,6 +181,7 @@ class Steady(FakeAgents):
         return super().claude_task(**kw)
 
     def agy_task(self, **kw):
+        self.tasks["council"] = [counselled(kw["prompt"])]
         wrong = self.wrong_check and "Compare with 27." not in kw["prompt"]
         self.tasks["acceptance"] = [write({C1_PATH: C1_WRONG if wrong else C1})]
         self.tasks["explore"] = [explored]
@@ -191,11 +192,24 @@ TALK = "Ask me first."  # in a request whose planner asks twice before it writes
 
 
 def planned(prompt: str) -> dict:
+    if "## What a second planner would do differently" in prompt:
+        return {**PLAN, "points": [{"id": "P1", "choice": "3", "reason": "The request says so."}]}
     if TALK not in prompt or "Second? The owner chose" in prompt:
         return PLAN
     text = "Second?" if "First? The owner chose" in prompt else "First?"
     return {**PLAN, "questions": [{"question": text, "options": ["yes", "no"],
                                    "default": "yes", "blocking": True}]}
+
+
+def counselled(prompt: str) -> dict:
+    """A second planner with one objection, which it keeps to the end."""
+    if "## Differences code found" in prompt:
+        return {"accepted": re.findall(r"^- (D\d+): ", prompt, re.M), "points": [
+            {"question": "Which cube?", "options": ["3", "4"], "choice": "4",
+             "reason": "Why not?"}]}
+    if "In `votes`" in prompt:
+        return {"votes": [{"id": "P1", "choice": "4", "reason": "Still."}]}
+    return PLAN
 
 
 def explored(kw) -> dict:
@@ -245,10 +259,12 @@ def around(fuse: Fuse, call, name: str):
 
 
 def new_world(tmp: Path, fuse: Fuse, wrong_check: bool = False, kind: str = "feature",
-              talks: bool = False) -> World:
+              talks: bool = False, council: bool = False) -> World:
     """A world with one request filed, and the fuse on its GitHub, gate and agents."""
     world = World(Fixture(tmp / "repo"), tmp, feature=False)
     body = FORM.format(kind=kind)
+    if council:
+        body += "\n### Council\n\nalways\n"
     world.hub.file(7, "Add cube", body.replace("Volumes.", TALK) if talks else body)
     world.agents = Steady(wrong_check)
     for name in HUB_CALLS:
@@ -267,6 +283,9 @@ def owner(world: World, trunk_moves: bool) -> bool:
     talks answers two rounds of questions, the second with its defaults, and then changes
     the brief from the issue."""
     request = world.store.request("fix", 7)
+    if "### Council" in world.hub.issues[7]["body"] and request.state == st.R_QUESTIONS:
+        world.hub.say(7, "defaults")
+        return True
     if TALK in world.hub.issues[7]["body"]:
         said = [body for _n, _at, body in world.hub.words]
         due = ["1b", "defaults"][len(said):][:1] if request.state == st.R_QUESTIONS \
@@ -505,7 +524,7 @@ def _dispatch_tasks(fn, tasks: list) -> list:
 
 
 def sweep(tmp: Path, fuse: Fuse, wanted_touches: list[str], **scenario) -> None:
-    world_kw = {k: v for k, v in scenario.items() if k in ("wrong_check", "talks")}
+    world_kw = {k: v for k, v in scenario.items() if k in ("wrong_check", "talks", "council")}
     drive_kw = {k: v for k, v in scenario.items() if k == "trunk_moves"}
     fuse.set()
     whole = new_world(tmp / "whole", fuse, **world_kw)
@@ -548,6 +567,10 @@ def test_a_sync_with_the_trunk_survives_a_stop_at_any_boundary(tmp_path, fuse):
 
 def test_what_the_owner_says_survives_a_stop_at_any_boundary(tmp_path, fuse):
     sweep(tmp_path, fuse, ["answer", "answer", "revision", "gate1", "gate2"], talks=True)
+
+
+def test_a_council_survives_a_stop_at_any_boundary(tmp_path, fuse):
+    sweep(tmp_path, fuse, ["answer", "gate1", "gate2"], council=True)
 
 
 def test_an_exploration_survives_a_stop_at_any_boundary(tmp_path, fuse):

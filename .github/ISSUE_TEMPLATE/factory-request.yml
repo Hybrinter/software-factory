@@ -38,6 +38,15 @@ body:
     validations:
       required: true
   - type: dropdown
+    id: council
+    attributes:
+      label: Council
+      description: >
+        Whether a second planner, from another vendor, plans this too. What the two cannot
+        agree on is asked here. Auto asks one for large or uncertain work.
+      options: [auto, always, never]
+      default: 0
+  - type: dropdown
     id: target
     attributes:
       label: Target

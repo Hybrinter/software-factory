@@ -160,8 +160,10 @@ def test_the_table_in_the_file_and_the_built_in_one_are_the_same():
       "review.agy": Route("agy", ("gemini-4-neon-high",))}, "build.routine and review.agy"),
     ({"translate.agy": Route("claude", ("claude-opus-5-6",))}, "translate.agy must be"),
     ({"build.core": Route("agy", ("claude-opus-5-5-high",))}, "is not a Gemini model"),
+    ({"council": Route("claude", ("claude-opus-5-6",))}, "council and plan are the same vendor"),
     ({"build.core": Route("codex", ("gpt",))}, "unknown harness"),
-], ids=["review", "checks", "moved-class", "reader", "claude-through-agy", "harness"])
+], ids=["review", "checks", "moved-class", "reader", "claude-through-agy", "council",
+        "harness"])
 def test_a_table_in_which_a_vendor_judges_itself_is_refused(changes, told):
     check_independence(DEFAULT_ROUTES)
     with pytest.raises(ValueError, match=told):

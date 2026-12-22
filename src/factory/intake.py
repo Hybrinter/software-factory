@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 
 REQUEST_LABEL = "factory-request"
+COUNCIL = ("auto", "always", "never")  # whether a second planner is asked
 KINDS = ("feature", "refactor", "analysis", "explore")
 NO_RESPONSE = "_No response_"
 _HEADING = re.compile(r"^###\s+(.+?)\s*$", re.MULTILINE)
@@ -27,6 +28,7 @@ class Request:
     what: str
     why: str = ""
     constraints: str = ""
+    council: str = "auto"
     target: str | None = None  # named only where one repository holds several targets
 
     def text(self) -> str:
@@ -56,6 +58,7 @@ def parse_request(issue: dict) -> Request:
     form = parse_form(body)
     kind = form.get("kind", "feature").strip().lower().split()[0] if form.get("kind") \
         else "feature"
+    council = form.get("council", "").strip().lower()
     return Request(
         number=issue["number"],
         author=(issue.get("user") or {}).get("login", ""),
@@ -64,6 +67,7 @@ def parse_request(issue: dict) -> Request:
         what=form.get("what") or body.strip(),
         why=form.get("why", ""),
         constraints=form.get("constraints", ""),
+        council=council if council in COUNCIL else "auto",
         target=(form.get("target") or "").strip().lower() or None,
     )
 
