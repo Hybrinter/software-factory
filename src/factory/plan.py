@@ -20,6 +20,8 @@ STAGED_SUFFIX = ".staged"
 PLAN_KINDS = ("feature", "refactor", "analysis")
 ROW_KINDS = ("exact", "tolerance", "convergence", "invariant", "reference", "regression",
              "statistical", "judgement")
+# A feature of at most this many components has one builder vendor (design section 2.6.4).
+SMALL_FEATURE = 3
 CORE_ROW_KINDS = ("tolerance", "convergence", "invariant", "statistical")
 COMPONENT_CLASSES = ("routine", "core")
 MAX_QUESTIONS = 5
@@ -146,9 +148,9 @@ class Plan:
 
     def component_class(self, name: str, contract: Contract) -> str:
         """`core` or `routine`, which picks the builder (design section 2.6.4)."""
-        component = self.component(name)
-        return class_of(component.declared_class if component else None,
-                        ((a.kind, a.check) for a in self.promoted_by(name)), contract)
+        return classes_of({c.name: c.declared_class for c in self.components},
+                          [(a.component, a.kind, a.check) for a in self.acceptance],
+                          contract).get(name, "routine")
 
 
 def class_of(declared: str | None, rows, contract: Contract) -> str:
@@ -163,6 +165,19 @@ def class_of(declared: str | None, rows, contract: Contract) -> str:
         if kind in CORE_ROW_KINDS or (judge is not None and judge.kind == "proof"):
             return "core"
     return "routine"
+
+
+def classes_of(declared: dict[str, str | None], rows: list[tuple[str, str, str]],
+               contract: Contract) -> dict[str, str]:
+    """The class of every component of a feature, from what the planner declared for each
+    and the rows as (component, kind, check). Each class has its own builder, check author
+    and reader, so in a small feature one `core` component makes them all `core`."""
+    classes = {name: class_of(mark, [(kind, check) for owner, kind, check in rows
+                                     if owner == name], contract)
+               for name, mark in declared.items()}
+    if len(classes) <= SMALL_FEATURE and "core" in classes.values():
+        return dict.fromkeys(classes, "core")
+    return classes
 
 
 def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:

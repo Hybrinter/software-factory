@@ -51,7 +51,6 @@ from factory.runner import check_workers, run_red
 MAX_FAILURES = 3  # agent runs in a row that gave nothing usable, before the owner is told
 MAX_AUTHOR_ROUNDS = 2  # times a check goes back to its author
 MAX_CHECK_BYTES = 200_000
-ROWS_PER_AUTHOR = 3  # checks one author run writes when several can run at once
 REVISED = "the owner changed the request while it was being planned"
 NO_TARGET = "The request does not say which target it is for."
 BRIEF_FOOTER = ("\n---\n\n**Gate 1.** Approve this pull request to accept the brief; the build "
@@ -141,9 +140,8 @@ class CheckSteps:
         for row in rows:
             by_stage.setdefault(self.judge(job, row, "acceptance"), []).append(row)
         concurrency = max(1, getattr(self, "concurrency", 1))
-        size = ROWS_PER_AUTHOR if concurrency > 1 else len(rows)
-        batches = [(stage, batch[i : i + size]) for stage, batch in by_stage.items()
-                   for i in range(0, len(batch), size)]
+        # One run for each vendor: every run reads the repository again before it writes.
+        batches = list(by_stage.items())
         base_tree = workshop.repo.tree(job.base)
         image = self._images(workshop.repo, contract, job.base)
         data = self.data_mounts(job.target, contract)

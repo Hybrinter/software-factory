@@ -517,8 +517,9 @@ def test_a_problem_ticked_in_the_spot_check_opens_an_escaped_issue(world):
 
 
 def test_author_step_splits_routine_and_core_runs_concurrently_and_keeps_partial_progress(
-    fx, tmp_path
+    fx, tmp_path, monkeypatch
 ):
+    monkeypatch.setattr("factory.plan.SMALL_FEATURE", 1)  # so that two components stay mixed
     world = World(fx, tmp_path, feature=False)
     world.hub.file(7, "Add cube", FORM.format(kind="feature"))
     row_core = {
@@ -611,6 +612,29 @@ def test_a_component_given_to_another_builder_has_its_checks_written_again(world
     assert [call["harness"] for call in world.agents.calls("acceptance")] == ["agy", "claude"]
     staged = world.read(f"work/{SLUG}/brief", f"specs/{SLUG}/acceptance/test_c1.sh.staged")
     assert staged == C1 + "# new\n"
+
+
+def test_a_small_mixed_feature_has_one_builder_vendor_and_one_check_author(world):
+    twice = {**PLAN["components"][0], "name": "twice", "paths": ["src/calc/t.sh"]}
+    core_row = {**ROW_C2, "component": "twice", "kind": "tolerance"}
+    world.agents.tasks["plan"] = [{**PLAN, "rows": [ROW_C1, core_row],
+                                   "components": [*PLAN["components"], twice]}]
+    world.agents.tasks["acceptance"] = [write({C1_PATH: C1, ROW_C2["final"]: C2})]
+    world.agents.builds = [GOOD]
+    world.approve(to_brief(world))
+    assert [call["job"] for call in world.agents.calls("acceptance")] == ["acceptance.agy"]
+    assert [call["job"] for call in world.agents.calls("translate")] == ["translate.agy"]
+    world.daemon.run(until_idle=True, max_steps=2)
+    assert world.agents.build_calls[0]["harness"] == "agy"  # `cube` alone would be Claude's
+
+
+def test_one_author_writes_every_check_of_its_vendor(world):
+    rows = [{**ROW_C1, "id": f"C{n}", "final": f"tests/acceptance/test_c{n}.sh"}
+            for n in range(1, 9)]
+    world.agents.tasks["plan"] = [{**PLAN, "rows": rows}]
+    world.agents.tasks["acceptance"] = [write({row["final"]: C1 for row in rows})]
+    to_brief(world)
+    assert len(world.agents.calls("acceptance")) == 1
 
 
 def test_googles_limit_stops_a_gemini_build_and_not_claudes_work(world):
