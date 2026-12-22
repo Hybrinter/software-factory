@@ -237,18 +237,13 @@ class Client:
         return self._token_source() if callable(self._token_source) else self._token_source
 
     def request(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
-        if method.upper() not in ("GET", "HEAD"):
-            with self._etag_lock:
-                self._etag_cache.clear()
-        return call(method, f"/repos/{self.repo}{path}", token=self.token, body=body)
-
-    def get(self, path: str) -> Any:
-        if type(self).request is not Client.request:
-            status, data = self.request("GET", path)
-            if status != 200:
-                message = data.get("message", "") if isinstance(data, dict) else str(data)
-                raise GitHubError(status, f"GET {path}: {message}")
-            return data
+        """One call. What has not changed since it was last read is answered from here:
+        GitHub says so without counting the call against the hourly limit."""
+        if method.upper() != "GET":
+            if method.upper() != "HEAD":
+                with self._etag_lock:
+                    self._etag_cache.clear()
+            return call(method, f"/repos/{self.repo}{path}", token=self.token, body=body)
         with self._etag_lock:
             cached = self._etag_cache.get(path)
         extra = {"If-None-Match": cached[0]} if cached else None
@@ -259,18 +254,22 @@ class Client:
             with self._etag_lock:
                 self._etag_cache.pop(path, None)
                 self._etag_cache[path] = cached
-            return copy.deepcopy(cached[1])
-        if status != 200:
-            message = data.get("message", "") if isinstance(data, dict) else str(data)
-            raise GitHubError(status, f"GET {path}: {message}")
+            return 200, copy.deepcopy(cached[1])
         etag = headers.get("etag")
-        if etag:
+        if status == 200 and etag:
             with self._etag_lock:
                 self._etag_cache.pop(path, None)
                 self._etag_cache[path] = (etag, copy.deepcopy(data))
                 if len(self._etag_cache) > 256:
                     oldest = next(iter(self._etag_cache))
                     self._etag_cache.pop(oldest, None)
+        return status, data
+
+    def get(self, path: str) -> Any:
+        status, data = self.request("GET", path)
+        if status != 200:
+            message = data.get("message", "") if isinstance(data, dict) else str(data)
+            raise GitHubError(status, f"GET {path}: {message}")
         return data
 
     def pages(self, path: str) -> list[Any]:

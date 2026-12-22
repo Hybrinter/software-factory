@@ -154,6 +154,7 @@ class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, De
             return self._cache[target.name]
 
     def _gate(self, target: RepoConfig, number: int) -> dict:
+        self._progress.gated = True
         with self._watched("gate", target=target.name, pr=number):
             return self._judge(target, number)
 
@@ -467,7 +468,7 @@ class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, De
     def _first_that_moves(self) -> bool:
         self.refresh()
         tried: dict[str, float] = {}
-        while tasks := self._tasks(set(), tried, interval=0, until_idle=True):
+        while tasks := self._tasks(set(), tried, until_idle=True):
             for work_key, _locks, action in tasks:
                 if action():
                     return True
@@ -525,20 +526,24 @@ class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, De
 
         return self.guarded(f"{target_name}/{slug}", _act, (request.target, request.issue))
 
-    def _tasks(self, active_locks: set[str], no_progress: dict[str, float],
-               interval: int, until_idle: bool) -> list[tuple[str, set[str], object]]:
+    def _attempt(self, work_key: str, action) -> tuple[bool, bool]:
+        """Do one piece of work in this thread: whether it moved, and whether it ran the
+        gate. A step that only looked at GitHub is cheap to repeat; a gate run is not."""
+        self._progress.gated = False
+        return self.live.during(work_key, action), self._progress.gated
+
+    def _tasks(self, active_locks: set[str], waiting: dict[str, float],
+               until_idle: bool) -> list[tuple[str, set[str], object]]:
         """Everything that could be done now, as (key, locks, action), in the order to
         start it. Two pieces of work that share a lock never run at the same time.
-        `no_progress` holds what was tried and did not move, which waits `interval`."""
+        `waiting` holds what was tried and did not move, and when to try it again."""
         tasks: list[tuple[str, set[str], object]] = []
 
         def eligible(work_key: str, locks: set[str]) -> bool:
             if locks & active_locks:
                 return False
-            since = no_progress.get(work_key)
-            if since is not None and (until_idle or (time.monotonic() - since) < interval):
-                return False
-            return True
+            again = waiting.get(work_key)
+            return again is None or (not until_idle and time.monotonic() >= again)
 
         for req in self.store.requests(st.R_ACTIVE):
             if req.target not in self.config.targets or self._request_step(req) is None:
@@ -629,14 +634,17 @@ class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, De
 
     def run(self, until_idle: bool = False, interval: int = 60, max_steps: int | None = None
             ) -> None:
-        """Keep up to `concurrency` pieces of work going, starting the next as each ends."""
+        """Keep up to `concurrency` pieces of work going, starting the next as each ends.
+        Work that is waiting is looked at every `poll_seconds`, or every `interval` seconds
+        if the look ran the gate."""
         self.live.begin()
         self.recover()
         steps = failures = 0
         last = None
         in_flight: dict[Future, tuple[str, set[str]]] = {}
         active_locks: set[str] = set()
-        no_progress: dict[str, float] = {}
+        waiting: dict[str, float] = {}
+        poll = min(self.poll_seconds, interval)
         with ThreadPoolExecutor(max_workers=self.concurrency) as pool:
             while (max_steps is None or steps < max_steps) or in_flight:
                 self.live.beat()
@@ -644,20 +652,15 @@ class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, De
                     self.flush()
                     if (max_steps is None or steps + len(in_flight) < max_steps) \
                             and self.discover():
-                        no_progress.clear()
+                        waiting.clear()
                         steps += 1
                         self.flush()
                         failures, last = 0, None
                         continue
-                    now = time.monotonic()
-                    if not until_idle:
-                        expired = [k for k, ts in no_progress.items() if (now - ts) >= interval]
-                        for k in expired:
-                            no_progress.pop(k, None)
                     if max_steps is None or steps + len(in_flight) < max_steps:
                         self.refresh()
                         for work_key, locks, fn in self._tasks(
-                                active_locks, no_progress, interval, until_idle):
+                                active_locks, waiting, until_idle):
                             if len(in_flight) >= self.concurrency:
                                 break
                             if max_steps is not None and steps + len(in_flight) >= max_steps:
@@ -665,7 +668,7 @@ class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, De
                             if locks & active_locks:
                                 continue
                             active_locks |= locks
-                            started = pool.submit(self.live.during, work_key, fn)
+                            started = pool.submit(self._attempt, work_key, fn)
                             in_flight[started] = (work_key, locks)
                 except Exception as err:
                     if self.strict or until_idle:
@@ -694,7 +697,7 @@ class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, De
                         work_key, locks = in_flight.pop(fut)
                         active_locks -= locks
                         try:
-                            moved = fut.result()
+                            moved, gated = fut.result()
                         except Exception as err:
                             if self.strict or until_idle:
                                 raise
@@ -705,15 +708,16 @@ class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, De
                                     "unreachable" if transient(err) else "error", detail)
                                 self._log(f"{time.strftime('%H:%M:%S')} {detail}; waiting")
                             last = detail
-                            no_progress[work_key] = time.monotonic()
+                            waiting[work_key] = time.monotonic() + interval
                             self.live.rest(min(interval * failures, 900))
                         else:
                             failures, last = 0, None
                             if moved:
-                                no_progress.clear()
+                                waiting.clear()
                                 steps += 1
                             else:
-                                no_progress[work_key] = time.monotonic()
+                                waiting[work_key] = time.monotonic() \
+                                    + (interval if gated else poll)
                     self.flush()
                     continue
 
@@ -722,8 +726,7 @@ class Daemon(RequestSteps, AskingSteps, CouncilSteps, CheckSteps, BuildSteps, De
                 if max_steps is not None and steps >= max_steps:
                     return
                 self.store.set_mark("daemon:alive", str(int(time.time())))
-                no_progress.clear()
-                self.live.rest(interval)
+                self.live.rest(poll)
 
 def make_daemon(config: Config, log=print, session: str = SESSION) -> Daemon:
     """The daemon with its real sides: GitHub through the agent App, agents in containers.

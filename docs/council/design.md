@@ -118,11 +118,12 @@ the shared part.
    can compare them too.
 5. **Gate 1.** You approve the brief PR, or comment and the planner revises.
 
-Until Gate 1, the request's issue is always listened to. A comment on it, or an edit of its text,
-revises the plan or the brief, and rows it does not touch keep their checks. An approval newer
-than the comment wins. The planner sees everything you have said, and the brief lists your
-answers. Closing the issue stops the request and closes its brief. A stopped request says why on
-the issue and starts again when you comment there; after Gate 1 only the word `retry` does that.
+The factory says `Planning this.` on the issue when it takes a request on. Until Gate 1, the
+issue is always listened to. A comment on it, or an edit of its text, revises the plan or the
+brief, and rows it does not touch keep their checks. An approval newer than the comment wins.
+The planner sees everything you have said, and the brief lists your answers. Closing
+the issue stops the request and closes its brief. A stopped request says why on the issue and
+starts again when you comment there; after Gate 1 only the word `retry` does that.
 Builders read the request as the approved plan read it, not as the issue stands.
 
 The brief is at most two pages:
@@ -493,7 +494,7 @@ Rules that follow:
 - **Host.** WSL2 (Ubuntu, systemd) on the Windows 11 PC, started at boot by Task Scheduler, with
   `.wslconfig` CPU and memory caps. Claude Code's sandbox does not support native Windows.
 - **`factoryd`** (Python, one process). Deterministic code, not an agent. It polls GitHub every
-  60 seconds (no inbound port), keeps a SQLite queue of runs keyed by request, stage and
+  15 seconds (no inbound port), keeps a SQLite queue of runs keyed by request, stage and
   attempt, starts agent runs, and pushes their commits.
 - **The gate** (Python, separate Linux user). It builds and caches the check image, runs checks
   in rootless Podman containers with no network and the declared resource caps, reports

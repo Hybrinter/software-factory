@@ -363,7 +363,7 @@ class CheckSteps:
 class RequestSteps:
     """From a request to Gate 1. Mixed into the daemon."""
 
-    poll_seconds = 30
+    poll_seconds = 15  # how often GitHub is asked what the owner did
     now = staticmethod(now_utc)  # GitHub's clock, as near as the daemon can tell
 
     # -- finding requests ----------------------------------------------------------
@@ -418,6 +418,8 @@ class RequestSteps:
                         # For the status page, until there is a plan with a title.
                         self.store.set_mark(f"title:{state.target}/{state.slug}",
                                             request.title)
+                        self.tell_owner(state, "Exploring this." if state.kind == "explore"
+                                        else "Planning this.", decision=False)
                     self.note(state, f"took on request #{request.number} as `{state.slug}` "
                               f"({request.kind})")
         return found

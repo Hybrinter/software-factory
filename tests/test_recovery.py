@@ -596,7 +596,8 @@ def test_an_exploration_survives_a_stop_at_any_boundary(tmp_path, fuse):
         fuse.recorder = None
     wanted, labels = _seen_explore(whole), list(fuse.labels)
     assert wanted["request"] == st.R_DONE and wanted["scratch"] == "cube 3 is 27\n", wanted
-    assert wanted["pulls"] == 0 and len(wanted["comments"]) == 1 and wanted["unsent"] == 0
+    assert wanted["pulls"] == 0 and wanted["unsent"] == 0
+    assert [body[:9] for _n, body in wanted["comments"]] == ["**Finding", "Exploring"]
     _close_world_repos(whole)
     push_idx = labels.index("before push")
     tasks = [(n, labels[n - 1], recorder.checkpoints[n], wanted, False, False,
