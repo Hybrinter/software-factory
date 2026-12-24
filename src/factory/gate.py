@@ -175,6 +175,14 @@ def run_checks(runner: Runner, contract: Contract, tree: str, stages: tuple[str,
     return outcomes
 
 
+def runner_for(repo: Repo, runner_factory, contract: Contract, trusted: str, base: str,
+               tree: str) -> Runner:
+    """A runner that can tell its checks what turned `base` into the tree under test."""
+    runner = runner_factory(contract, trusted)
+    runner.changed = tuple(sorted(entry.path for entry in repo.diff(base, tree)))
+    return runner
+
+
 def rebuild_report(repo: Repo, runner: Runner, contract: Contract,
                    tree: str) -> tuple[Outcome, dict]:
     """Build the report from `tree` in the clean environment and compare what comes out
@@ -300,7 +308,7 @@ def evaluate_component(repo: Repo, base: str, head: str, slug: str, component_na
                 review_reasons.append(f"`{path}`: {why}")
 
     # 4. Every required per-component check passes on the built tree.
-    runner = runner_factory(contract, trusted)
+    runner = runner_for(repo, runner_factory, contract, trusted, base, result.built_tree)
     outcomes = run_checks(runner, contract, result.built_tree, ("component",), status_lookup)
     verdict = Verdict(State.GREEN, title, build=result, outcomes=outcomes, seed=runner.seed,
                       changed_lines=counted, review_reasons=review_reasons)
@@ -548,7 +556,7 @@ def evaluate_decision(repo: Repo, base: str, head: str, slug: str, runner_factor
         return Verdict(State.REVIEW, title, ["The decision is well formed."],
                        review_reasons=["A decision needs an approver's review on this exact "
                                        "commit."])
-    runner = runner_factory(contract, base)
+    runner = runner_for(repo, runner_factory, contract, base, base, head)
     outcomes = run_checks(runner, contract, repo.tree(head), ("component",), status_lookup)
     verdict = Verdict(State.GREEN, title, outcomes=outcomes, seed=runner.seed)
     bad = failing(outcomes)
@@ -589,7 +597,7 @@ def evaluate_sync(repo: Repo, base: str, head: str, trunk: str, runner_factory,
         return failed(title, [f"Invalid contract: {p}" for p in err.problems])
     if contract is None:
         return failed(title, [f"The repository has no {CONTRACT_PATH}."])
-    runner = runner_factory(contract, head)
+    runner = runner_for(repo, runner_factory, contract, head, base, head)
     outcomes = run_checks(runner, contract, merged, ("component",), status_lookup)
     verdict = Verdict(State.GREEN, title, outcomes=outcomes, seed=runner.seed)
     bad = failing(outcomes)
@@ -693,7 +701,7 @@ def evaluate_trunk(repo: Repo, base: str, head: str, runner_factory, approved: b
             if reasons:
                 return failed(title, reasons)
 
-    runner = runner_factory(contract, trusted)
+    runner = runner_for(repo, runner_factory, contract, trusted, base, head)
     # A row judged by a feature-stage check is proven here: red on the trunk plus the
     # check alone, green on the finished feature (design section 2.5.2).
     late_trees = []

@@ -129,6 +129,7 @@ class Environment:
     memory_gb: int
     data: tuple[DataMount, ...]
     seed_env: str | None
+    changed_env: str | None = None  # names a file that lists what the change touches
 
 
 @dataclass(frozen=True)
@@ -146,6 +147,7 @@ class Contract:
     landing: str
     strict_cross_vendor: bool
     audit_profile: str
+    format: str | None = None  # run on a builder's files before they are committed
     forbid_patterns: tuple[re.Pattern[str], ...] = field(compare=False, repr=False, default=())
 
     # -- path questions ------------------------------------------------------
@@ -279,7 +281,10 @@ def load_contract(text: str | bytes) -> Contract:
         memory_gb=resources.take("memory_gb", int, 4),
         data=tuple(data),
         seed_env=env.take("seed_env", str),
+        changed_env=env.take("changed_env", str),
     )
+    if environment.changed_env and environment.changed_env == environment.seed_env:
+        problems.append("environment.changed_env: is the same variable as seed_env")
     resources.done()
     env.done()
 
@@ -391,6 +396,9 @@ def load_contract(text: str | bytes) -> Contract:
     landing = top.take("landing", str, "approve")
     if landing not in ("approve", "auto"):
         problems.append("landing: must be 'approve' or 'auto'")
+    formatter = top.take("format", str)
+    if formatter is not None and not formatter.strip():
+        problems.append("format: must not be empty")
     audit = top.take("audit_profile", str, "standard")
     if audit not in ("standard", "traceability"):
         problems.append("audit_profile: must be 'standard' or 'traceability'")
@@ -409,6 +417,7 @@ def load_contract(text: str | bytes) -> Contract:
         landing=landing,
         strict_cross_vendor=top.take("strict_cross_vendor", bool, False),
         audit_profile=audit,
+        format=formatter,
         forbid_patterns=tuple(compiled),
     )
     top.done()

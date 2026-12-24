@@ -52,6 +52,19 @@ def test_contract_loads():
     assert contract.kinds_covering("src/calc/a.sh", frozenset({"props"})) == {"static", "test"}
 
 
+def test_the_optional_formatter_and_changed_list():
+    contract = load_contract(CONTRACT)
+    assert contract.format is None and contract.environment.changed_env is None
+    seed = "  seed_env: FACTORY_SEED\n"
+    contract = load_contract(CONTRACT.replace(seed, seed + "  changed_env: CHANGED\n")
+                             + 'format: "tidy ."\n')
+    assert (contract.format, contract.environment.changed_env) == ("tidy .", "CHANGED")
+    with pytest.raises(ContractError) as err:
+        load_contract(CONTRACT.replace(seed, seed + "  changed_env: FACTORY_SEED\n")
+                      + 'format: " "\n')
+    assert "same variable as seed_env" in str(err.value) and "format: must not" in str(err.value)
+
+
 def test_review_reasons():
     contract = load_contract(CONTRACT)
     assert contract.review_reason("src/calc/a.sh") is None

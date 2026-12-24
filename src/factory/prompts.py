@@ -103,7 +103,9 @@ def builder_prompt(contract: Contract, plan: Plan, component_name: str, brief: s
         + (f"\n\n`{contract.environment.seed_env}` is set to a seed in your shell."
            if contract.environment.seed_env else "")
         + "\n\nThere is no network. Do not use git: the factory commits your work when you "
-        "finish." + (f"\n\n{_data(contract)}" if _data(contract) else ""),
+        "finish." + (f" Just before that it runs `{contract.format}` and keeps what that does to "
+                     "your files." if contract.format else "")
+        + (f"\n\n{_data(contract)}" if _data(contract) else ""),
         "## The approved brief\n\n" + brief.strip(),
     ]
     if writes_report:
@@ -913,6 +915,7 @@ environment:
   containerfile: .factory/Containerfile
   resources: {cpus: 4, memory_gb: 8}
   seed_env: FACTORY_SEED        # optional: a variable the gate sets to a new seed on every run
+  changed_env: FACTORY_CHANGED  # optional: a variable naming a file that lists what changed
   data:                         # optional: large inputs kept outside git, mounted read-only
     - {path: data/reference/, sha256: <the hash given to you below>}
 checks:                         # each `run` is a shell command that exits 0 on success
@@ -931,6 +934,7 @@ automerge:                      # first matching rule wins; a path with no rule 
   - {paths: ["src/core/**"], needs: [owner]}
   - {paths: ["src/**"], needs: [static, test, property]}
   - {paths: ["tests/**"], needs: [static, test]}
+format: "ruff check --fix-only . && ruff format ."   # optional: run before a build is committed
 approvers: [<owner>]
 landing: approve
 report: {build: "python -m pkg.report", output: reports/}   # optional: see below
@@ -992,6 +996,11 @@ def onboard_prompt(owner: str, data_found: list[dict], problems: list[str] | Non
         "do not test well, and never let source merge on `static` and `test` alone unless the "
         "tests are plainly thorough. A path under no rule always waits for the owner.\n"
         f"- `approvers` is `[{owner}]`.\n"
+        "- Add `format` if the repository has a tool that lays out code by itself. The factory "
+        "runs it on what a builder wrote, so that no attempt fails on layout alone.\n"
+        "- Add `changed_env` only if a check can use it to test less than everything. The "
+        "variable holds the path of a file with a JSON list of the paths a change touches. "
+        "When it is not set, the check must test everything.\n"
         "- Add `seed_env` only if the tests can take a random seed from an environment "
         "variable. Add `report` only if the repository builds a report or notebook from a "
         "command: `output` is the directory the command writes, and the committed copy there "

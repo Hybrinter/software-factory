@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -40,10 +41,16 @@ EVIDENCE_FILE = "evidence.jsonl"
 EVIDENCE_MAX_BYTES = 256_000
 EVIDENCE_MAX_LINES = 400
 RELATIONS = ("<=", ">=", "<", ">", "==")
+# With `changed_env` in the contract, that variable holds the path of a file with a JSON
+# list of every path the pull request adds, changes or deletes, so that a slow check can
+# test only what the change reaches. It is not set where there is no change to speak of:
+# nightly, in `factory doctor`, and when a check is tried before the change.
+CHANGED_FILE = "/factory-changed.json"
 # Podman's own exit codes: it could not run the container or the command.
 INFRASTRUCTURE_EXIT_CODES = (125, 126, 127)
 # The report's build is recorded beside the checks under this name and kind.
 REPORT_ID, REPORT_KIND = "report", "rebuild"
+FORMAT_ID, FORMAT_KIND, FORMAT_TIMEOUT_S = "format", "format", 300
 COLLECT_MAX_FILES = 2000
 COLLECT_MAX_BYTES = 50_000_000
 
@@ -74,10 +81,14 @@ class Outcome:
 
 class Runner(Protocol):
     seed: str
+    changed: tuple[str, ...] | None
 
     def run(self, check: Check, tree: str) -> Outcome: ...
 
     def rebuild(self, report: Report, tree: str) -> tuple[Outcome, dict[str, bytes]]: ...
+
+    def format(self, run: str, tree: str, paths: Collection[str]
+               ) -> tuple[Outcome, dict[str, bytes]]: ...
 
 
 def _tail(data: bytes) -> str:
@@ -145,6 +156,26 @@ def collect(root: Path, prefix: str) -> dict[str, bytes]:
             if len(found) >= COLLECT_MAX_FILES or total > COLLECT_MAX_BYTES:
                 return found
             found[prefix + path.relative_to(root).as_posix()] = content
+    return found
+
+
+def read_back(root: Path, paths: Collection[str]) -> dict[str, bytes]:
+    """Those of `paths` that are regular files under `root`. Agents wrote what ran there,
+    so nothing is read through a link: it could lead to a file of this machine's."""
+    found: dict[str, bytes] = {}
+    total = 0
+    for name in sorted(paths):
+        path = root / name
+        inside = [path, *list(path.parents)[:len(Path(name).parts) - 1]]
+        try:
+            if any(part.is_symlink() for part in inside) or not path.is_file():
+                continue
+            total += path.stat().st_size
+            if total > COLLECT_MAX_BYTES:
+                return {}
+            found[name] = path.read_bytes()
+        except OSError:
+            continue
     return found
 
 
@@ -292,6 +323,7 @@ class PodmanRunner:
         self.repo, self.contract, self.trusted, self.podman = repo, contract, trusted, podman
         self.data_root, self.keep_logs, self.cache = data_root, keep_logs, cache
         self.seed = seed if seed is not None else str(secrets.randbelow(2**31))
+        self.changed: tuple[str, ...] | None = None  # the gate says what a change touches
         self._image: str | None = None
         self._lock = threading.Lock()
         self._data_ok = False
@@ -357,6 +389,11 @@ class PodmanRunner:
             self._image = tag
             return tag
 
+    def _changed(self, expect_fail: bool = False) -> tuple[str, ...] | None:
+        """What a check is told of the change, or None if it is told nothing."""
+        return self.changed if self.contract.environment.changed_env and not expect_fail \
+            else None
+
     def _key_env(self, image: str) -> tuple:
         env = self.contract.environment
         return (
@@ -385,13 +422,15 @@ class PodmanRunner:
         if check.run is None:
             return Outcome(check.id, check.kind, tree, None, 0.0,
                            error="an external status check cannot be run by the gate")
+        changed = self._changed(expect_fail)
         if self.cache is not None:
             image, err = self.prepare()
             if err:
                 return Outcome(check.id, check.kind, tree, None, 0.0, error=err)
             assert image is not None
             key = cache_key("red" if expect_fail else "check", check.id, check.kind,
-                            check.run, tree, *self._key_env(image))
+                            check.run, tree, *self._key_env(image),
+                            *([changed] if changed is not None else []))
             hit = self.cache.get(key)
             if hit and isinstance(hit.get("outcome"), dict):
                 cached = outcome_from_dict(hit["outcome"], seconds=0.0)
@@ -402,25 +441,38 @@ class PodmanRunner:
                             self.seed = str(hit["seed"])
                             self._adopted_seed = True
                     return cached
-            outcome = self._container(check.id, check.kind, check.run, tree, check.timeout_s)[0]
+            outcome = self._container(check.id, check.kind, check.run, tree, check.timeout_s,
+                                      changed=changed)[0]
             if outcome.failed_cleanly if expect_fail else outcome.passed:
                 self.cache.put(key, {"seed": self.seed, "outcome": outcome_to_dict(outcome)})
             return outcome
-        return self._container(check.id, check.kind, check.run, tree, check.timeout_s)[0]
+        return self._container(check.id, check.kind, check.run, tree, check.timeout_s,
+                               changed=changed)[0]
 
     def rebuild(self, report: Report, tree: str) -> tuple[Outcome, dict[str, bytes]]:
         """Run the report's build on `tree` with its committed output taken away, and
         return what the build wrote there."""
         note_check(REPORT_ID, RUNNING)
         outcome, written = self._container(REPORT_ID, REPORT_KIND, report.build, tree,
-                                           report.timeout_s, output=report.output)
+                                           report.timeout_s, empty=report.output,
+                                           take=lambda work: collect(work / report.output,
+                                                                     report.output))
         note_check(REPORT_ID, PASSED if outcome.passed else FAILED)
         return outcome, written
 
+    def format(self, run: str, tree: str, paths: Collection[str]
+               ) -> tuple[Outcome, dict[str, bytes]]:
+        """Run the contract's formatter on `tree` and return what `paths` hold afterwards."""
+        return self._container(FORMAT_ID, FORMAT_KIND, run, tree, FORMAT_TIMEOUT_S,
+                               take=lambda work: read_back(work, paths))
+
     def _container(self, check_id: str, kind: str, run: str, tree: str, timeout_s: int,
-                   output: str | None = None) -> tuple[Outcome, dict[str, bytes]]:
-        """Run one command on a tree in a fresh container. With `output`, that directory
-        is emptied first and its files are returned afterwards."""
+                   empty: str | None = None,
+                   take: Callable[[Path], dict[str, bytes]] | None = None,
+                   changed: tuple[str, ...] | None = None) -> tuple[Outcome, dict[str, bytes]]:
+        """Run one command on a tree in a fresh container. The directory `empty` is emptied
+        first. After a pass, `take` reads files from the tree the command left. `changed`
+        is what the command is told of the change."""
         image, err = self.prepare()
         if err or image is None:
             return Outcome(check_id, kind, tree, None, 0.0, error=err), {}
@@ -432,10 +484,12 @@ class PodmanRunner:
         work = Path(tempfile.mkdtemp(prefix="factory-tree-"))
         evidence = Path(tempfile.mkdtemp(prefix="factory-evidence-"))
         evidence.chmod(0o777)  # the image may run its checks as another user
+        told = Path(tempfile.mkdtemp(prefix="factory-told-"))
+        listed = told / "changed.json"
         try:
             self.repo.export(tree, work)
-            if output:
-                shutil.rmtree(work / output, ignore_errors=True)
+            if empty:
+                shutil.rmtree(work / empty, ignore_errors=True)
             command = [
                 self.podman, "run", "--rm", "--name", name,
                 "--label", f"factory.session={os.environ.get('FACTORY_SESSION', 'manual')}",
@@ -452,6 +506,11 @@ class PodmanRunner:
                             f"{self.data_root / mount.path}:/work/{mount.path.rstrip('/')}:ro"]
             if env.seed_env:
                 command += ["--env", f"{env.seed_env}={self.seed}"]
+            if changed is not None:
+                listed.write_text(json.dumps(changed) + "\n", encoding="utf-8")
+                listed.chmod(0o644)
+                command += ["--volume", f"{listed}:{CHANGED_FILE}:ro",
+                            "--env", f"{env.changed_env}={CHANGED_FILE}"]
             command += [image, "sh", "-c", run]
             started = time.monotonic()
             try:
@@ -471,12 +530,13 @@ class PodmanRunner:
                 return Outcome(check_id, kind, tree, done.returncode, seconds,
                                error=f"the container could not run the check: {tail[-400:]}",
                                tail=tail), {}
-            written = collect(work / output, output) if output and done.returncode == 0 else {}
+            written = take(work) if take is not None and done.returncode == 0 else {}
             return Outcome(check_id, kind, tree, done.returncode, seconds, tail=tail,
-                           evidence=read_evidence(evidence) if output is None else (),
+                           evidence=read_evidence(evidence) if take is None else (),
                            log=keep_log(check_id, tree, done.stdout + done.stderr)
                            if done.returncode != 0 or self.keep_logs else None), written
         finally:
+            shutil.rmtree(told, ignore_errors=True)
             # Files a check wrote belong to the container's user namespace.
             for folder in (work, evidence):
                 shutil.rmtree(folder, ignore_errors=True)

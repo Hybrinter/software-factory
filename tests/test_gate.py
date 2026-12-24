@@ -16,7 +16,7 @@ from conftest import A1_CHECK, A2_CHECK, CONTRACT, CUBE, Fixture, Symlink, plan_
 from factory import audit
 from factory.contract import load_contract
 from factory.gate import State, evaluate_brief, evaluate_component, evaluate_trunk
-from factory.runner import CheckCache, Outcome, PodmanRunner
+from factory.runner import CheckCache, Outcome, PodmanRunner, read_back
 from local import brief_for
 
 
@@ -395,7 +395,7 @@ def test_check_cache_hits_ttl_data_invalidation_and_keep_logs(fx, tmp_path, monk
     runner = PodmanRunner(fx.repo, contract, fx.feature, cache=cache)
     monkeypatch.setattr(runner, "prepare", lambda: (image_tag, None))
 
-    def fake_container(check_id, kind, run, t, timeout_s, output=None):
+    def fake_container(check_id, kind, run, t, timeout_s, changed=None):
         nonlocal calls
         calls += 1
         return Outcome(check_id, kind, t, 0, 0.2, log=str(log_path)), {}
@@ -440,3 +440,100 @@ def test_audit_set_merged_updates_manifest_without_rewriting_logs(tmp_path):
     assert audit.verify(where, json.loads(saved)) == []
     assert (where / "logs/01-tests.log").stat().st_ino == before_inode
     assert audit.set_merged(tmp_path / "missing", True) is False
+
+
+# -- telling checks what changed, and formatting ------------------------------------
+
+CHANGED = CONTRACT.replace("  seed_env: FACTORY_SEED\n",
+                           "  seed_env: FACTORY_SEED\n  changed_env: FACTORY_CHANGED\n")
+# Stands in for podman: runs the command in the mounted tree and shows it the same variables.
+PODMAN = """\
+#!/bin/sh
+[ "$1" = run ] || exit 0
+while [ $# -gt 3 ]; do
+  case "$1 $2" in
+    "--volume "*:/work:rw) work=${2%:/work:rw} ;;
+    "--volume "*:/factory-changed.json:ro) listed=${2%:/factory-changed.json:ro} ;;
+    "--env FACTORY_CHANGED="*) export FACTORY_CHANGED="$listed" ;;
+  esac
+  shift
+done
+cd "$work" && exec "$@"
+"""
+
+
+def podman_runner(fx, tmp_path, contract: str, cache: CheckCache | None = None) -> PodmanRunner:
+    podman = tmp_path / "podman"
+    podman.write_text(PODMAN)
+    podman.chmod(0o755)
+    runner = PodmanRunner(fx.repo, load_contract(contract), fx.feature, podman=str(podman),
+                          cache=cache)
+    runner.prepare = lambda: ("image", None)
+    return runner
+
+
+def test_every_check_of_a_component_is_told_what_the_component_changed(fx):
+    factory = fx.runner_factory()
+    head = fx.component_pr({"src/calc/util.sh": None})
+    evaluate_component(fx.repo, fx.feature, head, "cube", "cube", factory)
+    [runner] = factory.runners
+    assert runner.changed == ("src/calc/cube.sh", "src/calc/util.sh",
+                              "tests/acceptance/test_a1.sh")
+
+
+def test_a_change_to_the_trunk_is_told_what_it_changed(fx):
+    factory = fx.runner_factory()
+    head = fx.commit("owner", fx.trunk, {"docs/notes.md": "new\n"})
+    evaluate_trunk(fx.repo, fx.trunk, head, factory, approved=True)
+    assert factory.runners[0].changed == ("docs/notes.md",)
+
+
+def test_a_check_reads_the_changed_paths_from_a_file(fx, tmp_path):
+    contract = CHANGED.replace('"! grep -rn FIXME src"', '"cat ${FACTORY_CHANGED:-/dev/null}"')
+    runner = podman_runner(fx, tmp_path, contract)
+    runner.keep_logs = True
+    lint, tree = runner.contract.check("lint"), fx.repo.tree(fx.feature)
+    assert runner.run(lint, tree).tail == ""  # nightly and `factory doctor` say nothing
+    runner.changed = ("src/a b.sh", "src/new\nline.sh")
+    assert json.loads(runner.run(lint, tree).tail) == ["src/a b.sh", "src/new\nline.sh"]
+    # A check that must fail before the change is not narrowed by it.
+    assert runner.run(lint, tree, expect_fail=True).tail == ""
+    # A contract that does not ask is not told.
+    plain = podman_runner(fx, tmp_path, contract.replace("  changed_env: FACTORY_CHANGED\n", ""))
+    plain.changed = ("src/a.sh",)
+    assert plain.run(lint, tree).tail == ""
+
+
+def test_a_result_is_not_reused_for_another_change_to_the_same_tree(fx, tmp_path):
+    runner = podman_runner(fx, tmp_path, CHANGED, CheckCache(tmp_path / "cache.json"))
+    ran = []
+    runner._container = lambda check, kind, _run, tree, _timeout, changed=None: (
+        ran.append(changed) or Outcome(check, kind, tree, 0, 0.1), {})
+    lint, tree = runner.contract.check("lint"), fx.repo.tree(fx.feature)
+    for changed in (None, ("a",), ("b",), ("a",), None, ()):
+        runner.changed = changed
+        assert runner.run(lint, tree).passed
+    assert ran == [None, ("a",), ("b",), ()]
+
+
+def test_the_formatter_returns_only_the_files_asked_for(fx, tmp_path):
+    runner = podman_runner(fx, tmp_path, CONTRACT)
+    tree = fx.repo.tree(fx.feature)
+    outcome, files = runner.format("echo x >> src/calc/square.sh; echo y >> docs/notes.md", tree,
+                                   ["src/calc/square.sh", "src/gone.sh"])
+    assert outcome.passed and list(files) == ["src/calc/square.sh"]
+    assert files["src/calc/square.sh"].endswith(b"x\n")
+    outcome, files = runner.format("echo x >> src/calc/square.sh; false", tree,
+                                   ["src/calc/square.sh"])
+    assert not outcome.passed and files == {}
+
+
+def test_nothing_is_read_back_through_a_link(tmp_path):
+    (tmp_path / "secret").mkdir()
+    (tmp_path / "secret" / "key").write_text("private")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "file").symlink_to(tmp_path / "secret" / "key")
+    (work / "folder").symlink_to(tmp_path / "secret")
+    (work / "own").write_text("mine")
+    assert read_back(work, ["file", "folder/key", "own", "missing"]) == {"own": b"mine"}

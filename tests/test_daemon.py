@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -61,7 +62,7 @@ def test_a_refused_build_is_retried_with_the_next_model_and_the_reason(world):
     assert len(world.agents.review_calls) == 1  # no reviewer quota spent on the failing one
 
 
-def test_three_refusals_become_a_decision(world):
+def test_refusals_up_to_the_limit_become_a_decision(world):
     world.agents.builds = [WRONG, WRONG, WRONG]
     world.run()
     state = world.state()
@@ -406,3 +407,45 @@ def test_an_error_is_not_kept_as_the_answer(monkeypatch):
     client = github.Client("o/r", "tok")
     assert client.request("GET", "/issues/7")[0] == 404
     assert client.request("GET", "/issues/7") == (200, {"number": 7}) and sent == [None, None]
+
+
+# -- formatting ----------------------------------------------------------------------
+
+# Stands in for a formatter: takes the spaces off the ends of lines, in every file.
+TIDY = "find src tests tools -name '*.sh' -exec sed -i 's/ *$//' {} +"
+UNTIDY = write({"src/calc/cube.sh": CUBE.replace("\n", "   \n")})
+
+
+def format_with(world, command: str) -> None:
+    contract = world.fx.repo.read("feat/cube", ".factory/repo.yaml").decode()
+    world.commit("feat/cube", {
+        ".factory/repo.yaml": contract + f"format: {json.dumps(command)}\n",
+        "src/calc/untouched.sh": "# someone else's   \n"})
+
+
+def test_a_build_is_formatted_before_it_is_committed(world):
+    format_with(world, TIDY)
+    world.agents.builds = [UNTIDY]
+    world.run()
+    assert world.state().state == st.MERGED and world.state().attempts == 1
+    assert world.read("feat/cube", "src/calc/cube.sh") == CUBE
+    # The formatter ran over everything, and only the component's own files were taken.
+    assert world.read("feat/cube", "src/calc/untouched.sh") == "# someone else's   \n"
+    assert TIDY in world.agents.build_calls[0]["prompt"]
+
+
+def test_a_formatter_that_fails_leaves_the_build_as_it_was(world):
+    format_with(world, f"{TIDY}; echo broken; exit 3")
+    world.agents.builds = [UNTIDY]
+    world.run()
+    assert world.state().state == st.MERGED
+    assert world.read("feat/cube", "src/calc/cube.sh") == CUBE.replace("\n", "   \n")
+    assert any("the formatter failed" in event["text"] and "broken" in event["text"]
+               for event in world.store.events())
+
+
+def test_the_formatter_cannot_put_a_credential_past_the_search(world):
+    format_with(world, f"echo '# {TOKEN}' >> src/calc/cube.sh")
+    world.agents.builds = [GOOD]
+    world.run()
+    assert world.state().state == st.DECISION and not world.remote_has("work/cube/cube")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -16,12 +17,16 @@ from factory.plan import load_plan
 from factory.runner import (
     EVIDENCE_ENV,
     EVIDENCE_FILE,
+    FORMAT_ID,
+    FORMAT_KIND,
+    FORMAT_TIMEOUT_S,
     REPORT_ID,
     REPORT_KIND,
     Outcome,
     _tail,
     collect,
     data_problem,
+    read_back,
     read_evidence,
 )
 
@@ -41,6 +46,7 @@ class UnsafeLocalRunner:
         self.repo, self.seed_env = repo, seed_env
         self.contract, self.data_root = contract, data_root
         self.seed = "12345"
+        self.changed = None
         self.calls: list[tuple[str, str]] = []
 
     def run(self, check: Check, tree: str, *, expect_fail: bool = False) -> Outcome:
@@ -52,10 +58,16 @@ class UnsafeLocalRunner:
     def rebuild(self, report: Report, tree: str) -> tuple[Outcome, dict[str, bytes]]:
         self.calls.append((REPORT_ID, tree))
         return self._local(REPORT_ID, REPORT_KIND, report.build, tree, report.timeout_s,
-                           output=report.output)
+                           empty=report.output,
+                           take=lambda work: collect(work / report.output, report.output))
+
+    def format(self, run: str, tree: str, paths) -> tuple[Outcome, dict[str, bytes]]:
+        self.calls.append((FORMAT_ID, tree))
+        return self._local(FORMAT_ID, FORMAT_KIND, run, tree, FORMAT_TIMEOUT_S,
+                           take=lambda work: read_back(work, paths))
 
     def _local(self, check_id: str, kind: str, run: str, tree: str, timeout_s: int,
-               output: str | None = None) -> tuple[Outcome, dict[str, bytes]]:
+               empty: str | None = None, take=None) -> tuple[Outcome, dict[str, bytes]]:
         if self.contract is not None:
             wrong = data_problem(self.contract, self.data_root)
             if wrong:
@@ -63,8 +75,8 @@ class UnsafeLocalRunner:
         with tempfile.TemporaryDirectory(prefix="factory-tree-") as tmp, \
                 tempfile.TemporaryDirectory(prefix="factory-evidence-") as evidence:
             self.repo.export(tree, Path(tmp))
-            if output:
-                shutil.rmtree(Path(tmp) / output, ignore_errors=True)
+            if empty:
+                shutil.rmtree(Path(tmp) / empty, ignore_errors=True)
             for mount in (self.contract.environment.data if self.contract else ()):
                 shutil.copytree(self.data_root / mount.path, Path(tmp) / mount.path,
                                 dirs_exist_ok=True)
@@ -72,6 +84,11 @@ class UnsafeLocalRunner:
             env[EVIDENCE_ENV] = str(Path(evidence) / EVIDENCE_FILE)
             if self.seed_env:
                 env[self.seed_env] = self.seed
+            if self.contract and self.contract.environment.changed_env \
+                    and self.changed is not None:
+                listed = Path(evidence) / "changed.json"
+                listed.write_text(json.dumps(self.changed))
+                env[self.contract.environment.changed_env] = str(listed)
             started = time.monotonic()
             try:
                 done = subprocess.run(["sh", "-c", run], cwd=tmp, capture_output=True,
@@ -79,9 +96,8 @@ class UnsafeLocalRunner:
             except subprocess.TimeoutExpired:
                 return Outcome(check_id, kind, tree, None, time.monotonic() - started,
                                timed_out=True), {}
-            written = collect(Path(tmp) / output, output) if output and done.returncode == 0 \
-                else {}
+            written = take(Path(tmp)) if take is not None and done.returncode == 0 else {}
             return Outcome(check_id, kind, tree, done.returncode,
                            time.monotonic() - started, tail=_tail(done.stdout + done.stderr),
-                           evidence=read_evidence(Path(evidence)) if output is None else ()), \
+                           evidence=read_evidence(Path(evidence)) if take is None else ()), \
                 written

@@ -186,7 +186,7 @@ class BuildSteps:
         removed = remove_placeholders(
             worktree, set(repo.files(start)),
             lambda p: feature.contract.is_test(p) or matches_any(p, component.paths))
-        tree = workshop.snapshot(worktree, start)
+        tree = self.formatted(feature, state, workshop.snapshot(worktree, start))
         if tree == repo.tree(feature.tip):
             state.feedback = "The previous run reported that it was done but changed nothing."
             state.note = f"attempt {attempt}: no change"
@@ -221,6 +221,34 @@ class BuildSteps:
         self.store.save(state)
         self.say(f"pushed {commit[:10]} as #{state.pr}", state)
         return True
+
+    def formatted(self, feature: Feature, state: st.ComponentState, tree: str) -> str:
+        """`tree` after the contract's formatter, so that no attempt is lost to a layout a
+        tool can put right. Only files the component changed are taken from it, and if it
+        fails the tree stays as the builder left it, for the gate to judge."""
+        contract = feature.contract
+        if contract.format is None:
+            return tree
+        repo = self.sides(feature.target)[0].repo
+        approved = {acceptance.final for acceptance in feature.plan.acceptance}
+        mine = {entry.path: entry for entry in repo.diff(repo.tree(feature.tip), tree)
+                if not entry.deleted and entry.regular and entry.path not in approved
+                and not contract.is_protected(entry.path)}
+        if not mine:
+            return tree
+        runner = self._runners(repo, contract, feature.tip,
+                               data_root=feature.target.data_dir())
+        outcome, files = runner.format(contract.format, tree, mine)
+        if not outcome.passed:
+            why = "timed out" if outcome.timed_out else outcome.error or outcome.tail[-300:]
+            self.say(f"the formatter failed, so nothing was formatted: {why}", state)
+            return tree
+        changes = []
+        for path, content in files.items():
+            blob = repo.run("hash-object", "-w", "--stdin", stdin=content).stdout.decode().strip()
+            if blob != mine[path].new_sha:
+                changes.append((mine[path].new_mode, blob, path))
+        return repo.build_tree(tree, changes)
 
     def keep_partial(self, feature: Feature, state: st.ComponentState, worktree: Path,
                      start: str) -> None:

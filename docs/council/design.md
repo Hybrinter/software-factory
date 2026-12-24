@@ -235,6 +235,7 @@ environment:
   resources: {cpus: 4, memory_gb: 8}
   data: [{path: data/reference/, sha256: 9f2c...}]
   seed_env: FACTORY_SEED
+  changed_env: FACTORY_CHANGED
 checks:
   - {id: lint, kind: static, run: "ruff check . && mypy src", timeout: 5m}
   - {id: tests, kind: test, run: "pytest -q tests/unit tests/acceptance",
@@ -260,6 +261,7 @@ automerge:
   - {paths: ["tests/**"], needs: [static, test]}
   - {paths: ["docs/**"], needs: [static]}
 report: {build: "quarto render reports"}
+format: "ruff check --fix-only . && ruff format ."
 approvers: [owner-login]
 landing: approve
 strict_cross_vendor: false
@@ -271,7 +273,11 @@ What each part declares:
 - **`environment`**: the image the checks run in, with dependencies baked in; CPU and memory
   caps; large inputs, mounted read-only and hash checked. `seed_env` is optional and names a
   variable: the gate sets a new value on every run and records it, so code cannot be fitted to
-  one seed and any failure can be reproduced.
+  one seed and any failure can be reproduced. `changed_env` is optional and names a variable
+  too: it holds the path of a read-only file with a JSON list of every path the PR adds,
+  changes or deletes, so that a slow check can test only what the change reaches. The variable
+  is not set nightly, in `factory doctor`, or when a check is tried before the change, and a
+  check must then test everything.
 - **`checks`**: every check the repository has. Each is a command with an exit code and a
   timeout, or `status: <name>` for a check the repository's CI already reports on GitHub. All
   are required unless marked `required: false`. `kind` is one of `static`, `test`, `property`,
@@ -281,6 +287,10 @@ What each part declares:
   one, where it defaults to the whole repository. A `status` check is read from the PR's head
   commit, whose tree the gate has shown equal to the one it built. The gate cannot run it on a
   "before" tree, so a row it alone judges is reported as `not shown red`.
+- **`format`**: optional. A command that lays out code, such as a formatter. The factory runs it
+  in the check container on what a builder wrote, just before it commits, so that no attempt is
+  lost to something a tool can put right. Only files the component changed are taken from it. If
+  it fails, the work is committed as the builder left it. The gate never formats anything.
 - **`protected`**: files that define or configure the checks. Always protected, whatever the
   file says: `.factory/**`, `.github/**`, `CODEOWNERS`, `specs/**`, and the agents' own
   configuration at any depth: `**/.claude/**`, `**/.mcp.json`, `**/CLAUDE.md`,
@@ -402,7 +412,7 @@ The gate reports green on a component PR into `feature/<slug>` if and only if:
 5. The reviewer has run and raised no blocking finding. It does not run on a change that fails
    condition 3, which waits for you instead.
 
-Otherwise: failing checks go back to a builder, up to three attempts (2.6.4), and then the
+Otherwise: failing checks go back to a builder, up to five attempts (2.6.4), and then the
 planner re-splits or raises a `decision-needed`. If only condition 3 fails, the PR is in review
 mode: it reaches you as a decision, and the gate turns green when an approver's review exists on
 that commit.
@@ -617,9 +627,9 @@ builder, and Opus 5.6 writes the checks for what it builds and reviews it.
 | --- | --- | --- |
 | Planning, brief, back-translation, decisions | Claude Opus 5.6 | Planning waits; building continues |
 | The second planner of a council | Gemini 4 Neon | Waits for Google's window |
-| Building a `routine` component (**the default**) | Claude Sonnet 5.6, medium effort | Second and third attempts Opus 5.6 |
+| Building a `routine` component (**the default**) | Claude Sonnet 5.6, medium effort | Every later attempt Opus 5.6 |
 | Its acceptance checks and its review | Gemini 4 Neon | Waits for Google's window |
-| Building a `core` component | Gemini Helium | Second attempt Helium, third Gemini 4 Neon |
+| Building a `core` component | Gemini Helium | Second attempt Helium, later ones Gemini 4 Neon |
 | Its acceptance checks and its review | Claude Opus 5.6 | Waits for Claude's window |
 | Back-translating the checks Opus wrote | Gemini 4 Neon | Waits for Google's window |
 | Explorations | Gemini Helium | Waits for Google's window |
