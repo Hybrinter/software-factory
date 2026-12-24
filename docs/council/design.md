@@ -120,6 +120,16 @@ the shared part.
    can compare them too.
 5. **Gate 1.** You approve the brief PR, or comment and the planner revises.
 
+**The announcement.** The brief and the evidence report say precisely what the gate enforces, not
+what the work is for. So one agent also writes each of the two up as a software company would
+announce the feature to its users: a single HTML page, published to the pull request's Artifacts
+tab with the commit it is about. For the brief it is written from the brief, and for the
+acceptance from the code, whose examples the agent runs. Code refuses a page that loads
+something, follows a link or runs a script, because GitHub shows it in a frame that does none of
+these, and searches it for credentials. It runs beside the request and nothing waits for it: after
+four failed tries the pull request goes on without one. A commit that changes neither the brief
+nor the work is given the page there is, so no agent runs. It decides nothing.
+
 The factory says `Planning this.` on the issue when it takes a request on, and listens to the
 issue until the work lands. Until Gate 1, a comment on it, or an edit of its text, revises the
 plan or the brief, and rows it does not touch keep their checks. An approval newer than the comment wins.
@@ -633,6 +643,7 @@ builder, and Opus 5.6 writes the checks for what it builds and reviews it.
 | Its acceptance checks and its review | Claude Opus 5.6 | Waits for Claude's window |
 | Back-translating the checks Opus wrote | Gemini 4 Neon | Waits for Google's window |
 | Explorations | Gemini Helium | Waits for Google's window |
+| The announcement on the brief and the acceptance PR | Gemini 4 Neon | Goes without |
 
 A component is `core` when any of its rows is a `tolerance`, `convergence`, `invariant` or
 `statistical` row or is judged by a proof check; the planner may also mark one by hand.

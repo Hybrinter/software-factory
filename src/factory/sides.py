@@ -238,6 +238,16 @@ class Hub:
         self.client.request("PATCH", f"/pulls/{number}",
                             {"body": body, **({"title": title} if title else {})})
 
+    def publish_page(self, number: int, name: str, html: str, sha: str) -> str | None:
+        """Put an HTML page on a pull request's Artifacts tab, for the commit it is about, or
+        a new version of the one there by that name. What GitHub had against it, or None."""
+        status, data = self.client.request(
+            "PUT", f"/pulls/{number}/artifacts/{urllib.parse.quote(name)}",
+            {"type": "embedded_html", "body": html, "commit_oid": sha})
+        if status in (200, 201):
+            return None
+        return f"{status} {data.get('message', '') if isinstance(data, dict) else data}"[:300]
+
     def pull(self, number: int) -> dict | None:
         """Where a pull request stands, or None if GitHub could not say."""
         status, data = self.client.request("GET", f"/pulls/{number}")

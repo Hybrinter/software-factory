@@ -82,6 +82,8 @@ DEFAULT_ROUTES = {
     "council": Route("agy", ("gemini-4-neon-high",)),
     "compare": Route("claude", ("claude-opus-5-6",)),
     "decide": Route("claude", ("claude-opus-5-6",)),
+    # Writes the page that says what a brief or a finished feature is, for the owner.
+    "announce": Route("agy", ("gemini-4-neon-high",)),
     # An `explore` request: one agent on a scratch branch that never merges.
     "explore": Route("agy", ("gemini-helium-high",)),
     # `factory init`: one agent reads a repository and proposes its contract.
