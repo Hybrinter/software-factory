@@ -342,7 +342,7 @@ class Status:
             "brief": pull(row["brief_pr"], last("brief opened as"),
                           touched.get("gate1")),
             "sync": pull(row["sync_pr"], None, None),
-            # Landed without the owner under `landing: auto`: there was no wait.
+            # Landed without the owner, as the contract's `landing` may allow: no wait.
             "acceptance": pull(row["acceptance_pr"], last("Gate 2: every check passed")
                                if waits or "gate2" in touched else None, touched.get("gate2")),
             "accepting": waits, "change": None, "planning": planning,

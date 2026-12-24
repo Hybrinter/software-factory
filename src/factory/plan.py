@@ -80,6 +80,7 @@ class AcceptanceFile:
     source: str = ""  # where the threshold comes from
     asserts: str = ""  # the back-translation: what the check's code asserts
     gap: str = ""  # a known difference between the row and its check, stated to the owner
+    short: str = ""  # the row in a few words, for the card
 
 
 @dataclass(frozen=True)
@@ -126,6 +127,7 @@ class Plan:
     request: int | None = None  # the issue this feature came from
     title: str = ""
     summary: str = ""  # what will be built, in prose
+    headline: str = ""  # what the owner will have, in one sentence, for the card
     interfaces: str = ""  # names and signatures, so a check can be written without the code
     questions: tuple[Question, ...] = ()
     answers: tuple[Answer, ...] = ()
@@ -203,6 +205,7 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
     request = top.take("request", int)  # the issue number
     title = str(top.take("title", str, ""))
     summary = str(top.take("summary", str, ""))
+    headline = str(top.take("headline", str, ""))
     interfaces = str(top.take("interfaces", str, ""))
     assumptions = tuple(str(a) for a in top.take("assumptions", list, []))
     questions: list[Question] = []
@@ -267,6 +270,7 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
             source=str(reader.take("source", str, "")),
             asserts=str(reader.take("asserts", str, "")),
             gap=str(reader.take("gap", str, "")),
+            short=str(reader.take("short", str, "")),
         )
         reader.done()
         where = f"acceptance[{entry.row or index}]"
@@ -357,6 +361,7 @@ def load_plan(text: str | bytes, slug: str, contract: Contract) -> Plan:
         request=request,
         title=title,
         summary=summary,
+        headline=headline,
         interfaces=interfaces,
         questions=tuple(questions),
         answers=tuple(replies["answers"]),

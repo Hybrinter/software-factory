@@ -12,7 +12,7 @@ import random
 import re
 from dataclasses import dataclass
 
-from factory.brief import decisions_path
+from factory.brief import clip, decisions_path, fold, headline, row_label
 from factory.contract import Contract
 from factory.git import Repo
 from factory.plan import Plan, PlanError, load_plan, plan_path
@@ -35,6 +35,7 @@ KIND_MEANING = {
 REPORT_QUOTE_CHARS = 24_000
 REPORT_TEXT_SUFFIXES = (".md", ".markdown", ".txt", ".rst")
 REPORT_MARKER = "<!-- factory:evidence-report -->"
+HELD = "; waiting for the owner's approval"  # ends the gate's reason for holding a feature
 SAMPLE_ANSWERS = ("fine", "problem", "not looked")
 _SAMPLE = re.compile(r"- \[([ xX])\] (fine|problem|not looked) <!-- factory:sample pr=(\d+) -->")
 
@@ -60,6 +61,14 @@ def _number(value) -> str:
 
 
 def _landing_paragraph(landing: dict, plan: Plan) -> str:
+    if landing.get("mode") == "checks":
+        if landing.get("alone"):
+            return ("**Landing.** You approved the brief and every check passes, so the gate "
+                    "lands this without asking you again: the contract on the trunk says "
+                    "`landing: checks`.")
+        if landing.get("held"):
+            return f"**Landing.** This needs your approval: {landing['held']}."
+        return ("**Landing.** Not every condition for acceptance holds, so nothing lands.")
     clean, needed = landing.get("clean", 0), landing.get("needed", 0)
     if landing.get("alone"):
         return ("**Landing.** The gate lands this without your approval: the contract on the "
@@ -97,6 +106,59 @@ def measured(path: str, evidence: list[dict]) -> str:
         if text not in parts:
             parts.append(text)
     return "; ".join(parts[:6]) + (" ..." if len(parts) > 6 else "")
+
+
+def tightest(path: str, evidence: list[dict]) -> str:
+    """Of the numbers the check at `path` reported, the one nearest its limit. How many
+    cases ran says least about the work, so a count is given only if there is nothing else."""
+    best: tuple[float, str] | None = None
+    for item in evidence:
+        value, limit = item.get("value"), item.get("limit")
+        relation = str(item.get("relation") or "")
+        if limit is None or not f"/{item.get('file', '')}".endswith(f"/{path}"):
+            continue
+        over, under = (limit, value) if relation.startswith(">") else (value, limit)
+        count = relation.strip("=") == "" or (relation.startswith(">")
+                                              and float(value).is_integer())
+        used = -1.0 if count else \
+            abs(over / under) if under else float("inf") if over else 0.0
+        if best is None or used > best[0]:
+            best = used, f"{_number(value)} (must be {relation or 'within'} {_number(limit)})"
+    return best[1] if best else ""
+
+
+def card(plan: Plan, contract: Contract, outcomes: list, evidence: list[dict],
+         before: dict[str, str], decisions: str, changed: list[str], deleted: list[str],
+         edited: list[str], size: str) -> list[str]:
+    """What the owner has got, at a glance: the report's facts without its explanations."""
+    lines = [f"**{headline(plan)}**", ""] if headline(plan) else []
+    odd = []
+    for row in plan.acceptance:
+        judge = contract.check(row.check)
+        passed = next((o.passed for o in outcomes if o.check_id == judge.id), None)
+        mark = {True: "\u2705", False: "\u274c", None: "\u2796 not run:"}[passed]
+        number = tightest(row.final, evidence)
+        lines.append(f"- {mark} {row.row}: {row_label(row)}" + (f" **{number}**" if number else ""))
+        if passed and before.get(row.row) != "red":
+            odd.append(f"{row.row} was not shown to fail before the work, so its pass says less")
+    bad = [o.check_id for o in outcomes if not o.passed]
+    lines.append(f"- \u274c Failing: {', '.join(f'`{name}`' for name in bad)}" if bad else
+                 f"- \u2705 All {len(outcomes)} of the repository's checks" if outcomes else
+                 "- \u2796 No check was run")
+    lines.append("")
+    differs = [clip(line[4:], 160) for line in decisions.splitlines() if line.startswith("### ")]
+    differs += [clip(change, 160) for change in changed[:5]]
+    if len(changed) > 5:
+        differs.append(f"{len(changed) - 5} more, in the report")
+    if differs:
+        lines += ["**Not as in the brief you approved**", ""] + [f"- {d}" for d in differs] + [""]
+    odd += [f"{what}: {clip(', '.join(f'`{p}`' for p in paths), 200)}" for what, paths in (
+        ("Deleted", deleted), ("Changed existing tests", edited)) if paths]
+    if odd:
+        lines += ["**Out of the ordinary**", ""] + [f"- {line}" for line in odd] + [""]
+    said = [] if differs else ["Built as in the brief."]
+    said += [] if deleted or edited else ["Nothing deleted, no existing test changed."]
+    return lines + [" ".join([*said, size]), ""]
 
 
 def first_plan(repo: Repo, head: str, slug: str, contract: Contract) -> Plan | None:
@@ -205,7 +267,7 @@ def report_section(repo: Repo, head: str, plan: Plan, contract: Contract,
                       "was not compared: "
                       + ", ".join(f"`{p}`" for p in rebuilt["opaque"]) + ".", ""]
         lines += ["This shows that the numbers below are the ones the code computes. It does "
-                  "not show that the code computes the right thing: the acceptance rows above "
+                  "not show that the code computes the right thing: the acceptance rows below "
                   "speak to that, as far as they go.", ""]
     else:
         problems = rebuilt.get("problems") or ["The report's build failed; see the checks below."]
@@ -252,20 +314,32 @@ def report(repo: Repo, base: str, head: str, plan: Plan, contract: Contract, *, 
     origin = f"Request #{plan.request}. " if plan.request else ""
     verdict = {"green": "Every condition for acceptance holds.",
                "failed": "**Not ready to accept.**", "pending": "Not ready yet."}.get(state, state)
-    auto = bool(landing) and landing.get("mode") == "auto"
+    auto = bool(landing) and landing.get("mode") in ("auto", "checks")
     alone = auto and bool(landing.get("alone"))
     approving = ("" if alone else " Approving this pull request accepts the "
                  + ("analysis and its report" if plan.kind == "analysis" else "feature")
                  + "; the gate then merges it.")
-    lines += [f"{origin}Feature `{plan.slug}` at commit `{head[:10]}`. {verdict}", "",
-              "This report is assembled by the gate from its own records and from the checks "
-              "it just ran on this commit." + approving, ""]
+    lines += [f"{origin}Feature `{plan.slug}` at commit `{head[:10]}`. {verdict}" + approving, ""]
     if state != "green":
         lines += [f"- {reason}" for reason in reasons] + [""]
     if auto:
         lines += [_landing_paragraph(landing, plan), ""]
 
-    lines += ["## Acceptance rows", ""]
+    decided = (repo.read(head, decisions_path(plan.slug)) or b"").decode("utf-8", "replace")
+    changed = amendments(first_plan(repo, head, plan.slug, contract), plan)
+    entries = [e for e in repo.diff(base, head) if not e.path.startswith("specs/")]
+    counts = repo.changed_lines(base, head)
+    deleted = [e.path for e in entries if e.deleted]
+    edited = [e.path for e in entries if e.status == "M" and contract.is_test(e.path)]
+    source = sum(counts.get(e.path, 0) for e in entries if not contract.is_test(e.path))
+    tests = sum(counts.get(e.path, 0) for e in entries if contract.is_test(e.path))
+    size = f"{len(entries)} files: {source} changed lines outside tests and {tests} in tests."
+    lines += card(plan, contract, outcomes, evidence, before, decided, changed, deleted, edited,
+                  size)
+    if plan.kind == "analysis":  # never folded: it is what the owner is here to judge
+        lines += report_section(repo, head, plan, contract, rebuilt, seed)
+
+    top, lines = lines, ["## Acceptance rows", ""]
     if plan.acceptance:
         lines += ["| Row | What was approved | Kind | Threshold | Measured on this commit | "
                   "Before its component | Judged by |",
@@ -294,13 +368,10 @@ def report(repo: Repo, base: str, head: str, plan: Plan, contract: Contract, *, 
                   "component."]
     elif plan.kind == "analysis":
         lines += ["No row of this analysis is checked by a test. What the gate checked is the "
-                  "report's rebuild, below."]
+                  "report's rebuild, above."]
     else:
         lines += ["No acceptance rows."]
     lines.append("")
-
-    if plan.kind == "analysis":
-        lines += report_section(repo, head, plan, contract, rebuilt, seed)
 
     lines += ["## Checks on this commit", "", "| Check | Kind | Result | Time |",
               "| --- | --- | --- | --- |"]
@@ -316,26 +387,17 @@ def report(repo: Repo, base: str, head: str, plan: Plan, contract: Contract, *, 
     lines.append("")
 
     lines += ["## Decisions and changes to what was approved", ""]
-    decisions = repo.read(head, decisions_path(plan.slug))
-    changed = amendments(first_plan(repo, head, plan.slug, contract), plan)
-    if decisions:
+    if decided:
         # The file's own title is dropped; its entries are headed "### D1: ...".
-        lines += [line for line in decisions.decode("utf-8", "replace").strip().splitlines()
+        lines += [line for line in decided.strip().splitlines()
                   if not line.startswith("# ")] + [""]
     if changed:
         lines += ["Against the brief approved at Gate 1:", ""] + [f"- {c}" for c in changed] + [""]
-    if not decisions and not changed:
+    if not decided and not changed:
         lines += ["None. The acceptance rows and their checks are as approved at Gate 1.", ""]
 
     lines += ["## What changed in the repository", ""]
-    entries = [e for e in repo.diff(base, head) if not e.path.startswith("specs/")]
-    counts = repo.changed_lines(base, head)
-    deleted = [e.path for e in entries if e.deleted]
-    source = sum(counts.get(e.path, 0) for e in entries if not contract.is_test(e.path))
-    tests = sum(counts.get(e.path, 0) for e in entries if contract.is_test(e.path))
-    edited = [e.path for e in entries if e.status == "M" and contract.is_test(e.path)]
-    lines += [f"{len(entries)} files: {source} changed lines outside tests and {tests} in tests.",
-              "", f"- Deleted: {', '.join(f'`{p}`' for p in deleted) or 'nothing'}",
+    lines += [size, "", f"- Deleted: {', '.join(f'`{p}`' for p in deleted) or 'nothing'}",
               f"- Existing tests changed: {', '.join(f'`{p}`' for p in edited) or 'none'}"]
     reviewed = sorted(name for name, record in merged.items() if record.get("approved"))
     lines += [f"- Merged on the owner's review, not on the checks alone: "
@@ -369,4 +431,4 @@ def report(repo: Repo, base: str, head: str, plan: Plan, contract: Contract, *, 
                   "the seed and the data hashes for this decision are kept on the factory's "
                   f"machine under `{archive}`. `factory audit` lists the archive and checks it "
                   "against its own hashes.", ""]
-    return "\n".join(lines).rstrip() + "\n"
+    return "\n".join([*top, fold("The whole evidence report", "\n".join(lines))])

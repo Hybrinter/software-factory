@@ -35,6 +35,7 @@ from factory.planning import (
     draft_from_plan,
     normalise,
     unchanged_rows,
+    without_card,
 )
 from factory.prompts import CHANGE_OUTCOMES, CHANGE_SCHEMA, CHANGED, planner_prompt
 
@@ -64,7 +65,7 @@ def change_problems(approved: dict, plan: dict, merged: set[str], rebuild: list[
             problems.append(f"`rebuild` names `{name}`. It is only for a merged component that "
                             "owns no row. For another, change a row or add one.")
     rows = {row["id"] for row in plan["rows"]}
-    if normalise(plan) == normalise(approved) and not rebuild:
+    if without_card(normalise(plan)) == without_card(normalise(approved)) and not rebuild:
         problems.append("This is the plan as it was approved. Change what the owner asked for, or "
                         "use `outcome: reply`.")
     elif names <= merged and rows == set(owner) == same and not rebuild:

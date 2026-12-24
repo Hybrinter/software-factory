@@ -196,6 +196,10 @@ def measure(store: st.Store, records: list[dict], targets: list[str], start: flo
     for name in targets:
         held = gate.standing(records, name)
         landing[name] = {"clean": held.clean, "needed": held.needed, "earned": held.earned}
+        last = next((r["landing"] for r in reversed(records) if r.get("target") == name
+                     and isinstance(r.get("landing"), dict)), {})
+        if last.get("mode") == "checks":
+            landing[name]["checks"] = True
     return {
         "landing": landing,
         "features": features, "stopped": len(stopped), "waiting": len(waiting),
@@ -273,7 +277,8 @@ def weekly(store: st.Store, records: list[dict], targets: list[str], start: floa
             "| Target | Consecutive clean acceptances | Automatic landing |",
             "| --- | --- | --- |"]
     for name, row in m["landing"].items():
-        verdict = "earned" if row["earned"] else f"not yet: {row['needed']} needed"
+        verdict = "on every check (`landing: checks`)" if row.get("checks") else \
+            "earned" if row["earned"] else f"not yet: {row['needed']} needed"
         out.append(f"| `{name}` | {row['clean']} | {verdict} |")
 
     out += ["", "### Builders", ""]

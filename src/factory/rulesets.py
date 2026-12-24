@@ -59,18 +59,18 @@ def definitions(target: RepoConfig, gate_app_id: int, landing: str = "approve") 
 
     return [
         ruleset("feature", f"refs/heads/{target.feature_prefix}**", owner_review=False),
-        ruleset("trunk", f"refs/heads/{target.trunk}", owner_review=landing != "auto"),
+        ruleset("trunk", f"refs/heads/{target.trunk}", owner_review=landing == "approve"),
     ]
 
 
 def trunk_landing(target: RepoConfig, client) -> str:
-    """`auto` only when the contract on the trunk says so; `approve` otherwise."""
+    """What the contract on the trunk says; `approve` if it cannot be read."""
     try:
         status, data = client.request("GET", f"/contents/.factory/repo.yaml?ref={target.trunk}")
         if status != 200:
             return "approve"
         text = base64.b64decode(data["content"])
-        return "auto" if load_contract(text).landing == "auto" else "approve"
+        return load_contract(text).landing
     except Exception:
         return "approve"
 
@@ -93,9 +93,9 @@ def apply(target: RepoConfig, owner_token: str) -> list[str]:
         if status not in (200, 201):
             raise GitHubError(status, f"ruleset {ruleset['name']}: {data}")
         lines.append(f"{verb} {ruleset['name']} (enforcement {data['enforcement']})")
-    if landing == "auto":
+    if landing != "approve":
         lines.append(
-            f"landing: auto on {target.trunk}: "
+            f"landing: {landing} on {target.trunk}: "
             "the trunk ruleset does not require the owner's review"
         )
     else:

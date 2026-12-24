@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 from factory.asking import MAX_OPTIONS
+from factory.brief import clip
 from factory.contract import Contract
 from factory.globs import GlobError, compile_glob, matches_any
 from factory.plan import (
@@ -45,6 +46,7 @@ def normalise(raw: dict) -> dict:
     blast = raw.get("blast_radius") or {}
     return {
         "title": " ".join(str(raw.get("title", "")).split())[:80],
+        **({"headline": headline} if (headline := clip(raw.get("headline"), 240)) else {}),
         "summary": str(raw.get("summary", "")).strip(),
         "interfaces": str(raw.get("interfaces", "")).strip(),
         "questions": [
@@ -54,9 +56,10 @@ def normalise(raw: dict) -> dict:
             for q in raw.get("questions") or [] if isinstance(q, dict)],
         "assumptions": _strings(raw.get("assumptions")),
         "rows": [
-            {key: str(row.get(key, "")).strip()
-             for key in ("id", "statement", "kind", "threshold", "source", "component", "check",
-                         "final")}
+            {**{key: str(row.get(key, "")).strip()
+                for key in ("id", "statement", "kind", "threshold", "source", "component",
+                            "check", "final")},
+             **({"short": short} if (short := clip(row.get("short"), 100)) else {})}
             for row in raw.get("rows") or [] if isinstance(row, dict)],
         "judgements": [
             {"id": str(j.get("id", "")).strip(),
@@ -74,6 +77,14 @@ def normalise(raw: dict) -> dict:
         "max_changed_lines": raw.get("max_changed_lines")
         if isinstance(raw.get("max_changed_lines"), int) else None,
     }
+
+
+def without_card(plan: dict) -> dict:
+    """A plan without the words that only the owner's card shows: they change nothing that
+    is built."""
+    return {**{key: value for key, value in plan.items() if key != "headline"},
+            "rows": [{key: value for key, value in row.items() if key != "short"}
+                     for row in plan["rows"]]}
 
 
 def _cycle(components: list[dict]) -> str | None:
@@ -267,6 +278,7 @@ def draft_from_plan(plan: Plan) -> dict:
     it with the same steps that wrote it."""
     return {
         "title": plan.title, "summary": plan.summary.strip(),
+        **({"headline": plan.headline} if plan.headline else {}),
         "interfaces": plan.interfaces.strip(),
         "questions": [{"question": q.question, "options": list(q.options),
                        "default": q.default} for q in plan.questions],
@@ -275,7 +287,8 @@ def draft_from_plan(plan: Plan) -> dict:
         "assumptions": list(plan.assumptions),
         "rows": [{"id": a.row, "statement": a.statement, "kind": a.kind,
                   "threshold": a.threshold, "source": a.source, "component": a.component,
-                  "check": a.check, "final": a.final} for a in plan.acceptance],
+                  "check": a.check, "final": a.final,
+                  **({"short": a.short} if a.short else {})} for a in plan.acceptance],
         "judgements": [{"id": j.row, "statement": j.statement} for j in plan.judgements],
         "components": [
             {"name": c.name, "purpose": c.purpose, "paths": list(c.paths),

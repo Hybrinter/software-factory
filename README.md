@@ -61,7 +61,9 @@ planners from two vendors criticise each other and agree on one plan first. Then
 brief, a pull request to approve. To
 change anything before you approve, comment on either; to call it off, close the issue. Once it is
 approved the work is built and merged without you, and comes back as an evidence report to
-approve. Both pull requests get an announcement: a page on their Artifacts tab that says what
+approve. A repository whose checks are strong can say `landing: checks` in its contract: the work
+then lands by itself when they all pass, and your approval of the brief is the only one. Each pull
+request opens with a short card to decide from, with the whole text folded under it. Both get an announcement: a page on their Artifacts tab that says what
 the work does for a user, written like a company's post about a new feature. The tab is a preview
 that each person turns on for themselves, on GitHub under Feature preview, "Pull Request
 Artifacts". You can still change your mind: comment on the request, and the planner answers you or

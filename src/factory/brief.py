@@ -3,7 +3,8 @@
 `plan.yaml` is the machine form of a feature's plan and `brief.md` is the same content
 for a person. The brief is not written by hand or by a model: it is rendered from the
 plan by this module, and the gate refuses a brief pull request whose `brief.md` is not
-exactly that rendering. What the owner reads is therefore what the gate enforces.
+exactly that rendering. What the owner approves is therefore what the gate enforces.
+The pull request shows it folded, under a card made from the same plan for a quick look.
 """
 
 from __future__ import annotations
@@ -12,10 +13,12 @@ import hashlib
 
 import yaml
 
+from factory.contract import Contract
 from factory.plan import STAGED_SUFFIX, Plan, acceptance_dir
 
 BRIEF_NAME = "brief.md"
 DECISIONS_NAME = "decisions.md"
+CARD_CHOICES = 3  # choices the card shows; the plan's questions always, then assumptions
 
 
 def brief_path(slug: str) -> str:
@@ -31,8 +34,74 @@ def _cell(text: str) -> str:
     return " ".join(str(text).split()).replace("|", "\\|") or "-"
 
 
+def clip(text, limit: int) -> str:
+    """Text on one line and at most `limit` characters, cut between words."""
+    line = " ".join(str(text or "").split())
+    return line if len(line) <= limit else line[:limit].rsplit(" ", 1)[0].rstrip(" ,;:.") + " ..."
+
+
+def fold(title: str, text: str) -> str:
+    """Text the owner opens only if they want it."""
+    text = text.strip("\n").replace("</details>", "&lt;/details&gt;")
+    return f"<details>\n<summary><b>{title}</b></summary>\n\n{text}\n\n</details>\n"
+
+
 def _code_list(items) -> str:
     return ", ".join(f"`{item}`" for item in items) or "nothing"
+
+
+def headline(plan: Plan) -> str:
+    """What the owner gets, in a sentence: the planner's, or how its summary starts."""
+    return clip(plan.headline or plan.summary.strip().split("\n\n")[0], 240)
+
+
+def row_label(row) -> str:
+    return clip(row.short or row.statement, 100)
+
+
+def render_card(plan: Plan, contract: Contract) -> str:
+    """The brief as the owner decides on it: what they get, what will be true, what was
+    chosen for them and what is out of the ordinary. The brief itself goes below it."""
+    lines = [f"**{headline(plan)}**", ""] if headline(plan) else []
+    if plan.acceptance:
+        lines += ["**Done means**", ""]
+        lines += [f"- {row.row}: {row_label(row)}" for row in plan.acceptance] + [""]
+    elif plan.kind == "refactor":
+        lines += ["**Done means** every existing check still passes, and nothing behaves "
+                  "differently.", ""]
+    if plan.judgements:
+        lines += ["**You will judge**", ""]
+        lines += [f"- {j.row}: {clip(j.statement, 140)}" for j in plan.judgements] + [""]
+
+    chosen = [f"{clip(q.question, 140)} **{clip(q.default, 100).rstrip('.')}**"
+              for q in plan.questions]
+    left = plan.assumptions[max(0, CARD_CHOICES - len(chosen)):]
+    chosen += [clip(a, 160) for a in plan.assumptions[:len(plan.assumptions) - len(left)]]
+    if chosen:
+        lines += ["**Chosen for you.** Comment to change one.", ""]
+        lines += [f"- {line}" for line in chosen]
+        lines += [f"- {len(left)} smaller one(s) under Assumptions below"] if left else []
+        lines.append("")
+
+    odd = [f"The check for {row.row} differs from the row: {clip(row.gap, 160)}"
+           for row in plan.acceptance if row.gap.strip()]
+    odd += [f"{what}: {clip(_code_list(items), 200)}" for what, items in (
+        ("Deletes or rewrites", plan.blast.deleted),
+        ("Adds a dependency", plan.blast.dependencies),
+        ("Changes existing tests", plan.changed_tests)) if items]
+    again: dict[str, list[str]] = {}
+    for path in dict.fromkeys(p for c in plan.components for p in c.paths):
+        # A pattern may hold paths of both sorts, so nothing is said of one.
+        reason = None if any(mark in path for mark in "*?[{") else contract.review_reason(path)
+        if reason:
+            again.setdefault(reason, []).append(path)
+    odd += [f"Needs your approval again once built, {clip(_code_list(paths), 200)}: {reason}"
+            for reason, paths in again.items()]
+    if odd:
+        lines += ["**Out of the ordinary**", ""] + [f"- {line}" for line in odd] + [""]
+    else:
+        lines += ["Nothing is deleted, no dependency is added and no existing test changes.", ""]
+    return "\n".join(lines)
 
 
 def render_brief(plan: Plan) -> str:
@@ -144,6 +213,8 @@ def plan_document(draft: dict, slug: str, request: int | None, kind: str,
     if request:
         document["request"] = request
     document["title"] = str(draft.get("title", "")).strip()
+    if draft.get("headline"):
+        document["headline"] = str(draft["headline"])
     for key in ("summary", "interfaces"):
         if str(draft.get(key, "")).strip():
             document[key] = str(draft[key]).strip() + "\n"
@@ -182,6 +253,8 @@ def plan_document(draft: dict, slug: str, request: int | None, kind: str,
                  "staged": staged_path(slug, row["final"]),
                  "sha256": hashlib.sha256(text.encode()).hexdigest(),
                  "final": row["final"], "component": row["component"], "check": row["check"]}
+        if row.get("short"):
+            entry["short"] = str(row["short"])
         if str(row.get("gap", "")).strip():
             entry["gap"] = str(row["gap"])
         acceptance.append(entry)

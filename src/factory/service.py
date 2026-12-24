@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -23,6 +24,7 @@ from factory.contract import CONTRACT_PATH, ContractError
 from factory.gate import (
     State,
     Verdict,
+    checks_holds,
     evaluate_brief,
     evaluate_component,
     evaluate_decision,
@@ -54,6 +56,9 @@ NIGHTLY_CHECK = "factory/nightly"
 # never reports one: anything that is not green must block.
 CONCLUSIONS = {State.GREEN: "success", State.FAILED: "failure", State.REVIEW: "action_required",
                State.PENDING: None}
+# A repository's own CI may be required beside the gate's check, and take longer than it.
+# How long the gate waits for that before it reports that GitHub would not merge.
+AWAIT_S, AWAIT_EVERY_S = 1800, 20
 
 
 class Kind(enum.Enum):
@@ -361,7 +366,7 @@ class GateService:
             return target, None
         acceptance = target.kind is Kind.ACCEPTANCE and verdict.state is not State.PENDING
         landing = self.landing_of(pull, target, verdict, head, approved) if acceptance else None
-        hold = landing["hold"] if landing else None
+        hold = verdict.hold = landing["hold"] if landing else None
         if hold:
             self.github.report_check(CHECK_NAME, head, "action_required", f"review: {hold}",
                                      f"{hold}\n\n{verdict.markdown()}")
@@ -381,8 +386,8 @@ class GateService:
         if keep:
             self.archive(number, pull, target, verdict, head, approved, None, body)
         merged = None
-        # A finished feature lands only once the owner has approved it, or the record
-        # is earned under `landing: auto`; until then the gate leaves the pull request alone.
+        # A finished feature lands only once the owner has approved it, unless the contract's
+        # `landing` lets it land alone; until then the gate leaves the pull request be.
         waiting_for_owner = target.kind is Kind.ACCEPTANCE and not approved \
             and not (landing and landing["alone"])
         if verdict.state is State.GREEN and merge and not waiting_for_owner:
@@ -390,13 +395,9 @@ class GateService:
             # of it, `settle` completes the record from this one.
             self.record(number, pull, target, verdict, head, None, approved, merging=True,
                         landing=landing)
-            # GitHub computes mergeability a moment after the check is reported.
-            for attempt in range(5):
-                merged, message = self.github.merge(number, head)
-                if merged:
-                    break
-                time.sleep(2 + attempt)
+            merged, message = self.merge(number, pull["base"]["ref"], head)
             if not merged:
+                verdict.refused = message
                 verdict.reasons.append(f"GitHub did not merge it: {message}")
         verdict.merged = merged
         self.record(number, pull, target, verdict, head, merged, approved, landing=landing)
@@ -404,7 +405,40 @@ class GateService:
             self.archive(number, pull, target, verdict, head, approved, merged, body)
         return target, verdict
 
-    # -- landing: auto -----------------------------------------------------------
+    def merge(self, number: int, base_ref: str, head: str) -> tuple[bool, str]:
+        """Merge a green pull request. GitHub refuses at first: it computes mergeability a
+        moment after the check is reported, and other required checks may still run."""
+        deadline = time.monotonic() + AWAIT_S
+        tries = 0
+        while True:
+            merged, message = self.github.merge(number, head)
+            if merged:
+                return True, message
+            if time.monotonic() < deadline and self.awaited(base_ref, head):
+                time.sleep(AWAIT_EVERY_S)
+                continue
+            tries += 1
+            if tries == 5:
+                return False, message
+            time.sleep(1 + tries)
+
+    def awaited(self, base_ref: str, head: str) -> list[str]:
+        """The checks a branch requires, beside the gate's own, that have not finished on a
+        commit. Empty if GitHub cannot say."""
+        try:
+            status, rules = self.github.request(
+                "GET", f"/rules/branches/{urllib.parse.quote(base_ref, safe='')}")
+            if status != 200 or not isinstance(rules, list):
+                return []
+            names = {check["context"] for rule in rules
+                     if rule.get("type") == "required_status_checks"
+                     for check in rule["parameters"]["required_status_checks"]}
+            return sorted(name for name in names - {CHECK_NAME}
+                          if self.github.status_state(head, name) is None)
+        except (GitHubError, OSError, KeyError, TypeError):
+            return []
+
+    # -- landing without the owner -------------------------------------------------
     def landing_of(self, pull: dict, target: Target, verdict: Verdict, head: str,
                    approved: bool) -> dict:
         """The landing record for one acceptance decision, and whether the check is held."""
@@ -415,10 +449,11 @@ class GateService:
             error = f"{type(err).__name__}: {err}"[:300]
         mode = "approve"
         kind = "analysis"
+        trusted = plan = None
         try:
-            contract = read_contract(self.mirror, f"refs/heads/{pull['base']['ref']}")
-            if contract is not None:
-                mode = contract.landing
+            trusted = read_contract(self.mirror, f"refs/heads/{pull['base']['ref']}")
+            if trusted is not None:
+                mode = trusted.landing
         except Exception:
             mode = "approve"
         try:
@@ -433,6 +468,13 @@ class GateService:
         green = verdict.state is State.GREEN
         alone = green and error is None and lands_without_owner(mode, kind, record)
         hold = None
+        held: list[str] = []
+        if mode == "checks" and green:
+            held = ["the landing record could not be read"] if error is not None else \
+                self.checks_hold(pull, plan, trusted, verdict, head)
+            alone = not held
+            if held and not approved:
+                hold = "; ".join(held) + evidence.HELD
         if mode == "auto" and green and not approved and not alone:
             if kind == "analysis":
                 hold = "an analysis never lands automatically; waiting for the owner's approval"
@@ -443,9 +485,24 @@ class GateService:
                         "waiting for the owner's approval")
         landing = {"mode": mode, "alone": alone, "clean": record.clean,
                    "needed": record.needed, "reset": record.reset, "hold": hold}
+        if held:
+            landing["held"] = "; ".join(held)
         if error is not None:
             landing["error"] = error
         return landing
+
+    def checks_hold(self, pull: dict, plan, trusted, verdict: Verdict, head: str) -> list[str]:
+        """Why a feature waits for the owner under `landing: checks`. If that cannot be
+        worked out, it waits."""
+        if plan is None:
+            return ["its plan could not be read"]
+        try:
+            base = f"refs/heads/{pull['base']['ref']}"
+            changed = [entry.path for entry in self.mirror.diff(base, head)]
+            return checks_holds(plan, trusted, changed, verdict.rows, self.records(),
+                                self.flagged_checks())
+        except Exception as err:
+            return [f"whether it may land alone could not be worked out ({type(err).__name__})"]
 
     def observe(self) -> list[dict]:
         """Write down rejections, reverts, escaped issues and problem ticks not yet

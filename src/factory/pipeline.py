@@ -29,7 +29,14 @@ from factory import intake
 from factory import store as st
 from factory.agents import BUILDER_TOOLS
 from factory.asking import DECISION_LABEL
-from factory.brief import brief_path, plan_document, render_brief, staged_path
+from factory.brief import (
+    brief_path,
+    fold,
+    plan_document,
+    render_brief,
+    render_card,
+    staged_path,
+)
 from factory.config import RepoConfig, judge_job
 from factory.contract import Contract
 from factory.gate import read_contract
@@ -54,10 +61,9 @@ MAX_AUTHOR_ROUNDS = 2  # times a check goes back to its author
 MAX_CHECK_BYTES = 200_000
 REVISED = "the owner changed the request while it was being planned"
 NO_TARGET = "The request does not say which target it is for."
-BRIEF_FOOTER = ("\n---\n\n**Gate 1.** Approve this pull request to accept the brief; the build "
-                "starts then. To change anything, including a default, comment here or on "
-                "the request and the brief is revised. The gate has confirmed that this text is "
-                "the plan it will enforce.\n")
+BRIEF_FOOTER = ("**Gate 1.** Approve this pull request to start the build. To change anything, "
+                "comment here or on the request.{landing}\n\n")
+LANDS_ALONE = " If every check then passes, it lands without asking you again."
 
 
 def now_utc() -> str:
@@ -713,7 +719,12 @@ class RequestSteps:
             return True
         work = target.work_branch(request.slug, "brief")
         workshop.push(commit, work)
-        body = files[brief_path(request.slug)] + BRIEF_FOOTER
+        plan = load_plan(files[plan_path(request.slug)], request.slug, contract)
+        alone = contract.landing == "checks" and plan.kind != "analysis"
+        body = (render_card(plan, contract) + "\n"
+                + BRIEF_FOOTER.format(landing=LANDS_ALONE if alone else "")
+                + fold("The whole brief, as the gate will enforce it",
+                       files[brief_path(request.slug)]))
         number = hub.ensure_pr(work, branch, f"Brief: {title}", body)
         hub.update_pr(number, body, f"Brief: {title}")
         if number != request.brief_pr:
