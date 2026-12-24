@@ -38,10 +38,10 @@ from test_changes import C1_LOUD, LOUD, SHOUT
 from test_pipeline import AMEND, C1, C1_PATH, C1_WRONG, FORM, GOOD, OBJECTION, PLAN, SLUG
 
 HUB_CALLS = ("ensure_pr", "update_pr", "post_review", "comment", "label", "unlabel",
-             "open_issue", "close_issue", "pin")
+             "open_issue", "close_issue", "pin", "publish_page")
 AGENT_CALLS = ("build", "review", "claude_task", "agy_task")
 HUB_ATTRS = ("pulls", "titles", "bodies", "merged", "closed", "heads", "reviews",
-             "comments", "labels", "issues", "approvals", "words", "clock", "pinned")
+             "comments", "labels", "issues", "approvals", "words", "clock", "pinned", "pages")
 # Just after these, something exists on GitHub that the daemon has not written down.
 ALWAYS = ("after ensure_pr", "after gate", "after push", "after post_review", "after comment",
           "after open_issue")
@@ -369,6 +369,7 @@ def picture(world: World) -> dict:
         "pulls": sorted((*pair, status[n]) for n, pair in hub.pulls.items()),
         "comments": sorted((n, NOTE.sub("", body)) for n, body in hub.comments),
         "reviews": sorted((hub.pulls[n][0], body) for n, _sha, body in hub.reviews),
+        "pages": sorted((hub.pulls[n][0], *page[:2]) for n, page in hub.pages.items()),
         "labels": sorted(hub.labels),
         "issues": sorted((i["title"], i["state"], *i["labels"]) for i in hub.issues.values()),
         "decisions": [(d.state, d.cause) for d in world.store.decisions()],

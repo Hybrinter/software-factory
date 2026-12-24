@@ -236,7 +236,7 @@ const ic = (k, c = '') => `<svg class="i ${c} ${k === 'spin' ? 'spin' : ''}" vie
 const vendor = run => run ? ic(run.harness, 'v') : '';
 const WAIT = {vendor: 'vendor', gate: 'slot', slot: 'slot', retry: 'slot'};
 const STAGE = {plan: 'Plan', council: 'Council', acceptance: 'Checks', translate: 'Read back', compare: 'Compare', build: 'Build',
-  review: 'Review', gate: 'Gate', merge: 'Merge', explore: 'Explore', onboard: 'Onboard', decide: 'Decide',
+  review: 'Review', gate: 'Gate', merge: 'Merge', explore: 'Explore', onboard: 'Onboard', decide: 'Decide', announce: 'Announce',
   condense: 'Condense', proof: 'Try checks', nightly: 'Nightly', work: 'Working', you: 'Owner'};
 const CAUSE = {check_wrong: 'Wrong check', blocked: 'Blocked', exhausted: 'Attempts spent', blocked_twice: 'Blocked twice',
   review_mode: 'Owner review', credential: 'Credential', reviewer_failed: 'Reviewer failed'};
@@ -423,7 +423,7 @@ const lastStep = a => a ? `<span class="f stp"><span class="nw">${esc(a.tools[a.
 function slotCard(s) {
   if (!s) return `<div class="card rc e"><span class="f"><i class="seat"></i>Free</span></div>`;
   const f = D.requests.find(f => f.target === s.target && f.slug === s.slug), c = f && s.component && part(f, s.component);
-  const z = running(s, f ? (c ? c.runs : f.planning) : []), pair = z.all.length > 1;
+  const z = running(s, f ? (c ? c.runs : s.component ? f.announcements : f.planning) : []), pair = z.all.length > 1;
   // Work with no request behind it: the owner's own pull request, or the nightly stage.
   const name = f ? hit(key(f, c), 'nm2 el', esc(c ? c.name : f.title)) : link(s.url, s.pr ? '#' + s.pr : esc(s.slug || s.target || 'Upkeep'), `nm2 ${s.url ? 'lk' : ''}`);
   return `<div class="card rc r st"><span class="f run">${ic('spin')}<span class="b nw">${STAGE[z.stage] || esc(z.stage)}</span><span class="m el">${esc(s.target)}</span><span class="sp">${live(z.since, 'clk', 'b')}</span></span><span class="f">${name}</span>

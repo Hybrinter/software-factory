@@ -43,6 +43,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from factory import store as st
+from factory.announcing import ANNOUNCEMENT, AnnounceSteps
 from factory.asking import AskingSteps
 from factory.building import DEFAULT_PARK_SECONDS, BuildSteps
 from factory.changes import ChangeSteps
@@ -81,7 +82,8 @@ def transient(err: BaseException) -> bool:
 
 
 class Daemon(RequestSteps, AskingSteps, ChangeSteps, CouncilSteps, CheckSteps, BuildSteps,
-             DecisionSteps, LandingSteps, UpkeepSteps, ExploreSteps, OnboardSteps):
+             DecisionSteps, LandingSteps, AnnounceSteps, UpkeepSteps, ExploreSteps,
+             OnboardSteps):
     clock = staticmethod(time.time)
 
     def __init__(self, config: Config, store: st.Store, agents, *, scanner: Scanner,
@@ -530,6 +532,13 @@ class Daemon(RequestSteps, AskingSteps, ChangeSteps, CouncilSteps, CheckSteps, B
 
         return self.guarded(f"{target_name}/{slug}", _act, (request.target, request.issue))
 
+    def _announce_task(self, request: st.RequestState) -> bool:
+        def _act() -> bool:
+            cur = self.store.request(request.target, request.issue)
+            return cur is not None and self.announce_step(cur)
+
+        return self.guarded(f"{request.target}/{request.slug}/{ANNOUNCEMENT}", _act)
+
     def _attempt(self, work_key: str, action) -> tuple[bool, bool]:
         """Do one piece of work in this thread: whether it moved, and whether it ran the
         gate. A step that only looked at GitHub is cheap to repeat; a gate run is not."""
@@ -628,6 +637,13 @@ class Daemon(RequestSteps, AskingSteps, ChangeSteps, CouncilSteps, CheckSteps, B
                 if not has_comp and eligible(land_key, locks):
                     tasks.append((land_key, locks,
                                   lambda r=req, t=target_name, s=slug: self._land_task(r, t, s)))
+
+        # Last, because nothing waits for one, and beside the request, which still hears the owner.
+        for req in self.store.requests((st.R_BRIEF, st.R_ACCEPTANCE)):
+            work_key = f"announce:{req.target}/{req.slug}/{ANNOUNCEMENT}"
+            if req.target in self.config.targets and eligible(work_key, {work_key}) \
+                    and self.announcement_due(req) is not None:
+                tasks.append((work_key, {work_key}, lambda r=req: self._announce_task(r)))
 
         if not tasks:
             upkeep_steps = (

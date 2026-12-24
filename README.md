@@ -38,7 +38,7 @@ git. Listing one again brings it back.
 
 | Path | What it is |
 | --- | --- |
-| `src/factory/` | The gate (contract and plan schemas, tree builder, auto-merge rule, check runner, `doctor`, the service that reports `factory/gate`) and the daemon (intake, planner and acceptance author, back-translation, builder and reviewer runs, decisions, sync and acceptance, agent sandbox, credential scan, quota records, recovery after a stop, the nightly stage and the weekly report, explore requests and onboarding). Phase 5 added data mounts, the report rebuild and the audit archive to the gate |
+| `src/factory/` | The gate (contract and plan schemas, tree builder, auto-merge rule, check runner, `doctor`, the service that reports `factory/gate`) and the daemon (intake, planner and acceptance author, back-translation, builder and reviewer runs, decisions, sync and acceptance, agent sandbox, credential scan, quota records, recovery after a stop, the nightly stage and the weekly report, the announcements, explore requests and onboarding). Phase 5 added data mounts, the report rebuild and the audit archive to the gate |
 | `tests/` | The factory's own tests, on a fixture repository with scripted agents, including a stop at every step of a request (`test_recovery.py`) and property tests (`properties/`) |
 | `.factory/`, `CODEOWNERS` | The factory's own contract, the image its checks run in, and who must approve changes to `main` |
 | `tools/` | The mutation check the nightly stage runs |
@@ -61,7 +61,10 @@ planners from two vendors criticise each other and agree on one plan first. Then
 brief, a pull request to approve. To
 change anything before you approve, comment on either; to call it off, close the issue. Once it is
 approved the work is built and merged without you, and comes back as an evidence report to
-approve. You can still change your mind: comment on the request, and the planner answers you or
+approve. Both pull requests get an announcement: a page on their Artifacts tab that says what
+the work does for a user, written like a company's post about a new feature. The tab is a preview
+that each person turns on for themselves, on GitHub under Feature preview, "Pull Request
+Artifacts". You can still change your mind: comment on the request, and the planner answers you or
 opens a pull request that changes the brief. If a decision is needed in between, it arrives as a small pull request with
 a recommendation. Once a week the daemon posts a report on a pinned issue.
 

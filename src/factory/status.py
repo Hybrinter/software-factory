@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 from factory import store as st
+from factory.announcing import ANNOUNCEMENT
 from factory.config import Config, RepoConfig, judge_job
 from factory.contract import Contract, ContractError
 from factory.gate import read_contract, read_plan
@@ -328,6 +329,7 @@ class Status:
                     "opened_at": opened, "closed_at": closed if opened else None}
 
         planning = [r for r in runs if r["component"] == "-"]
+        announcements = [r for r in runs if r["component"] == ANNOUNCEMENT]
         self._compared(planning, events)
         waits = state == st.R_ACCEPTANCE and str(row["note"]).startswith("every check passed")
         request = {
@@ -343,7 +345,8 @@ class Status:
             # Landed without the owner under `landing: auto`: there was no wait.
             "acceptance": pull(row["acceptance_pr"], last("Gate 2: every check passed")
                                if waits or "gate2" in touched else None, touched.get("gate2")),
-            "accepting": waits, "change": None, "planning": planning, "components": [],
+            "accepting": waits, "change": None, "planning": planning,
+            "announcements": announcements, "components": [],
             "waiting": None}
         busy = {(s["slug"], s["component"]) for s in found["slots"] if s["target"] == target}
         free = len(found["slots"]) < found["concurrency"]

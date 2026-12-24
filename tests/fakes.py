@@ -53,6 +53,7 @@ class FakeHub:
         self.words: list[tuple[int, str, str]] = []  # what the owner wrote: number, time, text
         self.clock = 0
         self.pinned: int | None = None
+        self.pages: dict[int, tuple[str, str, str]] = {}  # on each pull: name, HTML, commit
         self.tips = lambda branch: ""  # the commit of a branch on the stand-in remote
 
     def tick(self) -> str:
@@ -73,6 +74,9 @@ class FakeHub:
         self.bodies[number] = body
         if title:
             self.titles[number] = title
+
+    def publish_page(self, number, name, html, sha):
+        self.pages[number] = (name, html, sha)
 
     def pull(self, number):
         gone = number in self.merged or number in self.closed
@@ -168,6 +172,9 @@ class FakeHub:
         return "\n\n".join(body for n, body in self.comments if n == number)
 
 
+ANNOUNCED = "<!doctype html><title>Cube</title><h1>Cube any number</h1>"
+
+
 class FakeAgents:
     """Scripted agents. Each run pops the next script for its job."""
 
@@ -243,6 +250,9 @@ class FakeAgents:
         elif job == "compare":  # by default, every check says what its row says
             detail = {"rows": [{"row": row, "same": True, "difference": ""}
                                for row in re.findall(r"^### (\w+)$", kw["prompt"], re.M)]}
+        elif job == "announce":
+            (kw["worktree"] / "announcement.html").write_text(ANNOUNCED)
+            detail = {"outcome": "written", "summary": "Wrote the page."}
         else:
             return AgentResult(harness, kw["model"], failure="no_result",
                                summary="nothing was scripted for this run")

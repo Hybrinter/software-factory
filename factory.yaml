@@ -49,6 +49,8 @@ routing:
   council: {harness: agy, models: [gemini-4-neon-high]}
   compare: {harness: claude, models: [claude-opus-5-6]}
   decide: {harness: claude, models: [claude-opus-5-6]}
+  # Writes the announcement on the brief and on the acceptance pull request.
+  announce: {harness: agy, models: [gemini-4-neon-high]}
   # An exploration is one agent with no gate behind it. Onboarding is one agent whose
   # proposal the factory audits and the owner approves.
   explore: {harness: agy, models: [gemini-helium-high]}
