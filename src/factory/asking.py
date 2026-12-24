@@ -147,10 +147,13 @@ class AskingSteps:
             return False
         change = self.change_of(request.target, request.slug)
         offered = [request.acceptance_pr, change.pr if change else None] \
-            if self.store.resume_state(request) == st.R_BUILDING else [request.brief_pr]
+            if self.store.resume_state(request) == st.R_BUILDING else \
+            [] if request.state == st.R_BUILDING else [request.brief_pr]
         request.state, request.note = st.R_STOPPED, "the request was closed"
         with self.store.atomic():
             self.store.save_request(request)
+            if request.kind == intake.STAGED:
+                offered += self.drop_stages(request)
             for number in filter(None, offered):
                 self.store.queue(request.target, "close", number)
         self.note(request, request.note)

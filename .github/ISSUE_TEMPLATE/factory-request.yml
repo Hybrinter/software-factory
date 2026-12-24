@@ -32,8 +32,10 @@ body:
       description: >
         A feature adds or changes behaviour (a bug fix is a feature). A refactor changes
         none. An analysis delivers a report whose conclusions you judge. An explore
-        request answers a question on a scratch branch and merges nothing.
-      options: [feature, refactor, analysis, explore]
+        request answers a question on a scratch branch and merges nothing. A staged request is
+        for work too large for one brief: you approve a design first, then a short brief for
+        each stage, one after another.
+      options: [feature, refactor, analysis, explore, staged]
       default: 0
     validations:
       required: true

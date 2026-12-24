@@ -329,12 +329,14 @@ class Draft:
     for the brief. For each row, `checks` holds the text of its acceptance check, `authors` the
     vendor's harness that wrote it, `preflight` whether that check fails on the trunk as it
     must, `asserts` the back-translation and `verdicts` the comparison. A row with a check
-    that was rejected has the old text in `rejected` and the reason in `feedback`."""
+    that was rejected has the old text in `rejected` and the reason in `feedback`. `reply` is
+    what the planner of a design answered the owner, until that is posted."""
 
     FIELDS = {"plan": None, "request": None, "previous": None, "comments": [], "said": [],
               "council": None, "asking": [], "asked": [], "answers": [], "problems": [],
               "attempted": None, "checks": {}, "authors": {}, "rejected": {}, "feedback": {},
-              "rounds": {}, "preflight": {}, "asserts": {}, "verdicts": {}, "gaps": {}}
+              "rounds": {}, "preflight": {}, "asserts": {}, "verdicts": {}, "gaps": {},
+              "reply": ""}
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -382,6 +384,7 @@ class Draft:
             return
         if self.council is not None and not answering:
             self.council = {"stage": "done"}
+        self.reply = ""
         if self.plan is not None:
             self.previous, self.plan = self.plan, None
         self.comments += [[at, body] for at, body in words if [at, body] not in self.comments]

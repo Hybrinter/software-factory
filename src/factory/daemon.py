@@ -63,6 +63,7 @@ from factory.plan import PlanError
 from factory.runner import PodmanRunner, data_problem
 from factory.sandbox import Mount
 from factory.sides import Feature, Hub, Workshop, bot_identity
+from factory.staging import StagingSteps
 from factory.upkeep import UpkeepSteps
 
 VENDORS = {"claude": "Claude", "agy": "Google"}
@@ -83,7 +84,7 @@ def transient(err: BaseException) -> bool:
 
 class Daemon(RequestSteps, AskingSteps, ChangeSteps, CouncilSteps, CheckSteps, BuildSteps,
              DecisionSteps, LandingSteps, AnnounceSteps, UpkeepSteps, ExploreSteps,
-             OnboardSteps):
+             OnboardSteps, StagingSteps):
     clock = staticmethod(time.time)
 
     def __init__(self, config: Config, store: st.Store, agents, *, scanner: Scanner,
@@ -484,6 +485,8 @@ class Daemon(RequestSteps, AskingSteps, ChangeSteps, CouncilSteps, CheckSteps, B
         the request listens to the owner."""
         if request.kind == "explore":  # one step and no gates
             return self.explore_step
+        if request.kind == "staged" and request.state == st.R_BUILDING:
+            return self.stages_step
         return {st.R_NEW: self.plan_step, st.R_QUESTIONS: self.answer_step,
                 st.R_DRAFTING: self.draft_step, st.R_BRIEF: self.brief_step,
                 st.R_BUILDING: self.listen_step,

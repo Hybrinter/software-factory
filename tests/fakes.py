@@ -338,6 +338,8 @@ class World:
             verdict = evaluate_decision(repo, base, head, what.slug, factory, approved)
         elif what.kind is Kind.SYNC:
             verdict = evaluate_sync(repo, base, head, trunk, factory)
+        elif what.kind is Kind.OWNER:
+            verdict = evaluate_trunk(repo, base, head, factory, approved)
         else:
             assert what.kind is Kind.ACCEPTANCE, what
             verdict = evaluate_trunk(repo, base, head, factory, approved, slug=what.slug,

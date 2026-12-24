@@ -42,15 +42,14 @@ from factory.contract import Contract
 from factory.gate import read_contract
 from factory.live import FAILED, PASSED, QUEUED, RUNNING, note_check
 from factory.plan import PlanError, load_plan, plan_path
-from factory.planning import Draft, check_draft, draft_class, normalise
+from factory.planning import Draft, draft_class
 from factory.prompts import (
     AUTHOR_SCHEMA,
     COMPARE_SCHEMA,
-    PLAN_OUTCOMES,
-    PLAN_SCHEMA,
     TRANSLATE_SCHEMA,
     author_prompt,
     compare_prompt,
+    outcomes_of,
     planner_prompt,
     translate_prompt,
 )
@@ -395,7 +394,8 @@ class RequestSteps:
                 named = [t for t in targets if t.name == request.target]
                 target = named[0] if named else targets[0] if len(targets) == 1 else None
                 owners = {o.lower() for t in ([target] if target else targets) for o in t.owners}
-                if request.author.lower() not in owners:
+                if request.author.lower() not in owners and not (
+                        known is not None and self.stage_of(known)):
                     continue  # anyone can open an issue; only an owner can start work
                 if known is not None:
                     if known.kind in intake.KINDS \
@@ -421,16 +421,17 @@ class RequestSteps:
                             self.store.drop_request(known)
                             self.store.queue(state.target, "unlabel", state.issue,
                                              DECISION_LABEL)
-                        self.store.save_request(state)
-                        self.store.set_mark(self.heard_key(state), self.heard_mark("", request))
-                        # For the status page, until there is a plan with a title.
-                        self.store.set_mark(f"title:{state.target}/{state.slug}",
-                                            request.title)
-                        self.tell_owner(state, "Exploring this." if state.kind == "explore"
-                                        else "Planning this.", decision=False)
-                    self.note(state, f"took on request #{request.number} as `{state.slug}` "
-                              f"({request.kind})")
+                        self.take_on(state, request)
         return found
+
+    def take_on(self, state: st.RequestState, asked: intake.Request) -> None:
+        self.store.save_request(state)
+        self.store.set_mark(self.heard_key(state), self.heard_mark("", asked))
+        # For the status page, until there is a plan with a title.
+        self.store.set_mark(f"title:{state.target}/{state.slug}", asked.title)
+        self.tell_owner(state, "Exploring this." if state.kind == "explore"
+                        else "Planning this.", decision=False)
+        self.note(state, f"took on request #{asked.number} as `{state.slug}` ({state.kind})")
 
     # -- plumbing -------------------------------------------------------------------
     def note(self, request: st.RequestState, text: str) -> None:
@@ -502,7 +503,8 @@ class RequestSteps:
         lines = []
         target = self.config.target(request.target)
         for other in self.store.requests((st.R_BRIEF, st.R_BUILDING, st.R_SYNC, st.R_ACCEPTANCE)):
-            if other.target != request.target or other.slug == request.slug:
+            if other.target != request.target or other.slug == request.slug \
+                    or other.kind == intake.STAGED:  # its stages are here themselves
                 continue
             feature = self.load_feature(target, other.slug)
             plan = feature.plan if feature else None
@@ -557,7 +559,7 @@ class RequestSteps:
             self.stop_request(request, "The planner says this request cannot be done here: "
                               + str(answer.get("reason", ""))[:2000])
             return None
-        plan = normalise(answer)
+        plan = self.shaped(request, answer)
         problems = [*(problems or []), *self.plan_problems(request, view, plan)]
         if problems:
             draft.problems, draft.attempted = problems, plan
@@ -565,10 +567,6 @@ class RequestSteps:
             self.fail_request(request, "The plan has problems: " + " ".join(problems))
             return None
         return plan
-
-    def plan_problems(self, request: st.RequestState, view, plan: dict) -> list[str]:
-        _target, workshop, _hub, tip, contract = view
-        return check_draft(plan, request.kind, contract, set(workshop.repo.files(tip)))
 
     def plan_step(self, request: st.RequestState) -> bool:
         view = self.trunk_view(request)
@@ -595,24 +593,31 @@ class RequestSteps:
                 self.act_on_words(request, words, mark, "revision", reply)
         if self.council_called(request, draft, asked):
             return self.apart_step(request, draft, view, asked.text())
+        schema = self.plan_schema(request, draft)
         prompt = planner_prompt(contract, request.kind, asked.text(), previous=draft.previous,
                                 said=[body for _at, body in draft.said],
                                 comments="\n\n".join(body for _at, body in draft.comments),
                                 problems=draft.problems or None,
                                 attempted=draft.attempted,
-                                others=self.other_plans(request) or None)
-        result = self.planning_run(request, view, prompt=prompt, schema=PLAN_SCHEMA,
-                                   outcomes=PLAN_OUTCOMES)
+                                others=self.other_plans(request) or None,
+                                stage=self.stage_note(request), may=outcomes_of(schema))
+        result = self.planning_run(request, view, prompt=prompt, schema=schema,
+                                   outcomes=outcomes_of(schema))
         if isinstance(result, bool):
             return result
+        if result.detail["outcome"] == "reply":
+            return self.reply_on_design(request, draft,
+                                        str(result.detail.get("reply") or "").strip())
+        if result.detail["outcome"] == "redesign":
+            return self.withdraw_stage(request, draft,
+                                       str(result.detail.get("reason") or "").strip())
         plan = self.usable_plan(request, draft, view, result.detail)
         if plan is None:
             return True
         draft.adopt(plan, asked.text())
         draft.save()
         request.state, request.failures = st.R_DRAFTING, 0
-        request.note = (f"planned: {len(plan['components'])} component(s), "
-                        f"{len(plan['rows'])} row(s)")
+        request.note = f"planned: {self.size_of(plan)}"
         self.store.save_request(request)
         self.note(request, request.note)
         return True
@@ -645,6 +650,8 @@ class RequestSteps:
         draft = self.draft(request)
         if draft.plan is None:
             return self.plan_step(request)
+        if draft.reply:
+            return self.post_reply(request, draft)
         _workshop, hub = self.sides(self.config.target(request.target))
         issue, asked = hub.issue(request.issue), None
         if issue is not None:
@@ -683,6 +690,8 @@ class RequestSteps:
         return files
 
     def open_brief(self, request: st.RequestState, draft: Draft) -> bool:
+        if request.kind == intake.STAGED:
+            return self.open_design(request, draft)
         view = self.trunk_view(request)
         if view is None:
             return True
@@ -773,7 +782,8 @@ class RequestSteps:
             if on_brief:
                 request.seen = on_brief[-1][0]
             if on_issue:
-                self.act_on_words(request, on_issue, mark, "revision", "Revising the brief.")
+                self.act_on_words(request, on_issue, mark, "revision", "Revising the "
+                                  + ("design." if request.kind == intake.STAGED else "brief."))
                 return True
             with self.store.atomic():
                 self.store.save_request(request)
@@ -783,7 +793,8 @@ class RequestSteps:
             return True
         if not approved:
             if asked is None or not asked.council or self.draft(request).council is not None:
-                return False
+                return request.kind == intake.STAGED \
+                    and self.design_waits(request, workshop, target)
             # The owner read the brief and ticked the box: the council starts from its plan.
             request.state, request.note = st.R_DRAFTING, "the owner called a council"
             with self.store.atomic():
@@ -797,6 +808,8 @@ class RequestSteps:
         verdict = self._gate(target, request.brief_pr)
         if verdict.get("state") == "green" and verdict.get("merged"):
             return self.brief_merged(request)
+        if request.kind == intake.STAGED and verdict.get("waiting") == "sync":
+            return self.design_missed(request)
         if verdict.get("state") == "failed":
             self.stop_request(request, "The gate refused the brief: "
                               + "; ".join(str(r) for r in verdict.get("reasons") or []))
@@ -804,6 +817,8 @@ class RequestSteps:
         return False
 
     def brief_merged(self, request: st.RequestState) -> bool:
+        if request.kind == intake.STAGED:
+            return self.design_taken(request, approved=True)
         target = self.config.target(request.target)
         workshop, hub = self.sides(target)
         request.state, request.note = st.R_BUILDING, "the brief was approved"

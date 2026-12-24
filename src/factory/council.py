@@ -24,9 +24,8 @@ from factory.plan import MAX_QUESTIONS
 from factory.planning import Draft, normalise
 from factory.prompts import (
     CRITIQUE_SCHEMA,
-    PLAN_OUTCOMES,
-    PLAN_SCHEMA,
     critique_prompt,
+    outcomes_of,
     planner_prompt,
     turn_schema,
 )
@@ -241,37 +240,38 @@ class CouncilSteps:
         that there is one. A plan that was there when the council was called is planner A's."""
         council, said = draft.council, [body for _at, body in draft.said]
         others = self.other_plans(request) or None
-        ask = {"schema": PLAN_SCHEMA, "outcomes": PLAN_OUTCOMES}
+        schema, stage = self.plan_schema(request), self.stage_note(request)
+        ask = {"schema": schema, "outcomes": outcomes_of(schema)}
         jobs = {}
         if draft.plan is None:
             jobs[0] = {**ask, "prompt": planner_prompt(
                 view[4], request.kind, text, previous=draft.previous, said=said,
                 comments="\n\n".join(body for _at, body in draft.comments),
-                problems=draft.problems or None, attempted=draft.attempted, others=others)}
+                problems=draft.problems or None, attempted=draft.attempted, others=others,
+                stage=stage)}
         if council["plans"][1] is None and not council["declined"]:
             jobs[1] = {**ask, "prompt": planner_prompt(
-                view[4], request.kind, text, others=others,
+                view[4], request.kind, text, others=others, stage=stage,
                 said=[*said, *(body for _at, body in draft.comments)])}
 
         def keep(by: int, answer: dict) -> tuple[list[str], str]:
             reason = str(answer.get("reason") or "") if answer["outcome"] == "decline" else None
             if by == 1:
                 if reason is None:
-                    council["plans"][1] = normalise(answer)
+                    council["plans"][1] = self.shaped(request, answer)
                 else:
                     council["declined"] = _line(reason) or "no reason given"
                 self.note(request, "planner B has planned")
                 return [], ""
             if reason is not None:
                 return [], f"The planner says this request cannot be done here: {reason[:2000]}"
-            plan = normalise(answer)
+            plan = self.shaped(request, answer)
             problems = self.plan_problems(request, view, plan)
             if problems:
                 draft.problems, draft.attempted = problems, plan
                 return problems, ""
             draft.adopt(plan, text)
-            self.note(request, f"planner A has planned: {len(plan['components'])} component(s), "
-                               f"{len(plan['rows'])} row(s)")
+            self.note(request, f"planner A has planned: {self.size_of(plan)}")
             return [], ""
 
         moved = self.together(request, draft, view, jobs, keep) if jobs else True
@@ -331,10 +331,12 @@ class CouncilSteps:
                                 council={**council, "shared": draft.plan if shared else None,
                                          "left": MAX_TURNS - turn},
                                 problems=draft.problems or None, attempted=draft.attempted,
-                                others=self.other_plans(request) or None)
+                                others=self.other_plans(request) or None,
+                                stage=self.stage_note(request))
         result = self.planning_run(request, view, "council", JOBS[by],
                                    f"planner {LETTERS[by]}", prompt=prompt,
-                                   schema=turn_schema(outcomes), outcomes=outcomes)
+                                   schema=turn_schema(outcomes, self.plan_schema(request)),
+                                   outcomes=outcomes)
         if isinstance(result, bool):
             return result
         answer, outcome, name = result.detail, result.detail["outcome"], f"planner {LETTERS[by]}"
@@ -348,7 +350,7 @@ class CouncilSteps:
                 return self.council_fails(request, draft, problems)
             return self.council_moves(request, draft, f"{name} has {len(questions)} question(s) "
                                       "for the owner", questions=questions)
-        if outcome == "sign" or (shared and normalise(answer) == draft.plan):
+        if outcome == "sign" or (shared and self.shaped(request, answer) == draft.plan):
             return self.council_ends(request, draft)
         if outcome == "split":
             vendors = [VENDORS[self.config.routes[job].harness] for job in JOBS]

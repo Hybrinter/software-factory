@@ -77,6 +77,11 @@ a report, which the gate rebuilds from nothing and compares with the committed c
 number, before it shows it to you. An `explore` builds nothing: one agent investigates and
 replies on the issue with findings and a request you could file next.
 
+A `staged` request is for work too large for one brief. You approve a design once: what will
+exist and the stages it is built in. The factory then files one stage at a time as a request of
+its own, each with a short brief to approve, planned from the code as the last stage left it.
+Comment on the request at any time to ask about the design or change it.
+
 To bring another repository in: install the two GitHub Apps on it, list it in `factory.yaml`,
 and run `factory init --target NAME`. An agent proposes the contract and the image the checks
 run in, the factory builds the image and audits the checks, and you get one pull request to
