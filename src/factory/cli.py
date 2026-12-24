@@ -142,6 +142,11 @@ def cmd_gate_check(args: argparse.Namespace) -> int:
     runner = PodmanRunner(service.mirror, contract, commit,
                           data_root=service.config.data_dir(), seed=args.seed)
     tree = service.mirror.tree(commit)
+    if args.base:
+        runner.changed = tuple(sorted(
+            entry.path for entry in service.mirror.diff(
+                service.mirror.run("merge-base", args.base, commit).stdout.decode().strip(),
+                commit)))
     if args.check == REPORT_ID and contract.report is not None:
         outcome = rebuild_report(service.mirror, runner, contract, tree)[0]
     else:
@@ -525,6 +530,8 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--target", required=True)
     one.add_argument("--ref", required=True, help="a branch or a commit")
     one.add_argument("--check", required=True, help="a check's id, or `report`")
+    one.add_argument("--base", help="the branch or commit the change was made from; with it, a "
+                     "check that reads `changed_env` tests what it tested in the gate")
     one.add_argument("--seed", help="the seed to run with; default: a new one")
     one.add_argument("--output", action="store_true", help="print the output of a pass too")
     one.set_defaults(run=cmd_gate_check)
