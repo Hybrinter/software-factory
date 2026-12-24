@@ -90,6 +90,8 @@ class AnnounceSteps:
     def announcement_due(self, request: st.RequestState) -> tuple[str, int, str, dict] | None:
         """The pull request that should have a page and has not: which of the two it is, its
         number, its commit and how earlier tries at that commit went."""
+        if request.kind == "staged":
+            return None  # each stage has its own
         if request.state == st.R_BRIEF:
             which, number, head = BRIEF, request.brief_pr, request.head
         elif request.state == st.R_ACCEPTANCE \

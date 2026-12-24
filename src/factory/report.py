@@ -96,8 +96,9 @@ def measure(store: st.Store, records: list[dict], targets: list[str], start: flo
     requests = [r for r in store.table("requests") if mine(r)]
     finished = [r for r in requests if r["state"] == st.R_DONE
                 and within(_stamp(r["updated_at"]))]
-    # An exploration ends with a reply and lands nothing, so it is counted apart.
-    landed = [r for r in finished if r["kind"] != "explore"]
+    # An exploration ends with a reply and lands nothing, so it is counted apart. Of a staged
+    # request, the stages have landed.
+    landed = [r for r in finished if r["kind"] not in ("explore", "staged")]
     explored = [r for r in finished if r["kind"] == "explore"]
     stopped = [r for r in requests if r["state"] == st.R_STOPPED
                and within(_stamp(r["updated_at"]))]

@@ -32,7 +32,8 @@ FINISHED = 5  # how many finished requests are shown
 STOPPED_SECONDS = 7 * 86400  # how long a stopped request stays among the open ones
 QUIET_SECONDS = 15  # work that is neither a run nor a gate, such as a poll, shows after this
 CLOSED = ("the request was closed", "the brief was closed without merging",
-          "the acceptance pull request was closed without merging")  # by the owner
+          "the acceptance pull request was closed without merging",  # by the owner
+          "its design is being revised")  # a stage, which is then filed again
 TOOLS_SHOWN = 4
 # The argument that says what a tool was used on.
 ARGUMENT = ("command", "file_path", "pattern", "path", "description")
@@ -363,7 +364,16 @@ class Status:
             request["waiting"] = waiting(*(
                 {st.R_NEW: [routes["plan"].harness], st.R_DRAFTING: list(VENDORS)}
                 .get(state, [])))
-        if row["kind"] == "explore":
+        if row["kind"] == "staged":
+            request["stages"] = self._stages(
+                target, (plan or {}).get("stages") or [],
+                json.loads(marks.get(f"stages:{target}/{slug}") or "[]"))
+            opened, closed = last("design opened as"), touched.get("gate1")
+            request["brief"] = pull(row["brief_pr"], opened,  # approved before it was revised?
+                                    closed if closed and opened and closed > opened else None)
+            if state == st.R_BUILDING:
+                request["waiting"] = None  # for its stage, which is a request itself
+        if row["kind"] in ("explore", "staged"):
             return request
 
         rows = {r["component"]: r for r in db.execute(
@@ -421,6 +431,15 @@ class Status:
             request["components"].append(component)
         return request
 
+    def _stages(self, target: str, planned: list[dict], filed: list[dict]) -> list[dict]:
+        """The stages of a staged request: those filed that still count, then the rest."""
+        found = [{"title": e["stage"]["title"], "state": e["state"], "issue": e["issue"],
+                  "url": self._url(target, "issues", e["issue"])}
+                 for e in filed if e["state"] != "dropped"]
+        names = {e["stage"]["name"] for e in filed if e["state"] != "dropped"}
+        return found + [{"title": s["title"], "state": "planned", "issue": None, "url": None}
+                        for s in planned if s["name"] not in names]
+
     @staticmethod
     def _compared(planning: list[dict], events: list) -> None:
         """Say on each comparison which rows it sent back. The run's own record does not:
@@ -456,8 +475,12 @@ class Status:
                 if (plan := self._approved(repo, config, branch, slug)) is not None:
                     return plan
         try:
-            draft = json.loads((self.root / "drafts" / target / slug / "draft.json")
-                               .read_text(encoding="utf-8")).get("plan")
+            saved = json.loads((self.root / "drafts" / target / slug / "draft.json")
+                               .read_text(encoding="utf-8"))
+            draft = saved.get("plan")
+            design = draft or saved.get("previous") or {}
+            if "stages" in design:
+                return {"title": design["title"], "stages": design["stages"], "components": []}
             if not draft:
                 return None
             contract = self._contract(repo, config) if repo else None

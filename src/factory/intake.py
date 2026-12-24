@@ -12,7 +12,8 @@ import re
 from dataclasses import dataclass
 
 REQUEST_LABEL = "factory-request"
-KINDS = ("feature", "refactor", "analysis", "explore")
+STAGED = "staged"  # too large for one brief: a design, and then a request for each stage
+KINDS = ("feature", "refactor", "analysis", "explore", STAGED)
 NO_RESPONSE = "_No response_"
 _HEADING = re.compile(r"^###\s+(.+?)\s*$", re.MULTILINE)
 _TICKED = re.compile(r"-\s*\[x\]", re.IGNORECASE)

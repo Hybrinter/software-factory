@@ -58,7 +58,7 @@ and one approval of a table that says what "done" means.
 | Decision | Comment labelled `decision-needed`, linking a small PR for the recommended option | Planner | **Owner** |
 | Acceptance | PR from `feature/<slug>` to `main`; its body is the evidence report | Factory | **Owner** |
 
-**Four kinds of request.**
+**Five kinds of request.**
 
 | Kind | For | What differs |
 | --- | --- | --- |
@@ -66,6 +66,7 @@ and one approval of a table that says what "done" means.
 | `analysis` | A report or study | Delivers a report as well as code (2.5.2); always waits for you |
 | `refactor` | Restructuring with no change in behaviour | Has no new check to pass, so its rule differs (2.3.2) |
 | `explore` | "Is method X worth it?" | No contract. One agent works on a scratch branch that never merges and replies with findings and a proposed follow-up request |
+| `staged` | Work too large for one brief | You approve a design, and then a short brief for each stage (2.1.1) |
 
 **Example.** You file: *"Add an implicit time integrator to the heat solver so we can take much
 larger steps. Keep the explicit one. Results must match on the benchmark cases."* The brief asks
@@ -80,6 +81,38 @@ a second engineer joins on their own subscriptions. Before writing a brief the p
 the request's likely paths with every open `plan.yaml`. Disjoint features run in parallel. On
 overlap it posts a `decision-needed` on both requests: run in sequence, merge them, or split out
 the shared part.
+
+#### 2.1.1 Staged requests
+
+A brief for very large work is one nobody reads, and a plan made on the first day is wrong by the
+fifth. So large work is designed once and planned in stages, each from what the last one taught.
+
+1. **The design.** The planner writes what will exist, the contracts the stages share, the
+   decisions behind them and the risks, and two to twelve stages. Each stage fits one ordinary
+   brief, lands by itself, leaves the trunk working, and has an exit a check can judge and, if
+   there is something to see, a way for you to try it. Questions and a council work as in 2.2.
+2. **You approve it once**, as a pull request that adds `specs/<slug>/design.md` to the trunk. It
+   opens with a card: one sentence, the stages, and what was chosen for you. To the gate it is a
+   change you make directly, so nothing else can approve it. If the trunk moves first, the
+   factory brings the pull request up to date; if that happens after your approval, it asks again.
+3. **One stage at a time.** The factory files the stage as a request of its own. Its planner reads
+   the design and the briefs, decisions and code of the stages before it, and writes a brief of
+   about a page for that stage alone. From there it is like any other request, `landing`
+   included: with `landing: checks` your approval of that brief is the only one the stage needs.
+4. **When it has landed**, the factory says so on the request, with how to try it, and files the
+   next one. The request is closed with the last.
+
+**The design can change between any two steps.** Comment on the request: the planner answers a
+question, or revises the design and shows you what changed, for approval. The stage in hand goes
+on meanwhile and the next one waits. What has landed or is being built stays as it was. A stage's
+planner can also find that the design does not hold. It then says why, its stage is withdrawn,
+and you get the revised design to approve. It can do that once for a stage: if the stage comes back
+as it was, it has to plan it or tell you that it cannot.
+
+Closing a stage's issue holds the ones after it until you say on the request what should be
+different, or reopen it. Closing the request closes the stage in hand too. Stages do not run side
+by side: that would give up what each learns from the last. File separate requests for work that
+is independent.
 
 ### 2.2 From idea to plan
 

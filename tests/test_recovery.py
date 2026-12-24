@@ -36,6 +36,7 @@ from factory.sides import Workshop
 from fakes import FakeAgents, FakeHub, World, two_at_once, write
 from test_changes import C1_LOUD, LOUD, SHOUT
 from test_pipeline import AMEND, C1, C1_PATH, C1_WRONG, FORM, GOOD, OBJECTION, PLAN, SLUG
+from test_staged import D1, D1_PATH, DBL, DESIGN, ONE, PLAN_TWO, TWO
 
 HUB_CALLS = ("ensure_pr", "update_pr", "post_review", "comment", "label", "unlabel",
              "open_issue", "close_issue", "pin", "publish_page")
@@ -141,7 +142,8 @@ class Recorder:
             return prev_path
         self._gen[key] += 1
         dest = self.root / f"{key}-{self._gen[key]}"
-        shutil.copytree(src, dest, symlinks=True)
+        shutil.copytree(src, dest, symlinks=True,  # git may be tidying up meanwhile
+                        ignore=shutil.ignore_patterns("maintenance.lock"))
         self._prev[key] = (fp, dest)
         return dest
 
@@ -171,6 +173,12 @@ class Steady(FakeAgents):
         self.wrong_check = wrong_check
 
     def build(self, **kw):
+        if list((kw["worktree"] / "specs").glob("*/acceptance/test_d1.sh.staged")):
+            self.builds = [write({"src/calc/dbl.sh": DBL})]
+            return super().build(**kw)
+        if (kw["worktree"] / f"specs/{SLUG}/design.md").exists():
+            self.builds = [GOOD]
+            return super().build(**kw)
         staged = kw["worktree"] / f"specs/{SLUG}/acceptance/test_c1.sh.staged"
         self.builds = [{C1_WRONG: OBJECTION, C1_LOUD: write({"src/calc/cube.sh": LOUD})}.get(
             staged.read_text(), GOOD)]
@@ -185,7 +193,7 @@ class Steady(FakeAgents):
     def agy_task(self, **kw):
         self.tasks["council"] = [counselled(kw["prompt"])]
         wrong = self.wrong_check and "Compare with 27." not in kw["prompt"]
-        self.tasks["acceptance"] = [write({
+        self.tasks["acceptance"] = [write({D1_PATH: D1}) if D1_PATH in kw["prompt"] else write({
             C1_PATH: C1_WRONG if wrong else C1_LOUD if SHOUT["what"] in kw["prompt"] else C1})]
         self.tasks["explore"] = [explored]
         return super().agy_task(**kw)
@@ -197,7 +205,26 @@ TALK = "Ask me first."  # in a request whose planner asks twice before it writes
 LATER = "I may think again."  # in a request whose owner changes the finished work
 
 
+def designed(prompt: str) -> dict:
+    """A design whose owner asks about it and later changes it. Its first stage asks for
+    another one before it can be planned."""
+    asked = prompt.rpartition("## What the owner said about it")[2]
+    if "Why two?" in asked and "outcome: reply" in prompt:
+        return {"outcome": "reply", "reply": "One would be too large."}
+    sound = "with integers" in prompt or "has to change first" in prompt
+    late = ["Changed late."] if "Think again." in prompt else []
+    return {**DESIGN, "assumptions": late, "changed": "It." if "Your previous draft" in prompt
+            else "", "stages": [{**ONE, "delivers": "A cube, with integers."}
+                                if sound else ONE, TWO]}
+
+
 def planned(prompt: str) -> dict:
+    if "the stages it is built in" in prompt:
+        return designed(prompt)
+    if "stage 2 of 2" in prompt:
+        return PLAN_TWO
+    if "stage 1 of 2" in prompt and "with integers" not in prompt:
+        return {"outcome": "redesign", "reason": "It needs integers."}
     if "## What was approved" in prompt:
         return {"outcome": "reply", "reply": "It is 0."} if "And of 0?" in prompt else SHOUT
     if "## The council" in prompt or "Criticise both plans." in prompt:
@@ -301,8 +328,11 @@ def owner(world: World, trunk_moves: bool) -> bool:
     once. With `trunk_moves`, something else lands on the trunk before Gate 1. One who
     talks answers two rounds of questions, the second with its defaults, and then changes
     the brief from the issue. One who thinks again changes the finished work, and then has a
-    question about it."""
+    question about it. The owner of a staged request asks about its design, and changes it
+    while its first stage waits for them."""
     request = world.store.request("fix", 7)
+    if request.kind == "staged":
+        return staged_owner(world, request)
     if "### Council" in world.hub.issues[7]["body"] and request.state == st.R_QUESTIONS:
         world.hub.say(7, "defaults")
         return True
@@ -337,13 +367,31 @@ def owner(world: World, trunk_moves: bool) -> bool:
     return acted
 
 
+def staged_owner(world: World, request: st.RequestState) -> bool:
+    waiting = [r for r in world.store.requests((st.R_BRIEF, st.R_ACCEPTANCE))]
+    due = [("Why two?", request.state == st.R_BRIEF),
+           ("Think again.", request.state == st.R_BUILDING and
+            any(r.issue != 7 and r.state == st.R_BRIEF for r in waiting))]
+    said = len(world.hub.words)
+    if said < len(due) and due[said][1]:
+        world.hub.say(7, due[said][0])
+        return True
+    acted = False
+    for one in waiting:
+        number = one.brief_pr if one.state == st.R_BRIEF else one.acceptance_pr
+        head = world.fx.repo.commit(f"refs/heads/{world.hub.pulls[number][0]}")
+        if world.hub.approvals.get(number) != head:
+            world.hub.approvals[number], acted = head, True
+    return acted
+
+
 def drive(world: World, trunk_moves: bool = False) -> int:
     """Run until the request is over, starting a new daemon whenever one is stopped.
     Returns how many times that happened."""
     stops = 0
     for _ in range(40):
         try:
-            world.run()
+            world.run(max_steps=200)
         except Crash:
             stops += 1
             if world.fuse is not None:
@@ -552,7 +600,7 @@ def _dispatch_tasks(fn, tasks: list) -> list:
 
 def sweep(tmp: Path, fuse: Fuse, wanted_touches: list[str], **scenario) -> None:
     world_kw = {k: v for k, v in scenario.items()
-                if k in ("wrong_check", "talks", "council", "changes")}
+                if k in ("wrong_check", "talks", "council", "changes", "kind")}
     drive_kw = {k: v for k, v in scenario.items() if k == "trunk_moves"}
     fuse.set()
     whole = new_world(tmp / "whole", fuse, **world_kw)
@@ -603,6 +651,10 @@ def test_a_change_to_finished_work_survives_a_stop_at_any_boundary(tmp_path, fus
 
 def test_a_council_survives_a_stop_at_any_boundary(tmp_path, fuse):
     sweep(tmp_path, fuse, ["answer", "answer", "gate1", "gate2"], council=True)
+
+
+def test_a_staged_request_survives_a_stop_at_any_boundary(tmp_path, fuse):
+    sweep(tmp_path, fuse, ["revision", "gate1", "gate1", "revision", "gate1"], kind="staged")
 
 
 def test_an_exploration_survives_a_stop_at_any_boundary(tmp_path, fuse):

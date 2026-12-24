@@ -70,6 +70,9 @@ class UpkeepSteps:
                 if target is None or classify(target, pull["base"], pull["head"],
                                               pull["same_repo"]).kind is not Kind.OWNER:
                     continue
+                if pull["head"].startswith(target.work_prefix) \
+                        and pull["head"].endswith("/design"):
+                    continue  # a staged request stands behind it
                 key = f"owner-pr:{target.name}:{pull['number']}"
                 approved = hub.approved(pull["number"], pull["sha"], target.owners)
                 mark = f"{pull['sha']}:{int(bool(approved))}"
@@ -103,7 +106,8 @@ class UpkeepSteps:
             return False
         for target in self.config.targets.values():
             slugs = [r.slug for r in self.store.requests(
-                (st.R_BUILDING, st.R_SYNC, st.R_ACCEPTANCE)) if r.target == target.name]
+                (st.R_BUILDING, st.R_SYNC, st.R_ACCEPTANCE))
+                if r.target == target.name and r.kind != "staged"]
             self._log(f"{time.strftime('%H:%M:%S')} {target.name}: the nightly stage")
             found = self._nightly(target, slugs)
             self.record_nightly(target, found)

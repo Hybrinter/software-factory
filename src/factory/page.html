@@ -118,6 +118,8 @@ a.gt.now-you:hover{background:color-mix(in oklab,var(--warning) 20%,transparent)
 .sheet .cell{gap:3px}
 @media (max-width:640px){.rail{flex-wrap:wrap}.rail .ln{flex:0 1 10px}.rail a.n{display:none}}
 .gt .f{white-space:nowrap;gap:5px}
+.stages{display:flex;flex-direction:column;gap:2px;padding:8px 12px;font-size:var(--text-xs);min-width:0}
+.rq .stages{border-top:1px solid var(--border)}
 .nx>.m{padding-top:2px}.two{flex:1 1 0;min-width:0}.two .el{flex:1 1 0}
 .stale .rw.run-row{background:none}
 .tl{--lab:13.5rem;--now:17rem;position:relative}
@@ -303,7 +305,7 @@ function ofRequest(f) { // while no component carries it
   if (f.closed) return {st: 'bad', ic: 'bad', label: 'Closed'};
   if (f.state === 'stopped') return you('Stopped', f.finished_at);
   if (f.state === 'questions') return you('Questions', f.asked_at);
-  if (f.state === 'brief') return you('Brief', f.brief && f.brief.opened_at, f.brief);
+  if (f.state === 'brief') return you(f.stages ? 'Design' : 'Brief', f.brief && f.brief.opened_at, f.brief);
   if (f.change) return f.change.number ? you('Change', f.change.since, f.change) : waits(f.waiting);
   if (f.accepting) return you('Accept', f.acceptance && f.acceptance.opened_at, f.acceptance);
   if (f.state === 'building') return f.components.some(c => ofComponent(f, c).st === 'run') ? {st: 'run', ic: 'run'} : {st: 'wait', ic: 'none'};
@@ -313,9 +315,9 @@ function phases(f) {
   const me = ofRequest(f);
   const spent = f.planning.length && f.planning.every(r => r.finished_at) ? dur(took(f.planning)) : '';
   if (f.kind === 'explore') return [{k: 'plan', name: 'Explore', ...me, note: spent}];
-  const order = ['plan', 'brief', 'build', ...(f.sync ? ['sync'] : []), 'accept'];
-  const names = {plan: 'Plan', brief: 'Brief', build: 'Build', sync: 'Sync', accept: 'Accept'};
-  const reached = f.acceptance ? 'accept' : f.components.some(c => c.runs.length) ? 'build' : f.brief ? 'brief' : 'plan';
+  const order = f.stages ? ['plan', 'brief', 'build'] : ['plan', 'brief', 'build', ...(f.sync ? ['sync'] : []), 'accept'];
+  const names = f.stages ? {plan: 'Plan', brief: 'Design', build: 'Stages'} : {plan: 'Plan', brief: 'Brief', build: 'Build', sync: 'Sync', accept: 'Accept'};
+  const reached = f.acceptance ? 'accept' : f.components.some(c => c.runs.length) || (f.stages || []).some(s => s.issue) ? 'build' : f.brief ? 'brief' : 'plan';
   const at = {new: 'plan', questions: 'plan', drafting: 'plan', brief: 'brief', building: 'build', sync: 'sync', acceptance: 'accept', stopped: reached}[f.state];
   const i = at ? order.indexOf(at) : 99;
   return order.map((k, j) => {
@@ -326,6 +328,7 @@ function phases(f) {
       else if (j === i) Object.assign(p, {st: 'wait', ic: 'you', what: '', label: 'Change'});
     }
     if (k === 'build' && f.components.length) p.note = `${f.components.filter(c => c.state === 'merged').length}/${f.components.length}`;
+    if (k === 'build' && f.stages && f.stages.length) p.note = `${f.stages.filter(s => s.state === 'landed').length}/${f.stages.length}`;
     p.pr = {brief: f.brief, sync: f.sync, accept: f.acceptance}[k];
     return p;
   });
@@ -413,7 +416,7 @@ function rail() {
     if (s.st === 'wait' && s.label) next.push({f, s});
     for (const c of f.components) { const z = ofComponent(f, c); if (z.st === 'wait' && WAIT[z.on]) next.push({f, c, s: z}); }
   }
-  const frees = {Decision: () => 'Merge', Brief: f => f.components.length + (f.components.length === 1 ? ' component' : ' components'), Accept: () => 'Land', Change: () => 'Build', Questions: () => 'Plan', Stopped: () => 'Restart'};
+  const frees = {Decision: () => 'Merge', Brief: f => f.components.length + (f.components.length === 1 ? ' component' : ' components'), Design: f => f.stages.length + ' stages', Accept: () => 'Land', Change: () => 'Build', Questions: () => 'Plan', Stopped: () => 'Restart'};
   const section = (name, n, c, h) => `<section class="sec" aria-label="${name}"><h2 class="sh ${c}">${name} <span class="n ${c ? '' : 'm'}">${n}</span></h2>${h}</section>`;
   return section('You', you.length, you.length ? 'you' : '', you.map(x => link(x.url, `<span class="f you">${ic('you')}<span class="b">${x.what}</span><span class="m el">${esc(x.f.target)}</span><span class="sp">${live(x.since, 'dur', 'b')}</span></span><span class="f"><span class="nm2 el">${esc(x.c ? x.c.name : x.f.title)}</span></span><span class="f m"><span class="n">#${x.f.issue}</span>${ic('go', 'v')}<span>${frees[x.what](x.f)}</span><span class="sp f n">#${x.number}${ic('out', 'v')}</span></span>`, 'card rc y')).join(''))
     + section('Running', `${D.slots.length}/${D.concurrency}`, '', Array.from({length: Math.max(D.concurrency, D.slots.length)}, (_, i) => slotCard(D.slots[i])).join(''))
@@ -464,7 +467,7 @@ function card(f) {
     return (i ? '<i class="ln"></i>' : '') + (p.k === 'plan' && f.planning.length ? `<button class="ph" data-open="${esc(key(f))}" aria-expanded="${open === key(f)}">${inner}</button>` : `<span class="ph">${inner}${p.st === 'you' ? '' : pull(p.pr)}</span>`);
   }).join('');
   return `<section class="card rq" style="--gw:${n ? n * 7 + 5 : 0}px"><div class="h">${issue(f)}<h3 class="b el">${esc(f.title)}</h3><span class="sp x m nw">${esc(f.target)}${finished(f) ? ` <span class="n">${day(f.finished_at)}</span>` : ''}</span></div><div class="rail">${line}</div>${detailOf(key(f))}
-    ${f.components.length ? `<div class="tb" data-table="${esc(key(f))}"><div class="g cols"><span class="c0"></span><span class="c0"></span><span class="c0"></span>${COLUMNS.map((c, i) => `<span class="c${i + 1}">${STAGE[c]}</span>`).join('')}</div>${table(f)}</div>` : ''}</section>`;
+    ${f.components.length ? `<div class="tb" data-table="${esc(key(f))}"><div class="g cols"><span class="c0"></span><span class="c0"></span><span class="c0"></span>${COLUMNS.map((c, i) => `<span class="c${i + 1}">${STAGE[c]}</span>`).join('')}</div>${table(f)}</div>` : ''}${f.stages && f.stages.length ? stageList(f) : ''}</section>`;
 }
 // Planning told the same way as building: a new line after something was sent back. A stage
 // done for each vendor's builders is two jobs side by side, and one cell. A council is
@@ -487,6 +490,8 @@ function planCells(f) {
     return `<span class="cell ${i < rounds.length - 1 ? 'old' : ''} ${st === 'ok' ? 'm' : st}" title="${esc(l.flatMap(r => [model(r.model), whyRun(r)]).filter(Boolean).join(' · '))}">${ic(going ? 'spin' : st)}${going ? live(going.started_at) : `<span class="n">${dur(took(l))}</span>`}</span>`;
   }).join('')).join('');
 }
+// The stages of a large request, each a request of its own once it is filed.
+const stageList = f => `<div class="stages">${f.stages.map(s => { const [k, i] = {landed: ['ok', 'ok'], open: ['run', 'run'], closed: ['bad', 'bad']}[s.state] || ['none', 'none']; return `<span class="f"><span class="${k}">${ic(i)}</span><span class="el ${s.state === 'planned' ? 'm' : ''}">${esc(s.title)}</span>${s.issue ? link(s.url, `#${s.issue}`, 'lk n m') : ''}</span>`; }).join('')}</div>`;
 function planPart(f, p) {
   const wide = big.matches && f.kind !== 'explore', sent = f.planning.filter(failedRun).length, at = p.st === 'run' && p.stage, slot = at && !slotOf(f).run;
   const state = `<span class="f ${p.st === 'ok' ? 'm' : p.st}" ${slot ? `title="${STAGE[p.stage]}"` : ''}>${ic(at ? 'spin' : p.ic)}${at ? live(p.since) : p.st === 'you' ? live(p.since, 'dur', 'b') : p.note ? `<span class="n">${p.note}</span>` : `<span>${esc(p.label || p.what || '')}</span>`}</span>`;
@@ -504,7 +509,7 @@ const sheetTop = () => `<div class="top"><span>Request</span>${big.matches ? `<s
 function band(f) {
   const ph = phases(f), p = k => ph.find(p => p.k === k), k = key(f), build = p('build');
   return `<section class="card band"><div><div class="f x m">${issue(f)}<span class="el">${esc(f.target)}</span><span class="n sp">${finished(f) ? day(f.finished_at) : build && build.note || ''}</span></div><h3 class="b">${esc(f.title)}</h3></div>${planPart(f, p('plan'))}
-    ${f.kind === 'explore' ? '<div></div><div class="gt m">Explore</div><div></div>' : `${gatePart(p('brief'))}<div class="tb" data-table="${esc(k)}">${table(f)}</div>${gatePart(p('accept'), p('sync'))}`}${open === k ? `<div class="pd">${detail(k)}</div>` : ''}</section>`;
+    ${f.kind === 'explore' ? '<div></div><div class="gt m">Explore</div><div></div>' : `${gatePart(p('brief'))}${f.stages ? stageList(f) + '<div></div>' : `<div class="tb" data-table="${esc(k)}">${table(f)}</div>${gatePart(p('accept'), p('sync'))}`}`}${open === k ? `<div class="pd">${detail(k)}</div>` : ''}</section>`;
 }
 function pipeline() {
   const n = openCount(), draw = l => l.map(full.matches ? band : card).join(''), past = D.requests.slice(n);
