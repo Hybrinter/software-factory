@@ -220,6 +220,7 @@ def verdict_json(target, verdict) -> dict:
         "kind": target.kind.value, "state": verdict.state.value, "title": verdict.title,
         "slug": target.slug, "component": target.component,
         "waiting": verdict.waiting, "merged": verdict.merged, "reasons": verdict.reasons,
+        "hold": verdict.hold, "refused": verdict.refused,
         "review_reasons": verdict.review_reasons,
         "checks": [{"id": o.check_id, "passed": o.passed, "timed_out": o.timed_out,
                     "tail": "" if o.passed else o.tail[-3000:], "log": o.log}

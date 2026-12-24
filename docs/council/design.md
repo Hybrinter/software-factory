@@ -488,10 +488,27 @@ it cannot drift from what ran:
   fine, problem, not looked. Your answer is recorded, and `problem` opens an `escaped` issue.
   This is the spot check; it costs no extra interruption.
 
-**Landing.** Default `approve`: `main` moves only when you accept. A repository may switch to
-`auto` after ten consecutive accepted features with no rejection, revert, escaped defect or
-`problem` sample. You make that switch yourself by relaxing the `main` ruleset, so the factory
+**The card.** You have several features going at once, so neither pull request asks to be read in
+full. Each opens with a card that code makes from the same plan and records: what you get in a
+sentence, the rows in a few words (at Gate 2 with the number nearest its limit), what was chosen
+for you or built differently from the brief, and anything out of the ordinary. The whole brief or
+report is folded under it, unchanged. The report of an analysis is never folded.
+
+**Landing.** The contract's `landing` says what a finished feature needs to reach `main`. You
+choose it by approving a change to the contract and relaxing the `main` ruleset, so the factory
 cannot grant it to itself. Analysis requests never land automatically.
+
+- `approve`, the default: you accept each feature.
+- `auto`: the same, until ten consecutive accepted features with no rejection, revert, escaped
+  defect or `problem` sample.
+- `checks`: for a repository whose checks you trust. Your approval of the brief is the only one.
+  The gate still runs every check on the finished feature and writes the report, then lands it. It
+  waits for you if a changed path is yours under `automerge` and you did not review it, if a row
+  was never shown to fail before the work, if the record cannot be read, or if a revert, an
+  escaped defect or a `problem` came after the last landing you approved.
+
+A repository's own required CI may take longer than the gate. The gate waits up to half an hour
+for it before it reports that GitHub would not merge.
 
 #### 2.5.2 Scientific and engineering work
 

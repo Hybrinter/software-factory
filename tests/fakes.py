@@ -19,6 +19,7 @@ from factory.credentials import Scanner
 from factory.daemon import Daemon
 from factory.gate import (
     State,
+    checks_holds,
     evaluate_brief,
     evaluate_component,
     evaluate_decision,
@@ -344,7 +345,14 @@ class World:
             if verdict.state is not State.PENDING:
                 self.report(number, what.slug, base, head, verdict)
         merged = None
-        if verdict.state is State.GREEN and (what.kind is not Kind.ACCEPTANCE or approved):
+        alone = False
+        if what.kind is Kind.ACCEPTANCE and verdict.state is State.GREEN:
+            contract = read_contract(repo, base)
+            alone = contract.landing == "checks" and not checks_holds(
+                read_plan(repo, head, what.slug, contract), contract,
+                [entry.path for entry in repo.diff(base, head)], verdict.rows, self.records)
+        if verdict.state is State.GREEN and (
+                what.kind is not Kind.ACCEPTANCE or approved or alone):
             self.fx._git("update-ref", f"refs/heads/{base_ref}", head)
             self.hub.merged.add(number)
             merged = True

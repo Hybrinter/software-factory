@@ -19,6 +19,9 @@ CONTRACT_PATH = ".factory/repo.yaml"
 KINDS = ("static", "test", "property", "numeric", "proof", "mutation")
 STAGES = ("component", "feature", "nightly")
 OWNER = "owner"
+# What a finished feature needs to reach the trunk: the owner's approval; that until the
+# record is earned; or, once the brief is approved, the checks alone.
+LANDINGS = ("approve", "auto", "checks")
 
 # Files that define the checks or configure the agents. Protected whatever the
 # contract says, and matched without regard to case: a miss here would let a
@@ -394,8 +397,8 @@ def load_contract(text: str | bytes) -> Contract:
     if not approvers:
         problems.append("approvers: at least one GitHub login is needed")
     landing = top.take("landing", str, "approve")
-    if landing not in ("approve", "auto"):
-        problems.append("landing: must be 'approve' or 'auto'")
+    if landing not in LANDINGS:
+        problems.append("landing: must be 'approve', 'auto' or 'checks'")
     formatter = top.take("format", str)
     if formatter is not None and not formatter.strip():
         problems.append("format: must not be empty")

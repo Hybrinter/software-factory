@@ -17,6 +17,7 @@ from pathlib import Path
 from factory.brief import brief_path, render_brief
 from factory.contract import CONTRACT_PATH, Contract, ContractError, load_contract
 from factory.git import Repo
+from factory.globs import matches_any
 from factory.live import QUEUED, note_check
 from factory.plan import (
     SPECS_DIR,
@@ -78,6 +79,8 @@ class Verdict:
     waiting: str | None = None  # when pending: "sync" or "reviewer"
     merged: bool | None = None  # set by the service once it has tried to merge
     report: dict | None = None  # what the report's rebuild compared, when it was rebuilt
+    hold: str | None = None  # why a green acceptance waits for the owner all the same
+    refused: str | None = None  # what GitHub said when it would not merge a green one
 
     def markdown(self) -> str:
         lines = [f"**{self.title}**", ""]
@@ -755,6 +758,9 @@ def evaluate_trunk(repo: Repo, base: str, head: str, runner_factory, approved: b
 
 LANDING_NEEDED = 10
 LANDING_RESETS = ("rejected", "reverted", "escaped", "problem")
+# What says that work which passed was wrong. A pull request the owner closed does not:
+# work is also closed because it is no longer wanted.
+DEFECTS = ("reverted", "escaped", "problem")
 
 
 @dataclass(frozen=True)
@@ -818,3 +824,73 @@ def standing(records: list[dict], target: str | None = None,
 
 def lands_without_owner(landing: str, plan_kind: str, record: Standing) -> bool:
     return landing == "auto" and plan_kind in ("feature", "refactor") and record.earned
+
+
+# -- landing: checks -------------------------------------------------------------
+
+
+def open_defect(records: list[dict], target: str | None = None) -> dict | None:
+    """The newest defect the factory let through, unless the owner has approved an
+    acceptance since. One whose date cannot be read stays open."""
+    newest: tuple[float, dict] | None = None
+    approved = float("-inf")
+    for entry in records:
+        if target is not None and entry.get("target") != target:
+            continue
+        when = _when(entry)
+        if entry.get("kind") == "landing" and entry.get("event") in DEFECTS:
+            if when is None:
+                return entry
+            if newest is None or when >= newest[0]:
+                newest = (when, entry)
+        elif (entry.get("kind") == "acceptance" and entry.get("merged") is True
+              and entry.get("approved") and when is not None):
+            approved = max(approved, when)
+    return newest[1] if newest and newest[0] >= approved else None
+
+
+def unreviewed_paths(changed: list[str], plan: Plan, contract: Contract, merged: dict[str, dict],
+                     flagged: frozenset[str] = frozenset()) -> dict[str, str]:
+    """Changed paths that the contract keeps for the owner, each with the reason, that no
+    component merged on the owner's review accounts for. The gate already held each
+    component to this. It is asked again because the contract, or what `factory doctor`
+    says of a check, may have changed since."""
+    finals = {row.final for row in plan.acceptance}
+    found = {}
+    for path in changed:
+        if path.startswith(f"{SPECS_DIR}/") or path in finals:
+            continue  # approved with the brief
+        reason = contract.review_reason(path, flagged)
+        if reason is None:
+            continue
+        names = [c.name for c in plan.components if matches_any(path, c.paths)] \
+            or [c.name for c in plan.components]
+        if not all((merged.get(name) or {}).get("approved") for name in names):
+            found[path] = reason
+    return found
+
+
+def checks_holds(plan: Plan, contract: Contract, changed: list[str], rows: list[RowRecord],
+                 records: list[dict], flagged: frozenset[str] = frozenset()) -> list[str]:
+    """Under `landing: checks`, why a finished feature that passed every check waits for
+    the owner all the same. Empty if it lands on the approval of its brief.
+    `contract` is the trunk's, and `changed` every path that differs from the trunk."""
+    if plan.kind not in ("feature", "refactor"):
+        return ["an analysis never lands automatically"]
+    holds = []
+    paths = unreviewed_paths(changed, plan, contract, merge_records(records, plan.slug), flagged)
+    if paths:
+        path, reason = next(iter(paths.items()))
+        more = f", and {len(paths) - 1} more" if len(paths) > 1 else ""
+        holds.append(f"`{path}`: {reason}{more}")
+    before = {row.row: row.before for row in rows}
+    unproven = [a.row for a in plan.acceptance if before.get(a.row) != "red"]
+    if unproven:
+        holds.append(f"{', '.join(unproven)} was not shown to fail before the work"
+                     if len(unproven) == 1 else
+                     f"{', '.join(unproven)} were not shown to fail before the work")
+    defect = open_defect(records)
+    if defect is not None:
+        holds.append(f"a defect got through since you last approved a landing: "
+                     f"{defect.get('event')} {str(defect.get('ref'))[:12]}")
+    return holds

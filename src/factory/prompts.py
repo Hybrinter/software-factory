@@ -167,6 +167,7 @@ PLAN_SCHEMA = {
         "outcome": {"type": "string", "enum": ["plan", "decline"]},
         "reason": {"type": "string"},
         "title": {"type": "string"},
+        "headline": {"type": "string"},
         "summary": {"type": "string"},
         "interfaces": {"type": "string"},
         "questions": {"type": "array", "items": {
@@ -183,7 +184,7 @@ PLAN_SCHEMA = {
                 "kind": {"type": "string", "enum": list(PLANNABLE_ROW_KINDS)},
                 "threshold": {"type": "string"}, "source": {"type": "string"},
                 "component": {"type": "string"}, "check": {"type": "string"},
-                "final": {"type": "string"}},
+                "final": {"type": "string"}, "short": {"type": "string"}},
             "required": ["id", "statement", "kind", "threshold", "source", "component",
                          "check", "final"]}},
         "components": {"type": "array", "items": {
@@ -252,6 +253,13 @@ def turn_schema(outcomes: tuple[str, ...]) -> dict:
             "required": ["question", "options", "choice", "why"]}}}}
 
 
+CARD = (
+    "The owner has several features going at once and decides on this one from a card, not from "
+    "the whole brief. It shows `headline`, the `short` of each row, the plan's `questions` with "
+    "their defaults, and the first of the `assumptions`. So write `headline` as one sentence of "
+    "at most 25 words that says what the owner will be able to do or rely on, with no names from "
+    "the code. Give each row a `short` of at most 10 words, with its number if that is the point. "
+    "Put first in `assumptions` what the owner is most likely to disagree with.")
 PLAN_OUTCOMES = tuple(PLAN_SCHEMA["properties"]["outcome"]["enum"])
 
 
@@ -432,15 +440,15 @@ def planner_prompt(contract: Contract, kind: str, request: str, *, previous: dic
                      + "\n".join(f"- {problem}" for problem in problems)
                      + "\n\nAnswer again with these fixed, and everything else as it was.")
     if change or (council and not council["left"]):
-        return "\n\n".join([*parts, "Answer with the structured result."]) + "\n"
+        return "\n\n".join([*parts, CARD, "Answer with the structured result."]) + "\n"
     parts.append(
         "## Your answer\n\nAnswer with the structured result. With `outcome: plan` give "
-        "`title` (a few words), `summary` (one or two short paragraphs for the owner: what "
-        "will be built and what will not), `interfaces`, `rows`, `components` (each with a "
-        "one-line `purpose`), `blast_radius`, `questions` and `assumptions`"
+        "`title` (a few words), `headline`, `summary` (one or two short paragraphs for the "
+        "owner: what will be built and what will not), `interfaces`, `rows`, `components` (each "
+        "with a one-line `purpose`), `blast_radius`, `questions` and `assumptions`"
         + (", and `judgements`" if kind == "analysis" else "") + ". Mark a component "
         "`class: core` only if it is numerically delicate and none of its rows already says "
-        "so. The whole brief should fit on two pages.")
+        "so. The whole brief should fit on two pages.\n\n" + CARD)
     return "\n\n".join(parts) + "\n"
 
 
@@ -474,7 +482,8 @@ def _change(change: dict) -> str:
         "differs and approves it. Change what they asked for and nothing else.\n\n"
         "- `what`: the change in one line, such as \"A2 threshold 1e-6 to 1e-9\".\n"
         "- `instruction`: what is different now, for the builders of the components it touches.\n"
-        "- `title`, `summary`, `interfaces`, `rows`, `components`, `blast_radius`, `questions`, "
+        "- `title`, `headline`, `summary`, `interfaces`, `rows`, `components`, `blast_radius`, "
+        "`questions`, "
         "`assumptions` and any other field of the plan: the whole plan as it will be, not only "
         "what differs. For every row that stays true as it is written, keep `id`, `statement`, "
         "`kind`, `threshold`, `check` and `final` exactly as they are: its check then stands.\n"

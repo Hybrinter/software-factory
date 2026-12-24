@@ -3,13 +3,17 @@
 When every component of a feature has merged, the daemon brings the feature branch up
 to date with the trunk if the trunk moved, and opens the acceptance pull request. The
 gate runs every check on it and writes the evidence report into its body. That is
-Gate 2: the owner approves, the gate merges, and the request is closed.
+Gate 2: the owner approves, the gate merges, and the request is closed. A repository whose
+contract says `landing: checks` has the gate merge without that approval.
 """
 
 from __future__ import annotations
 
 from factory import evidence
 from factory import store as st
+from factory.contract import ContractError
+from factory.gate import read_contract
+from factory.git import GitError
 from factory.pipeline import DECISION_LABEL, MAX_FAILURES
 
 ESCAPED_LABEL = "escaped"
@@ -19,6 +23,16 @@ ACCEPTANCE_PLACEHOLDER = ("The gate is running every check on this commit. It wr
 
 class LandingSteps:
     """Mixed into the daemon."""
+
+    @staticmethod
+    def landing_mode(workshop, target) -> str:
+        """What the trunk's contract says a finished feature needs to land."""
+        trunk = workshop.tip(target.trunk)
+        try:
+            contract = read_contract(workshop.repo, trunk) if trunk else None
+        except (ContractError, GitError):
+            return "approve"
+        return contract.landing if contract else "approve"
 
     def land(self, request: st.RequestState, feature) -> bool:
         """Every component has merged: sync with the trunk if it moved, then open the
@@ -152,16 +166,24 @@ class LandingSteps:
             request.note = f"the gate has not decided: {reasons[:300]}"
             self.store.save_request(request)
             return False
+        number, refused, hold = request.acceptance_pr, verdict.get("refused"), verdict.get("hold")
+        # The status page shows a request whose note starts like this as the owner's to act on.
         request.head, request.note = mark, "every check passed; waiting for the owner"
+        said = ("Every component has merged and every check passes. The evidence report is on "
+                f"#{number}: approve it to land the work on `{target.trunk}`.")
+        if refused:
+            request.note = f"every check passed, but GitHub would not merge it: {refused[:200]}"
+            said = (f"Every check of the gate's passes on #{number}, but GitHub would not merge "
+                    f"it: {refused}\n\nWhen that is settled, merge #{number} on GitHub.")
+        elif hold:
+            said += f" It needs you because {hold.removesuffix(evidence.HELD)}."
         with self.store.atomic():
             self.store.save_request(request)
-            if first:
-                self.tell_owner(
-                    request, "Every component has merged and every check passes. The "
-                    f"evidence report is on #{request.acceptance_pr}: approve it to land the "
-                    f"work on `{target.trunk}`.", decision=False)
+            if first or refused:
+                self.tell_owner(request, said, decision=False)
         self.note(request, f"Gate 2: every check passed on {tip[:10]}; the evidence report is "
-                  f"on #{request.acceptance_pr}")
+                  f"on #{number}" + (f"; GitHub would not merge it: {refused[:200]}"
+                                     if refused else ""))
         return True
 
     def landed(self, request: st.RequestState, pull: dict) -> bool:
@@ -192,6 +214,9 @@ class LandingSteps:
             self.store.save_request(request)
             if approved:
                 said = f"Landed on `{target.trunk}` by #{number}."
+            elif self.landing_mode(workshop, target) == "checks":
+                said = (f"Landed on `{target.trunk}` by #{number}: every check passed, and you "
+                        "had approved the brief (`landing: checks`).")
             else:
                 said = (f"Landed on `{target.trunk}` by #{number} without your approval "
                         "(`landing: auto`).")

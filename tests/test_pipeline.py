@@ -92,7 +92,10 @@ def test_a_feature_goes_from_request_to_trunk_on_two_owner_touches(world):
     # The brief is the plan rendered, with what a second reader says the check asserts.
     assert "| C1 | cube 3 is 27 | exact | exact (the request) | what C1's code asserts |" in body
     assert "Gate 1" in body and "Integers only." in body
-    assert body.startswith(world.read(f"work/{SLUG}/brief", f"specs/{SLUG}/brief.md"))
+    # The owner sees a card, and under it the brief as the gate enforces it.
+    card, whole = body.split("<details>")
+    assert "- C1: cube 3 is 27\n" in card and "- Integers only.\n" in card
+    assert world.read(f"work/{SLUG}/brief", f"specs/{SLUG}/brief.md") in whole
     assert world.read(f"work/{SLUG}/brief", f"specs/{SLUG}/acceptance/test_c1.sh.staged") == C1
     assert world.hub.pulls[brief] == (f"work/{SLUG}/brief", f"feat/{SLUG}")
     assert not world.agents.build_calls  # nothing is built before the owner approves
