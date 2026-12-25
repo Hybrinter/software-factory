@@ -201,6 +201,41 @@ def test_only_an_owners_issue_is_a_request(world):
     assert not world.agents.task_calls
 
 
+DRAFT = ("factory-request", "draft")
+
+
+@pytest.mark.parametrize("author", ["agents", "owner"])
+def test_a_draft_starts_when_an_owner_takes_the_label_off(world, author):
+    world.hub.issues.clear()
+    world.hub.file(7, "Add cube", FORM.format(kind="feature"), author=author, labels=DRAFT)
+    world.run()
+    assert world.store.requests() == [] and not world.agents.task_calls
+    world.hub.undraft(7, "Owner")
+    world.run()
+    assert request(world).state == st.R_BRIEF
+
+
+@pytest.mark.parametrize("login", ["agents", ""])
+def test_nobody_but_an_owner_can_start_a_draft(world, login):
+    world.hub.issues.clear()
+    world.hub.file(7, "Add cube", FORM.format(kind="feature"), author="agents", labels=DRAFT)
+    world.hub.undraft(7, login)
+    world.run()
+    assert world.store.requests() == [] and not world.agents.task_calls
+
+
+def test_a_stopped_request_that_began_as_a_draft_can_be_started_again(world):
+    world.hub.issues.clear()
+    world.hub.file(7, "Add cube", FORM.format(kind="feature"), author="agents", labels=DRAFT)
+    world.hub.undraft(7)
+    world.agents.tasks["plan"].insert(0, {"outcome": "decline", "reason": "Too vague."})
+    world.run()
+    assert request(world).state == st.R_STOPPED
+    world.hub.say(7, "Make it cube whole numbers.")
+    world.run()
+    assert request(world).state == st.R_BRIEF
+
+
 def test_a_kind_the_factory_does_not_know_is_answered(world):
     world.hub.issues.clear()
     world.hub.file(8, "Study the cube", FORM.format(kind="survey"))

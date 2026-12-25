@@ -17,7 +17,7 @@ from factory.config import RepoConfig
 from factory.contract import Contract
 from factory.git import GitError, Repo
 from factory.github import Client, call
-from factory.intake import REQUEST_LABEL
+from factory.intake import DRAFT_LABEL, REQUEST_LABEL
 from factory.plan import Plan
 from factory.service import REVIEW_BLOCK, REVIEW_PASS
 
@@ -302,6 +302,16 @@ class Hub:
         query = urllib.parse.urlencode({"state": "open", "labels": REQUEST_LABEL})
         return [issue for issue in self.client.pages(f"/issues?{query}")
                 if "pull_request" not in issue]
+
+    def undrafted_by(self, number: int) -> str | None:
+        """Who last took the draft label off an issue, or None if nobody did. Agents can
+        change labels too, so that the label is gone does not say that an owner did it."""
+        last = None
+        for event in self.client.pages(f"/issues/{number}/events"):  # oldest first
+            if event.get("event") == "unlabeled" \
+                    and (event.get("label") or {}).get("name", "").lower() == DRAFT_LABEL:
+                last = (event.get("actor") or {}).get("login", "")
+        return last
 
     def issue(self, number: int) -> dict | None:
         status, data = self.client.request("GET", f"/issues/{number}")

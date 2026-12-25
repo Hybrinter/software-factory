@@ -394,9 +394,11 @@ class RequestSteps:
                 named = [t for t in targets if t.name == request.target]
                 target = named[0] if named else targets[0] if len(targets) == 1 else None
                 owners = {o.lower() for t in ([target] if target else targets) for o in t.owners}
-                if request.author.lower() not in owners and not (
-                        known is not None and self.stage_of(known)):
-                    continue  # anyone can open an issue; only an owner can start work
+                if intake.is_draft(issue) or not (
+                        request.author.lower() in owners
+                        or known is not None and self.stage_of(known)
+                        or (hub.undrafted_by(request.number) or "").lower() in owners):
+                    continue  # anyone can open an issue, but only an owner can start work
                 if known is not None:
                     if known.kind in intake.KINDS \
                             and not (known.note or "").startswith(NO_TARGET):

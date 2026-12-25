@@ -1,9 +1,10 @@
 """Requests: how work enters the factory (design section 2.1).
 
 A request is a GitHub issue filed from the form in `.github/ISSUE_TEMPLATE/`, which
-gives it the `factory-request` label and a body of `### Heading` sections. Only an
-issue written by one of the target's owners is a request: on a public repository
-anyone can open an issue, and nobody else may start agents.
+gives it the `factory-request` label and a body of `### Heading` sections. An issue is a
+request if one of the target's owners wrote it, or took the `draft` label off it: on a
+public repository anyone can open an issue, and nobody else may start agents. While it
+has the `draft` label it is only a proposal, whoever wrote it.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import re
 from dataclasses import dataclass
 
 REQUEST_LABEL = "factory-request"
+DRAFT_LABEL = "draft"  # a proposal, until an owner takes the label off
 STAGED = "staged"  # too large for one brief: a design, and then a request for each stage
 KINDS = ("feature", "refactor", "analysis", "explore", STAGED)
 NO_RESPONSE = "_No response_"
@@ -51,6 +53,13 @@ def parse_form(body: str) -> dict[str, str]:
         value = body[match.end():end].strip()
         sections[match.group(1).strip().lower()] = "" if value == NO_RESPONSE else value
     return sections
+
+
+def is_draft(issue: dict) -> bool:
+    """Whether an issue as the GitHub API returns it still has the draft label."""
+    names = (label["name"] if isinstance(label, dict) else label
+             for label in issue.get("labels") or [])
+    return DRAFT_LABEL in (name.lower() for name in names)
 
 
 def parse_request(issue: dict) -> Request:

@@ -18,8 +18,9 @@ between when one is needed.
 ## What phase 3 added to the factory
 
 - **Intake** (`intake.py`, the issue form). An open issue with the `factory-request` label,
-  filed by an owner of its target, becomes a request. Anyone else's issue is ignored. The form
-  asks for What, Why, Constraints, Kind and Target.
+  filed by an owner of its target, becomes a request. Anyone else's issue is ignored, unless an
+  owner took the `draft` label off it: agents file proposals with both labels, and removing
+  `draft` starts one. The form asks for What, Why, Constraints, Kind and Target.
 - **The planner** (`pipeline.py`, `planning.py`, `prompts.py`). Claude Fable reads the request,
   the trunk and the other open plans and answers with a plan: acceptance rows, components,
   questions with the default it took for each, assumptions, interfaces and blast radius. It may
