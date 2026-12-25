@@ -49,6 +49,7 @@ class FakeHub:
         self.comments: list[tuple[int, str]] = []
         self.labels: list[tuple[int, str]] = []
         self.issues: dict[int, dict] = {}
+        self.undrafted: dict[int, str] = {}  # who took the draft label off each issue
         self.approvals: dict[int, str] = {}  # the commit the owner approved on each pull
         self.approved_at: dict[int, str] = {}  # when; if not here, just now
         self.words: list[tuple[int, str, str]] = []  # what the owner wrote: number, time, text
@@ -134,6 +135,9 @@ class FakeHub:
         return [issue for issue in self.issues.values() if issue["state"] == "open"
                 and "factory-request" in issue["labels"]]
 
+    def undrafted_by(self, number):
+        return self.undrafted.get(number)
+
     def issue(self, number):
         return self.issues.get(number)
 
@@ -157,6 +161,10 @@ class FakeHub:
     def file(self, number, title, body, author="owner", labels=("factory-request",)):
         self.issues[number] = {"number": number, "title": title, "body": body, "state": "open",
                                "labels": list(labels), "user": {"login": author}}
+
+    def undraft(self, number, login="owner"):
+        self.issues[number]["labels"].remove("draft")
+        self.undrafted[number] = login
 
     def say(self, number, body):
         self.words.append((number, self.tick(), body))

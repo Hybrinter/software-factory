@@ -17,6 +17,7 @@ from factory import github
 from factory import store as st
 from factory.agents import AgentResult
 from factory.building import remove_placeholders
+from factory.intake import is_draft
 from factory.service import REVIEW_BLOCK, REVIEW_PASS
 from factory.sides import Hub
 from fakes import TARGET, TOKEN, World, two_at_once, write
@@ -393,6 +394,27 @@ def test_looking_again_at_what_has_not_changed_is_not_counted_by_github(monkeypa
     looks = [(hub.pull(5), hub.issue(7), hub.owner_words(5, None, ["owner"])) for _ in range(3)]
     assert looks[0] == looks[1] == looks[2] and looks[0][0]["head"] == "abc"
     assert sorted(counted) == sorted(replies)
+
+
+def test_the_last_to_take_the_draft_label_off_is_named(monkeypatch):
+    def off(login, label="draft", event="unlabeled"):
+        return {"event": event, "label": {"name": label}, "actor": login and {"login": login}}
+
+    hub = Hub(TARGET, github.Client("o/r", "tok"))
+    for events, named in (
+            ([], None), ([off("owner", event="labeled")], None), ([off("owner", "bug")], None),
+            ([{"event": "closed", "actor": {"login": "owner"}}], None),
+            ([off("agents"), off("owner", "Draft")], "owner"),
+            ([off("owner"), off("agents")], "agents"), ([off("owner"), off(None)], "")):
+        monkeypatch.setattr(hub.client, "pages", lambda path, events=events: events)
+        assert hub.undrafted_by(7) == named
+
+
+@pytest.mark.parametrize(("labels", "draft"), [
+    ([{"name": "factory-request"}, {"name": "Draft"}], True), (["draft"], True),
+    ([{"name": "factory-request"}], False), ([], False), (None, False)])
+def test_a_draft_is_known_by_its_label(labels, draft):
+    assert is_draft({"labels": labels}) is draft
 
 
 def test_an_error_is_not_kept_as_the_answer(monkeypatch):
